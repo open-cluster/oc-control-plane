@@ -192,16 +192,7 @@ func (p *Database) BeginAgentToolRun(
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())`,
 			org, id, execution.ID, nullableUUID(run.IntegrationID), run.Tool, run.Purpose,
 			arguments, run.WindowFrom, run.WindowUntil)
-		if err != nil || !execution.HasAssignedInput() {
-			return err
-		}
-		run.ID = id
-		var name string
-		if access != nil {
-			name = access.Integration.Name
-		}
-		return appendSlackInvestigationEvent(ctx, tx, org, execution.InvestigationID,
-			investigation.ToolStartedPayload(run, run.IntegrationID.String(), name))
+		return err
 	})
 	if err != nil {
 		return uuid.Nil, err
@@ -226,28 +217,20 @@ func (p *Database) CompleteAgentToolRun(
 				return err
 			}
 		}
-		err := tx.QueryRow(ctx, `
+		tag, err := tx.Exec(ctx, `
 			UPDATE investigation_tool_run
 			   SET outcome = $4, truncated = $5, summary = $6, sources = $7, error = $8,
 			       finished_at = greatest(clock_timestamp(), started_at), observation_text = $9,
 			       model_clipped = $10, window_applied = $11,
 			       window_from = CASE WHEN $11 THEN $12 ELSE window_from END,
 			       window_until = CASE WHEN $11 THEN $13 ELSE window_until END
-			 WHERE org_id = $1 AND execution_id = $2 AND tool_run_id = $3 AND outcome IS NULL
-			 RETURNING started_at, finished_at`,
+			 WHERE org_id = $1 AND execution_id = $2 AND tool_run_id = $3 AND outcome IS NULL`,
 			org, execution.ID, run.ID, int16(run.Outcome), run.Truncated, run.Summary, sources, run.Error,
-			run.ObservationText, run.ModelClipped, run.WindowApplied, run.WindowFrom, run.WindowUntil).
-			Scan(&run.StartedAt, &run.FinishedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
+			run.ObservationText, run.ModelClipped, run.WindowApplied, run.WindowFrom, run.WindowUntil)
+		if err == nil && tag.RowsAffected() != 1 {
 			return ErrAgentToolRunUnavailable
 		}
-		if err != nil {
-			return err
-		}
-		if !execution.HasAssignedInput() {
-			return nil
-		}
-		return appendSlackInvestigationEvent(ctx, tx, org, execution.InvestigationID, investigation.ToolCompletedPayload(run))
+		return err
 	})
 }
 

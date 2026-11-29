@@ -424,8 +424,7 @@ func (c *Client) call(
 func (c *Client) exchange(
 	ctx context.Context, token, method string, parameters, form url.Values, out any,
 ) (http.Header, error) {
-	// Retry one vendor-directed wait only; all writes identify an existing Slack message, so
-	// repeating them cannot create a second message.
+	// Repeat the request only when Slack explicitly rejected it with 429.
 	for attempt := 0; ; attempt++ {
 		header, wait, err := c.once(ctx, token, method, parameters, form, out)
 		if wait == 0 || attempt == 1 {

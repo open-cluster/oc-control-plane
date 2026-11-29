@@ -170,6 +170,10 @@ func openTurnForTest(
 
 func seedAssignedTurn(ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM slack_reply WHERE org_id = $1 AND conversation_id = $2
+			AND investigation_id IS NULL`, org, id); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE conversation SET legacy_history = true
 			WHERE org_id = $1 AND conversation_id = $2 AND source = 'web'`, org, id); err != nil {
 			return err
@@ -198,22 +202,6 @@ func seedAssignedTurn(ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID
 			VALUES ($1, $2, $3)`, org, uuid.New(), turn)
 		return err
 	})
-}
-
-func slackReplyStateForTest(
-	database *storage.Database, ctx context.Context, organization, investigationID uuid.UUID,
-) (status int, sequence int64, streamTS, note string, found bool, err error) {
-	pool, err := poolForTest(database, organization)
-	if err != nil {
-		return 0, 0, "", "", false, err
-	}
-	err = pool.QueryRow(ctx, `SELECT status, last_sequence, stream_ts, note FROM slack_reply
-		WHERE investigation_id = $1 AND org_id = $2`, investigationID, organization).Scan(
-		&status, &sequence, &streamTS, &note)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, "", "", false, nil
-	}
-	return status, sequence, streamTS, note, err == nil, err
 }
 
 func issueBootstrapTokenForTest(

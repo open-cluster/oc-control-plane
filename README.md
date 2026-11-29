@@ -87,8 +87,8 @@ OpenCluster is split into a control plane and an optional customer-side Relay.
 
 The control plane receives API requests and webhooks, groups alerts into Incidents,
 coordinates Conversations and Investigations, authorizes Tools, and records Tool Runs and
-results. The Investigation API exposes structured reports, and Slack delivers summaries and
-activity in the originating thread.
+results. The Investigation API exposes structured reports. Slack Chat replies provide progress
+and the committed answer in the originating thread.
 
 PostgreSQL is the durable source of truth. Customer-owned state is explicitly scoped to an
 Organization, and operational mutations are audited.
@@ -104,7 +104,13 @@ A crash before commit can regenerate the report from the completed checkpoint wi
 the investigative reply.
 Stop older control-plane instances before applying the Chat execution migrations. Upgrade Slack Chat
 admission and delivery together. The upgraded control plane can resume already accepted legacy Investigations.
+Pause Slack intake and let old reply posts settle before stopping instances. An old claim with no
+recorded Slack message identifier has an uncertain posting outcome and needs review.
 The first native Slack Chat starts with its own reasoning context while historical records are retained.
+Slack delivery has its own lease and retries updates to the same provider message. An initial post
+with an unknown outcome is recorded for review. Retire legacy stream cleanup and summary delivery once
+no assigned Slack Investigation can still finish and every legacy delivery has reached an audited or
+recorded terminal outcome.
 
 Findings require citations to successful reads. Failed or skipped reads can explain
 limitations. Action Proposals for obtaining missing evidence may omit citations. Chat and
@@ -113,7 +119,7 @@ provisional text from the current model call. A terminal snapshot links to the c
 Investigation or includes the committed Chat Message. Expired executions available for
 another claim appear as queued. Active Tools stay above recent results, and interrupted
 attempts are distinguishable from failed reads. Tool completion appears after the
-Tool Run's provenance is recorded. When Chat needs an essential clarification, the original
+Tool Run's provenance is recorded. When web Chat needs an essential clarification, the original
 Message author can answer the pending question after reconnecting. The answer resumes the same
 execution. Later Chat Messages remain queued until that execution finishes or is cancelled.
 Operational JSON logs correlate Investigations and Tool executions with trace identifiers.

@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-cluster/oc-control-plane/internal/app"
@@ -23,6 +26,110 @@ import (
 )
 
 const slackSigningSecret = "the-slack-signing-secret"
+
+type slackReplyModel struct {
+	bufferedModel
+	calls   atomic.Int32
+	release <-chan struct{}
+}
+
+func (m *slackReplyModel) Chat(ctx context.Context, _ []*message.Msg, _ ...model.CallOption) (*model.ChatResponse, error) {
+	m.calls.Add(1)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-m.release:
+		return &model.ChatResponse{Content: []message.ContentBlock{
+			message.TextBlock{Type: "text", Text: "The committed Slack answer."},
+		}}, nil
+	}
+}
+
+func TestSlackNativeReplyRetriesKnownMessageWithoutAnotherModelCall(t *testing.T) {
+	vendor := newVendorFake(t, "xoxb-installed-token")
+	release := make(chan struct{})
+	acceptedPost := make(chan struct{}, 2)
+	var posts, updates, finalUpdates atomic.Int32
+	vendor.mu.Lock()
+	vendor.reply = func(writer http.ResponseWriter, request *http.Request) {
+		if err := request.ParseForm(); err != nil {
+			t.Error(err)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch request.URL.Path {
+		case "/chat.postMessage":
+			posts.Add(1)
+			if request.PostFormValue("channel") != "CDELIVERY" || request.PostFormValue("thread_ts") != "1.1" {
+				t.Error("posted outside the originating thread")
+			}
+			_, _ = io.WriteString(writer, `{"ok":true,"ts":"2.1"}`)
+			acceptedPost <- struct{}{}
+		case "/chat.update":
+			updates.Add(1)
+			if request.PostFormValue("ts") != "2.1" {
+				t.Error("update did not address the persisted reply")
+			}
+			text := request.PostFormValue("text")
+			if text == "The committed Slack answer." {
+				if finalUpdates.Add(1) == 1 {
+					writer.WriteHeader(http.StatusBadGateway)
+					return
+				}
+			} else if !strings.HasPrefix(text, "Working on this reply…") {
+				t.Errorf("unexpected reply text %q", text)
+			}
+			_, _ = io.WriteString(writer, `{"ok":true,"ts":"2.1"}`)
+		default:
+			t.Errorf("unexpected Slack delivery request %s", request.URL.Path)
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	}
+	vendor.mu.Unlock()
+
+	agent := &slackReplyModel{release: release}
+	plane := startSlackEventPlaneWithOptions(t, vendor, app.Options{Model: agent})
+	plane.connectWorkspace(t)
+	if status, body := plane.deliverEvent(t, mention("<@U0BOT> what changed?", "CDELIVERY", "1.1", "", "U9SRE")); status != http.StatusAccepted {
+		t.Fatalf("Slack admission = %d: %s", status, body)
+	}
+	select {
+	case <-acceptedPost:
+	case <-time.After(9 * time.Second):
+		t.Fatal("the running Chat did not post any progress")
+	}
+	// Let another delivery pass see the same running snapshot before the model returns.
+	time.Sleep(2 * time.Second)
+	if posts.Load() != 1 || updates.Load() != 0 {
+		t.Fatalf("unchanged progress was delivered again: posts=%d updates=%d", posts.Load(), updates.Load())
+	}
+	close(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	database, err := pgx.Connect(ctx, plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close(context.Background()) }()
+	for {
+		var delivered, completed bool
+		err := database.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM slack_reply WHERE org_id = $1 AND status = 3 AND stream_ts = '2.1'),
+			EXISTS (SELECT 1 FROM agent_execution WHERE org_id = $1 AND status = 'completed')`, surfaceOrg).
+			Scan(&delivered, &completed)
+		if err == nil && delivered {
+			if !completed || posts.Load() != 1 || finalUpdates.Load() != 2 || agent.calls.Load() != 1 {
+				t.Fatalf("completed=%t posts=%d final updates=%d model calls=%d", completed, posts.Load(), finalUpdates.Load(), agent.calls.Load())
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Slack reply did not recover: %v", err)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
 
 type slackEventPlane struct {
 	*integrationPlane

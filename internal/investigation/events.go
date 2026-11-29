@@ -50,11 +50,6 @@ type Event struct {
 	Payload  map[string]any
 }
 
-const (
-	eventTextBound    = 512
-	maxRunErrorLength = 1024
-)
-
 func bounded(text string, limit int) string {
 	runes := []rune(text)
 	if len(runes) <= limit {

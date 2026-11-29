@@ -39,7 +39,7 @@ func (d *Database) RecoverSlackMessage(
 			if err := checkConversationQueueCapacity(ctx, tx, org); err != nil {
 				return struct{}{}, target, nil, err
 			}
-			if _, err := queueAgentChat(ctx, tx, org, conversationID, sequence); err != nil {
+			if err := queueSlackChat(ctx, tx, org, conversationID, sequence); err != nil {
 				return struct{}{}, target, nil, err
 			}
 			// Keep the terminal receipt and diagnostics for historical provenance.

@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 )
 
 const (
-	methodStartStream  = "chat.startStream"
-	methodAppendStream = "chat.appendStream"
-	methodStopStream   = "chat.stopStream"
-	methodPostMessage  = "chat.postMessage"
-	methodUpdate       = "chat.update"
+	methodStopStream  = "chat.stopStream"
+	methodPostMessage = "chat.postMessage"
+	methodUpdate      = "chat.update"
 )
 
 var unavailableCodes = map[string]bool{
@@ -31,50 +30,31 @@ type Stream struct {
 
 func (s Stream) Held() bool { return s.TS != "" }
 
-func (c *Client) StartStream(ctx context.Context, token, channel, thread string) (Stream, error) {
-	streamed, err := c.write(ctx, token, methodStartStream, url.Values{
-		"channel":   {channel},
-		"thread_ts": {thread},
-	})
-	switch {
-	case err == nil && streamed.TS != "":
-		return Stream{Channel: channel, Thread: thread, TS: streamed.TS, Native: true}, nil
-	case err != nil && !isUnavailable(err):
-		return Stream{}, err
-	}
-
+func (c *Client) PostReply(ctx context.Context, token string, reply Stream, text string) (string, error) {
 	posted, err := c.write(ctx, token, methodPostMessage, url.Values{
-		"channel":   {channel},
-		"thread_ts": {thread},
-		"text":      {placeholder("")},
+		"channel":      {reply.Channel},
+		"thread_ts":    {reply.Thread},
+		"text":         {plainReplyText(text)},
+		"unfurl_links": {"false"},
+		"unfurl_media": {"false"},
 	})
 	if err != nil {
-		return Stream{}, err
+		return "", err
 	}
-	return Stream{Channel: channel, Thread: thread, TS: posted.TS}, nil
+	if posted.TS == "" {
+		return "", errors.New("slack did not provide a reply timestamp")
+	}
+	return posted.TS, nil
 }
 
-func (c *Client) AppendStream(
-	ctx context.Context, token string, stream Stream, text string,
-) error {
-	if text == "" {
-		return nil
-	}
-	_, err := c.write(ctx, token, methodAppendStream, url.Values{
-		"channel":       {stream.Channel},
-		"ts":            {stream.TS},
-		"markdown_text": {text},
-	})
-	return err
-}
-
-func (c *Client) ReplaceStream(
+func (c *Client) UpdateReply(
 	ctx context.Context, token string, stream Stream, text string,
 ) error {
 	_, err := c.write(ctx, token, methodUpdate, url.Values{
 		"channel": {stream.Channel},
 		"ts":      {stream.TS},
-		"text":    {placeholder(text)},
+		"text":    {plainReplyText(text)},
+		"blocks":  {"[]"},
 	})
 	return err
 }
@@ -94,12 +74,26 @@ func (c *Client) StopStream(ctx context.Context, token string, stream Stream) er
 	return err
 }
 
-func placeholder(text string) string {
-	if text == "" {
-		return "_Working on it…_"
+func postDefinitelyRejected(err error) bool {
+	if errors.Is(err, ErrRateLimited) {
+		return true
 	}
-	return text
+	var refusal *APIError
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	switch refusal.Code {
+	case "invalid_auth", "token_revoked", "not_authed", "missing_scope", "not_in_channel", "channel_not_found",
+		"is_archived", "invalid_arguments", "invalid_arg_name", "invalid_thread_ts", "ratelimited":
+		return true
+	default:
+		return false
+	}
 }
+
+var replyEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func plainReplyText(text string) string { return replyEscaper.Replace(text) }
 
 func isUnavailable(err error) bool {
 	var refusal *APIError

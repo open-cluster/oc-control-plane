@@ -72,6 +72,7 @@ its execution and checkpoint. Completed reports remain immutable.
 The durable history of a Chat. Its immutable Source is `web` or `slack`. It contains
 ordered visible Messages. Web and Slack Chat each use their Conversation checkpoint across replies.
 Slack Conversations belong to a verified Provider Installation and its originating thread.
+Slack delivery tracks the posted message and retries independently of Chat reasoning.
 
 ## Message
 

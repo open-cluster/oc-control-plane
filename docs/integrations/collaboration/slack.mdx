@@ -45,6 +45,8 @@ For these questions, Slack evidence reads are restricted to that installation an
 
 Slack participation is separate from OpenCluster API roles. Questions arrive through the authorized app installation, and channel participants can see the replies. Consider who can participate in the channel and what information other connected sources may return. A delivery failure leaves the stored Chat result intact.
 
+OpenCluster updates the same Slack reply as it works and replaces progress with the final answer. A failed update can be retried using the stored answer. If Slack may have accepted the first post but its confirmation was lost, OpenCluster records the uncertain outcome for review.
+
 ## Read Slack as evidence
 
 For questions started through the Conversation API, Slack can list public channels and read permitted channel history and known threads. Access depends on the token's scopes, channel membership, and Slack retention. Private-channel discovery is not supported.

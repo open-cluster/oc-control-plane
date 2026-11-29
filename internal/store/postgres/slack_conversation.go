@@ -132,7 +132,7 @@ func (p *Database) RecordSlackMessage(
 	if err != nil {
 		return SlackMessageOutcome{}, err
 	}
-	if _, err := queueAgentChat(ctx, transaction, organization, conversationID, message.Sequence); err != nil {
+	if err := queueSlackChat(ctx, transaction, organization, conversationID, message.Sequence); err != nil {
 		return SlackMessageOutcome{}, err
 	}
 	if err := writeEvent(ctx, transaction, audit.Event{
@@ -200,60 +200,4 @@ func bindThread(
 		return uuid.Nil, false, fmt.Errorf("binding a slack thread: %w", err)
 	}
 	return opened, true, nil
-}
-
-func (p *Database) UnnamedSlackAuthors(
-	ctx context.Context, organization uuid.UUID, conversationID uuid.UUID,
-) ([]string, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := pool.Query(ctx, `
-		SELECT DISTINCT author_id
-		  FROM conversation_message
-		 WHERE org_id = $1 AND conversation_id = $2
-		   AND role = $3 AND author_id <> '' AND author_name = author_id`,
-		organization, conversationID, int16(conversation.RoleUser))
-	if err != nil {
-		return nil, fmt.Errorf("reading unnamed slack authors: %w", err)
-	}
-	defer rows.Close()
-
-	var unnamed []string
-	for rows.Next() {
-		var author string
-		if err := rows.Scan(&author); err != nil {
-			return nil, fmt.Errorf("scanning an unnamed slack author: %w", err)
-		}
-		unnamed = append(unnamed, author)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading unnamed slack authors: %w", err)
-	}
-	return unnamed, nil
-}
-
-func (p *Database) NameSlackAuthor(
-	ctx context.Context, organization uuid.UUID, conversationID uuid.UUID,
-	author, name string,
-) error {
-	if name == "" || name == author {
-		return nil
-	}
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
-		return err
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE conversation_message
-		   SET author_name = $4
-		 WHERE org_id = $1 AND conversation_id = $2
-		   AND role = $5 AND author_id = $3`,
-		organization, conversationID, author,
-		conversation.Bounded(name, conversation.MaxAuthorNameLength),
-		int16(conversation.RoleUser)); err != nil {
-		return fmt.Errorf("naming a slack author: %w", err)
-	}
-	return nil
 }

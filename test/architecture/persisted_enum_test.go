@@ -152,7 +152,7 @@ var enumColumns = map[string]map[string][]int{
 	"incident.go": {"status": append(append([]int(nil), incidentStatusValues...),
 		alertEventStatusValues...)},
 	"slack_conversation.go": {"role": conversationRoleValues},
-	"slack_reply.go":        {"status": slackReplyValues},
+	"slack_reply.go":        {"status": append(append([]int(nil), slackReplyValues...), investigationStatusValues...), "role": conversationRoleValues},
 	"investigation.go": {"status": append(append(append([]int(nil), investigationStatusValues...),
 		incidentStatusValues...), jobStatusValues...)},
 	"conversation_context.go": {

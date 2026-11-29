@@ -122,6 +122,10 @@ func TestSlackChatStartsAfterLegacyInvestigationButStartsWithFreshContext(t *tes
 	}
 	conversationID := accept("1.0")
 	legacy, oldExecution := uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, `DELETE FROM slack_reply
+		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL`, org, conversationID); err != nil {
+		t.Fatal(err)
+	}
 	_, err = pool.Exec(ctx, `WITH removed AS (
 		DELETE FROM agent_execution WHERE org_id = $1 AND conversation_id = $2 RETURNING org_id
 	), opened AS (
