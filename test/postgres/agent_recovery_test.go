@@ -170,8 +170,7 @@ func TestSlackChatStartsAfterLegacyInvestigationButStartsWithFreshContext(t *tes
 	}
 	var legacySummary string
 	if err := pool.QueryRow(ctx, `SELECT state->>'summary' FROM agent_checkpoint
-		WHERE org_id = $1 AND conversation_id = $2 AND committed`, org, conversationID).Scan(&legacySummary);
-		err != nil || legacySummary != state.Summary {
+		WHERE org_id = $1 AND conversation_id = $2 AND committed`, org, conversationID).Scan(&legacySummary); err != nil || legacySummary != state.Summary {
 		t.Fatalf("legacy checkpoint was not promoted: %q, %v", legacySummary, err)
 	}
 	first, err := database.ClaimAgentExecution(ctx, org, chatID, time.Minute)
