@@ -165,7 +165,7 @@ func providerInstallationKey(application, enterprise, workspace string) []string
 	return []string{application, enterprise, workspace}
 }
 
-func (e Envelope) AddressedToUs(agent string) bool {
+func (e Envelope) AcceptsMessage(agent string) bool {
 	event := e.Event
 	switch {
 	case event.BotID != "":
@@ -176,6 +176,8 @@ func (e Envelope) AddressedToUs(agent string) bool {
 		return false
 	case event.Subtype != "":
 		return false
+	case event.Channel == "" || event.TS == "" || event.ChannelKind == "im" || event.ChannelKind == "mpim":
+		return false
 	case strings.TrimSpace(event.Text) == "":
 		return false
 	}
@@ -183,6 +185,9 @@ func (e Envelope) AddressedToUs(agent string) bool {
 	switch event.Kind {
 	case "app_mention":
 		return true
+	case "message":
+		return event.ThreadTS != "" && event.ThreadTS != event.TS &&
+			(event.ChannelKind == "channel" || event.ChannelKind == "group")
 	default:
 		return false
 	}

@@ -3,8 +3,6 @@ package storage_test
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,7 +17,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
-	slackwork "github.com/open-cluster/oc-control-plane/internal/webhooks/slack"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -143,7 +140,7 @@ func appendMessageForTest(
 
 func openTurnForTest(
 	database *storage.Database, ctx context.Context, organization, conversationID uuid.UUID,
-	lead time.Duration,
+	_ time.Duration,
 ) (conversation.Turn, bool, error) {
 	pool, err := poolForTest(database, organization)
 	if err != nil {
@@ -158,12 +155,7 @@ func openTurnForTest(
 	if err != nil {
 		return conversation.Turn{}, false, err
 	}
-	if source == conversation.SourceSlack {
-		opened, err := database.OpenQueuedSlackTurn(ctx, lead, 1_000_000)
-		if err != nil || !opened {
-			return conversation.Turn{}, opened, err
-		}
-	} else if err := seedAssignedWebTurn(ctx, pool, organization, conversationID); err != nil {
+	if err := seedAssignedTurn(ctx, pool, organization, conversationID); err != nil {
 		return conversation.Turn{}, false, err
 	}
 	var turn conversation.Turn
@@ -176,10 +168,15 @@ func openTurnForTest(
 	return turn, err == nil, err
 }
 
-func seedAssignedWebTurn(ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID) error {
+func seedAssignedTurn(ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE conversation SET legacy_history = true
-			WHERE org_id = $1 AND conversation_id = $2`, org, id); err != nil {
+			WHERE org_id = $1 AND conversation_id = $2 AND source = 'web'`, org, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM agent_execution e USING conversation c
+			WHERE e.org_id = $1 AND e.conversation_id = $2 AND e.status = 'queued'
+			  AND c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'`, org, id); err != nil {
 			return err
 		}
 		turn := uuid.New()
@@ -361,73 +358,4 @@ func runProbe(t *testing.T, required string) (string, error) {
 	command.Env = append(os.Environ(), runtimeProbe+"=1", requireContainers+"="+required)
 	output, err := command.CombinedOutput()
 	return string(output), err
-}
-
-type slackMessageFixture struct {
-	database     *storage.Database
-	organization uuid.UUID
-	other        uuid.UUID
-	integration  uuid.UUID
-	conversation uuid.UUID
-	delivery     uuid.UUID
-	worker       slackwork.MessageWorker
-}
-
-type storedSlackMessageWork struct {
-	Status       storage.SlackMessageWorkStatus
-	Attempts     int
-	FailureClass string
-	AvailableAt  time.Time
-	UpdatedAt    time.Time
-}
-
-func readSlackMessageWork(t *testing.T, fixture slackMessageFixture) storedSlackMessageWork {
-	t.Helper()
-	pool, err := poolForTest(fixture.database, fixture.organization)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var work storedSlackMessageWork
-	if err := pool.QueryRow(context.Background(), `SELECT status, attempts, failure_class, available_at, updated_at
-		FROM slack_message_work WHERE org_id = $1 AND conversation_id = $2 AND message_sequence = 1`,
-		fixture.organization, fixture.conversation).Scan(&work.Status, &work.Attempts, &work.FailureClass,
-		&work.AvailableAt, &work.UpdatedAt); err != nil {
-		t.Fatal(err)
-	}
-	return work
-}
-
-func acceptedSlackMessage(t *testing.T) slackMessageFixture {
-	t.Helper()
-	database, organization, other := twoOrganizationsInOneDatabase(t)
-	ctx := context.Background()
-	integration, err := connectSlack(t, database, organization, "Slack", slackInstallation("TWORK"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err := database.RecordSlackMessage(ctx, organization, storage.SlackMessage{
-		Integration: integration.ID, ContentDigest: randomDigest(t),
-		Channel: "CWORK", Thread: "1.0", Subject: "accepted question", AuthorID: "UWORK", Text: "why?",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var delivery uuid.UUID
-	pool, err := poolForTest(database, organization)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT delivery_id FROM slack_message_work
-		WHERE org_id = $1 AND conversation_id = $2 AND message_sequence = 1`,
-		organization, outcome.Conversation).Scan(&delivery); err != nil {
-		t.Fatal(err)
-	}
-	return slackMessageFixture{
-		database: database, organization: organization, other: other, integration: integration.ID,
-		conversation: outcome.Conversation, delivery: delivery,
-		worker: slackwork.MessageWorker{
-			Database: database, Owner: "slack-message-worker", WindowLead: 2 * time.Hour,
-			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		},
-	}
 }

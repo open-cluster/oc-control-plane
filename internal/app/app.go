@@ -161,6 +161,7 @@ func Run(
 		prepareExecution:  prepare,
 		chatModel:         chatModel,
 		executionWake:     options.ExecutionWake,
+		slackWake:         make(chan struct{}, 1),
 		onListen:          options.OnListen,
 		inventoryInterval: inventoryInterval(options.InventoryInterval),
 		slackAPIURL:       options.SlackAPIURL,
@@ -189,6 +190,7 @@ type assembled struct {
 	prepareExecution  PrepareExecution
 	chatModel         model.ChatModel
 	executionWake     <-chan struct{}
+	slackWake         chan struct{}
 	onListen          func(net.Addr)
 	inventoryInterval time.Duration
 	slackAPIURL       string

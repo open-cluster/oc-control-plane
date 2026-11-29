@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"context"
-	"crypto/sha256"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,88 +12,72 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/app"
 	"github.com/open-cluster/oc-control-plane/internal/config"
-	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func TestSlackMessageWorkWaitsForAnAgentAndProcessesAfterRestart(t *testing.T) {
+func TestSlackChatSurvivesAProcessRestart(t *testing.T) {
 	vendor := newVendorFake(t, "xoxb-durable-question")
-	plane := startSlackPlaneWithOptions(t, vendor, app.Options{})
-	status, body := plane.createSlack(t, "Durable Slack source", "xoxb-durable-question")
-	if status != http.StatusCreated {
-		t.Fatalf("creating Slack Integration = %d: %s", status, body)
+	plane := startSlackEventPlane(t, vendor)
+	plane.connectWorkspace(t)
+	event := mention("<@U0BOT> what happened?", "C0DURABLE", "1700000100.1", "", "U9SRE")
+	if status, body := plane.deliverEvent(t, event); status != http.StatusAccepted {
+		t.Fatalf("accepted Slack question = %d: %s", status, body)
 	}
-	var created createdBody
-	decodeInto(t, body, &created)
-	integrationID, err := uuid.Parse(created.Integration.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	database := openDatabase(t, plane.dsn)
-	digest := sha256.Sum256([]byte("durable accepted Slack question"))
-	outcome, err := database.RecordSlackMessage(context.Background(), uuid.MustParse(surfaceOrg), storage.SlackMessage{
-		Integration:   integrationID,
-		ContentDigest: digest[:],
-		Channel:       "C0DURABLE",
-		Thread:        "1700000100.1",
-		MessageID:     "1700000100.1",
-		Subject:       "durable question",
-		AuthorID:      "U9SRE",
-		AuthorName:    "SRE",
-		Text:          "what happened?",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	time.Sleep(750 * time.Millisecond)
-	connection, err := pgx.Connect(context.Background(), plane.dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	connection, err := pgx.Connect(ctx, plane.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = connection.Close(context.Background()) }()
-	var workStatus, attempts int
-	var leaseOwner string
-	var leaseEpoch int64
-	if err = connection.QueryRow(context.Background(), `SELECT status, attempts, lease_owner, lease_epoch
-		FROM slack_message_work WHERE org_id = $1 AND conversation_id = $2`,
-		surfaceOrg, outcome.Conversation).Scan(&workStatus, &attempts, &leaseOwner, &leaseEpoch); err != nil {
-		t.Fatal(err)
-	}
-	detail, err := database.ConversationDetail(context.Background(), uuid.MustParse(surfaceOrg), outcome.Conversation, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if workStatus != int(storage.SlackMessageReady) || attempts != 0 || leaseOwner != "" ||
-		leaseEpoch != 0 || len(detail.Messages) != 1 || len(detail.Turns) != 0 {
-		t.Fatalf("no-Agent process touched accepted Slack work: status=%d attempts=%d owner=%q epoch=%d detail=%+v",
-			workStatus, attempts, leaseOwner, leaseEpoch, detail)
-	}
-
-	plane.shutdown()
-	startControlPlaneRunning(t, func(cfg *config.Config) {
-		cfg.DatabaseDSN = plane.dsn
-		cfg.HTTPListenAddress = freeAddress(t)
-		cfg.InvestigationWorkers = 1
-	}, app.Options{Model: &blockingModel{}, SlackAPIURL: vendor.URL})
-
-	deadline := time.Now().Add(10 * time.Second)
+	var executionID, lease string
 	for {
-		detail, detailErr := database.ConversationDetail(context.Background(), uuid.MustParse(surfaceOrg), outcome.Conversation, 50)
-		if err = connection.QueryRow(context.Background(), `SELECT status, attempts
-			FROM slack_message_work WHERE org_id = $1 AND conversation_id = $2`,
-			surfaceOrg, outcome.Conversation).Scan(&workStatus, &attempts); err != nil {
-			t.Fatal(err)
-		}
-		if detailErr == nil && len(detail.Messages) == 1 && len(detail.Turns) == 1 && workStatus == int(storage.SlackMessageComplete) {
+		err = connection.QueryRow(ctx, `SELECT execution_id::text, lease_token::text FROM agent_execution
+			WHERE org_id = $1 AND conversation_id IS NOT NULL AND status = 'running'`, surfaceOrg).Scan(&executionID, &lease)
+		if err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("accepted Slack question was not processed after Agent restart: %+v, %v", detail, detailErr)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Slack execution never claimed: %v", err)
+		case <-time.After(25 * time.Millisecond):
 		}
-		time.Sleep(25 * time.Millisecond)
 	}
-	if attempts != 1 {
-		t.Fatalf("Agent restart processed Slack work status=%d attempts=%d", workStatus, attempts)
+	plane.shutdown()
+	if _, err := connection.Exec(ctx, `UPDATE agent_execution SET lease_expires_at = now() - interval '1 second'
+		WHERE org_id = $1 AND execution_id = $2`, surfaceOrg, executionID); err != nil {
+		t.Fatal(err)
+	}
+	address := freeAddress(t)
+	startControlPlaneRunning(t, func(cfg *config.Config) {
+		cfg.DatabaseDSN = plane.dsn
+		cfg.HTTPListenAddress = address
+		cfg.SlackSigningSecret = slackSigningSecret
+	}, app.Options{Model: &blockingModel{}, SlackAPIURL: vendor.URL})
+
+	plane.intake = address
+	if status, body := plane.deliverEvent(t, event); status != http.StatusOK {
+		t.Fatalf("redelivering an accepted question = %d: %s", status, body)
+	}
+	for {
+		var messages, executions, investigations int
+		var currentLease string
+		err = connection.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM conversation_message WHERE org_id = $1),
+			(SELECT count(*) FROM agent_execution WHERE org_id = $1),
+			(SELECT count(*) FROM investigation WHERE org_id = $1),
+			coalesce((SELECT lease_token::text FROM agent_execution WHERE org_id = $1 AND execution_id = $2), '')
+			`, surfaceOrg, executionID).Scan(&messages, &executions, &investigations, &currentLease)
+		if err == nil && currentLease != "" && currentLease != lease {
+			if messages != 1 || executions != 1 || investigations != 0 {
+				t.Fatalf("Slack restart produced %d Messages, %d executions and %d Investigations", messages, executions, investigations)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Slack execution was not reclaimed after restart: %v", err)
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
 }
 

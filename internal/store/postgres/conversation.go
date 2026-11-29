@@ -12,7 +12,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
 
 var _ conversation.Store = (*Database)(nil)
@@ -200,19 +199,20 @@ func conversationMessages(ctx context.Context, queries querier, org, id uuid.UUI
 
 func insertConversationMessage(
 	ctx context.Context, transaction pgx.Tx, organization, id uuid.UUID,
-	said conversation.NewMessage, window conversation.Window, clientMessageID *uuid.UUID,
+	said conversation.NewMessage, window conversation.Window, clientMessageID *uuid.UUID, providerMessageID string,
 ) (conversation.Message, error) {
 	row := transaction.QueryRow(ctx, `
 		INSERT INTO conversation_message (conversation_id, org_id, sequence, role,
-		                                  author_id, author_name, text, window_from, window_until, client_message_id)
+		                                  author_id, author_name, text, window_from, window_until, client_message_id,
+		                                  provider_message_id)
 		SELECT $1, $2,
 		       coalesce((SELECT max(sequence) FROM conversation_message
 		                  WHERE org_id = $2 AND conversation_id = $1), 0) + 1,
-		       $3, $4, $5, $6, $7, $8, $9
+		       $3, $4, $5, $6, $7, $8, $9, $10
 		RETURNING sequence, role, author_id, author_name, text, source_reference,
 		          investigation_id, created_at, window_from, window_until`,
 		id, organization, int16(said.Role),
-		said.AuthorID, said.AuthorName, said.Text, window.From, window.Until, clientMessageID)
+		said.AuthorID, said.AuthorName, said.Text, window.From, window.Until, clientMessageID, providerMessageID)
 	written, err := scanMessage(row)
 	if err != nil {
 		return conversation.Message{}, fmt.Errorf("appending a message: %w", err)
@@ -223,210 +223,6 @@ func insertConversationMessage(
 		return conversation.Message{}, fmt.Errorf("stamping a conversation: %w", err)
 	}
 	return written, nil
-}
-
-func (p *Database) OpenQueuedSlackTurn(
-	ctx context.Context, lead time.Duration, maxPending int,
-) (bool, error) {
-	transaction, err := p.pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin: %w", err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-
-	var organization uuid.UUID
-	var conversationID uuid.UUID
-	err = transaction.QueryRow(ctx, `
-		SELECT conversation.org_id, conversation.conversation_id
-		  FROM conversation
-		  JOIN conversation_message message
-		    ON message.org_id = conversation.org_id
-		   AND message.conversation_id = conversation.conversation_id
-		   AND message.investigation_id IS NULL AND message.client_message_id IS NULL AND message.role = 1
-		 WHERE conversation.source = 'slack' AND NOT EXISTS (
-		       SELECT 1 FROM investigation
-		        WHERE investigation.org_id = conversation.org_id
-		          AND investigation.conversation_id = conversation.conversation_id
-		          AND investigation.status = 1)
-		   AND ($1 <= 0 OR (
-		       SELECT count(*) FROM investigation i
-		        WHERE i.org_id = conversation.org_id AND i.status = 1
-		          AND NOT `+runningAgentInvestigation+`) < $1)
-		 ORDER BY message.created_at, conversation.conversation_id
-		 LIMIT 1`, maxPending).Scan(&organization, &conversationID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("finding queued Slack work: %w", err)
-	}
-	if err = reserveWaitingInvestigations(ctx, transaction, organization, maxPending, 1); err != nil {
-		if errors.Is(err, ErrInvestigationCapacity) {
-			return false, nil
-		}
-		return false, err
-	}
-	_, opened, err := openSlackTurn(ctx, transaction, organization, conversationID, lead)
-	if err != nil || !opened {
-		return false, err
-	}
-	if err = transaction.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit: %w", err)
-	}
-	return true, nil
-}
-
-func openSlackTurn(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	id uuid.UUID, lead time.Duration,
-) (conversation.Turn, bool, error) {
-	var (
-		incidentID *uuid.UUID
-		subject    string
-	)
-	if err := transaction.QueryRow(ctx, `
-		SELECT incident_id, title
-		  FROM conversation
-		 WHERE conversation_id = $1 AND org_id = $2 AND source = 'slack'
-		   FOR UPDATE`, id, organization).Scan(&incidentID, &subject); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return conversation.Turn{}, false, conversation.ErrUnknown
-		}
-		return conversation.Turn{}, false, fmt.Errorf("locking a conversation: %w", err)
-	}
-	var running bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM investigation
-		 WHERE org_id = $1 AND conversation_id = $2 AND status = 1)`,
-		organization, id).Scan(&running); err != nil {
-		return conversation.Turn{}, false, fmt.Errorf("checking active Slack turn: %w", err)
-	}
-	if running {
-		return conversation.Turn{}, false, nil
-	}
-
-	lastSequence, err := queuedBatch(ctx, transaction, organization, id)
-	if err != nil {
-		return conversation.Turn{}, false, err
-	}
-	if lastSequence == 0 {
-		return conversation.Turn{}, false, nil
-	}
-
-	var from, until time.Time
-	if err = transaction.QueryRow(ctx, `SELECT window_from, window_until FROM conversation_message
-		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL AND client_message_id IS NULL AND role = 1
-		ORDER BY sequence LIMIT 1`, organization, id).Scan(&from, &until); err != nil {
-		return conversation.Turn{}, false, err
-	}
-
-	investigationID := uuid.New()
-	var (
-		ordinal   int
-		createdAt time.Time
-	)
-	err = transaction.QueryRow(ctx, `
-		INSERT INTO investigation (investigation_id, org_id, incident_id,
-		                           subject, window_from, window_until, conversation_id,
-		                           turn)
-		SELECT $1, $2, $3, $4, $5, $6, $7,
-		       coalesce((SELECT max(turn)
-		                   FROM investigation existing
-		                  WHERE existing.org_id = $2
-		                    AND existing.conversation_id = $7), 0) + 1
-		RETURNING turn, created_at`,
-		investigationID, organization, incidentID, subject, from, until,
-		id).Scan(&ordinal, &createdAt)
-	if err != nil {
-		return conversation.Turn{}, false, fmt.Errorf("opening a turn: %w", err)
-	}
-
-	if _, err := transaction.Exec(ctx, `
-		UPDATE conversation_message
-		   SET investigation_id = $1
-		 WHERE org_id = $2 AND conversation_id = $3 AND investigation_id IS NULL AND client_message_id IS NULL
-		   AND role = 1 AND sequence <= $4`,
-		investigationID, organization, id, lastSequence); err != nil {
-		return conversation.Turn{}, false, fmt.Errorf("attaching queued messages: %w", err)
-	}
-	if _, err := queueInvestigation(ctx, transaction, organization, investigationID); err != nil {
-		return conversation.Turn{}, false, err
-	}
-
-	return conversation.Turn{
-		InvestigationID: investigationID,
-		Ordinal:         ordinal,
-		Status:          investigation.StatusRunning.PublicStatus(false),
-		CreatedAt:       createdAt,
-	}, true, nil
-}
-
-func queuedBatch(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	id uuid.UUID,
-) (int64, error) {
-	rows, err := transaction.Query(ctx, `
-		SELECT sequence, octet_length(text)
-		  FROM conversation_message
-		 WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL AND client_message_id IS NULL
-		   AND role = 1
-		 ORDER BY sequence LIMIT $3`, organization, id, maxQueuedMessages)
-	if err != nil {
-		return 0, fmt.Errorf("reading queued messages: %w", err)
-	}
-	defer rows.Close()
-
-	// Keep complete Messages in order. Later Messages remain queued for the next turn.
-	const maxBatchBytes = 64 << 10
-	var lastSequence int64
-	var totalBytes int
-	for rows.Next() {
-		var sequence int64
-		var size int
-		if err := rows.Scan(&sequence, &size); err != nil {
-			return 0, fmt.Errorf("scanning a queued message: %w", err)
-		}
-		if totalBytes+size > maxBatchBytes && lastSequence != 0 {
-			break
-		}
-		lastSequence = sequence
-		totalBytes += size
-	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("reading queued messages: %w", err)
-	}
-	return lastSequence, nil
-}
-
-func turnWindow(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	incidentID *uuid.UUID, lead time.Duration,
-) (time.Time, time.Time, error) {
-	now := time.Now().UTC()
-	if incidentID == nil {
-		return now.Add(-conversation.QuestionWindow(lead)), now, nil
-	}
-	var (
-		firstSeen time.Time
-		lastSeen  time.Time
-		status    int16
-	)
-	if err := transaction.QueryRow(ctx, `
-		SELECT first_seen_at, last_seen_at, status
-		  FROM incident
-		 WHERE incident_id = $1 AND org_id = $2`,
-		*incidentID, organization).Scan(
-		&firstSeen, &lastSeen, &status); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return now.Add(-lead), now, nil
-		}
-		return time.Time{}, time.Time{}, fmt.Errorf("reading a turn's incident: %w", err)
-	}
-	until := lastSeen
-	if status == 1 {
-		until = now
-	}
-	return firstSeen.Add(-lead), until, nil
 }
 
 func lockConversation(
@@ -489,13 +285,6 @@ func scanMessage(row scanned, extra ...any) (conversation.Message, error) {
 
 const maxQueuedMessages = 100
 
-func reserveQueuedMessage(ctx context.Context, tx pgx.Tx, organization uuid.UUID) error {
-	if err := lockOrganizationAdmissions(ctx, tx, organization); err != nil {
-		return err
-	}
-	return checkConversationQueueCapacity(ctx, tx, organization)
-}
-
 func lockOrganizationAdmissions(ctx context.Context, tx pgx.Tx, org uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, org.String()); err != nil {
 		return fmt.Errorf("locking Organization work admission: %w", err)
@@ -505,11 +294,8 @@ func lockOrganizationAdmissions(ctx context.Context, tx pgx.Tx, org uuid.UUID) e
 
 func checkConversationQueueCapacity(ctx context.Context, tx pgx.Tx, organization uuid.UUID) error {
 	var queued int
-	if err := tx.QueryRow(ctx, `SELECT
-	    (SELECT count(*) FROM conversation_message m JOIN conversation c USING (org_id, conversation_id)
-	        WHERE m.org_id = $1 AND c.source = 'slack'
-	          AND m.investigation_id IS NULL AND m.client_message_id IS NULL AND m.role = 1) +
-	    (SELECT count(*) FROM agent_execution WHERE org_id = $1 AND status = 'queued' AND conversation_id IS NOT NULL)`,
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent_execution
+	    WHERE org_id = $1 AND status = 'queued' AND conversation_id IS NOT NULL`,
 		organization).Scan(&queued); err != nil {
 		return fmt.Errorf("counting queued Messages: %w", err)
 	}
@@ -517,36 +303,4 @@ func checkConversationQueueCapacity(ctx context.Context, tx pgx.Tx, organization
 		return conversation.ErrQueueFull
 	}
 	return nil
-}
-
-func slackMessageWindow(
-	ctx context.Context,
-	tx pgx.Tx,
-	org uuid.UUID,
-	id uuid.UUID,
-	lead time.Duration,
-) (conversation.Window, error) {
-	var from, until *time.Time
-	err := tx.QueryRow(ctx, `SELECT window_from, window_until FROM conversation_message
-		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL AND client_message_id IS NULL AND role = 1
-		ORDER BY sequence LIMIT 1`, org, id).Scan(&from, &until)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return conversation.Window{}, err
-	}
-	if from != nil {
-		return conversation.Window{From: *from, Until: *until}, nil
-	}
-	var incident *uuid.UUID
-	if err = tx.QueryRow(ctx, `SELECT incident_id FROM conversation WHERE org_id = $1 AND conversation_id = $2`, org, id).Scan(&incident); err != nil {
-		return conversation.Window{}, err
-	}
-	f, u, err := turnWindow(ctx, tx, org, incident, lead)
-	if err != nil {
-		return conversation.Window{}, err
-	}
-	window := (conversation.Window{From: f, Until: u}).Normalized()
-	if !window.Valid(time.Now()) {
-		return conversation.Window{}, conversation.ErrInvalidWindow
-	}
-	return window, nil
 }

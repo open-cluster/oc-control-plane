@@ -130,6 +130,17 @@ func (s *AgentStateSaver) DeleteSession(ctx context.Context, session string) err
 	})
 }
 
+// The Conversation lock and claim eligibility serialize this reset with legacy promotion.
+func discardLegacySlackCheckpoint(ctx context.Context, tx pgx.Tx, org, conversationID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `DELETE FROM agent_checkpoint checkpoint USING conversation c
+		WHERE checkpoint.org_id = $1 AND checkpoint.conversation_id = $2 AND checkpoint.committed
+		  AND c.org_id = checkpoint.org_id AND c.conversation_id = checkpoint.conversation_id AND c.source = 'slack'
+		  AND NOT EXISTS (SELECT 1 FROM agent_execution chat
+		     WHERE chat.org_id = checkpoint.org_id AND chat.conversation_id = checkpoint.conversation_id
+		       AND chat.status = 'completed')`, org, conversationID)
+	return err
+}
+
 func finishAgentCheckpoint(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, status AgentExecutionStatus) error {
 	switch status {
 	case AgentExecutionCompleted:

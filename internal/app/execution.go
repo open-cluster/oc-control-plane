@@ -44,22 +44,22 @@ type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (
 
 // RunExecutions owns worker lifetime. A wakeup after admission accelerates polling.
 func RunExecutions(ctx context.Context, db *storage.Database, workers int, wake <-chan struct{}, prepare PrepareExecution, logger *slog.Logger) {
-	runExecutions(ctx, db, workers, wake, prepare, logger, nil, "")
+	runExecutions(ctx, db, workers, wake, nil, prepare, logger, nil, "")
 }
 
-func runExecutions(ctx context.Context, db *storage.Database, workers int, wake <-chan struct{}, prepare PrepareExecution,
+func runExecutions(ctx context.Context, db *storage.Database, workers int, wake, slackWake <-chan struct{}, prepare PrepareExecution,
 	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID, string), modelSecret string,
 ) {
 	var running sync.WaitGroup
 	for range max(1, workers) {
 		running.Go(func() {
-			runExecutionWorker(ctx, db, wake, prepare, logger, suggestTitle, modelSecret)
+			runExecutionWorker(ctx, db, wake, slackWake, prepare, logger, suggestTitle, modelSecret)
 		})
 	}
 	running.Wait()
 }
 
-func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare PrepareExecution,
+func runExecutionWorker(ctx context.Context, db *storage.Database, wake, slackWake <-chan struct{}, prepare PrepareExecution,
 	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID, string), modelSecret string,
 ) {
 	for ctx.Err() == nil {
@@ -78,6 +78,7 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
+		case <-slackWake:
 		case _, open := <-wake:
 			if !open {
 				wake = nil
@@ -185,7 +186,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 			}
 		}
 		input, inputErr := loadInput(runCtx)
-		if errors.Is(inputErr, authz.ErrNotAMember) {
+		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) {
 			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 		}
 		if inputErr != nil {

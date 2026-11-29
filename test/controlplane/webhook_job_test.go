@@ -157,10 +157,11 @@ func TestTerminalSlackMessageCanBeRecoveredByConversationAndMessage(t *testing.T
 		t.Fatalf("recovery audit omitted message context: integration=%q sequence=%d error=%v",
 			auditedIntegration, auditedSequence, err)
 	}
-	if err := database.QueryRow(ctx, `SELECT status, attempts FROM slack_message_work
+	var executionCount int
+	if err := database.QueryRow(ctx, `SELECT count(*) FROM agent_execution
 		WHERE org_id = $1 AND conversation_id = $2 AND message_sequence = 1`,
-		surfaceOrg, conversationID).Scan(&workStatus, &attempts); err != nil || workStatus != 1 || attempts != 0 {
-		t.Fatalf("recovered work status=%d attempts=%d error=%v", workStatus, attempts, err)
+		surfaceOrg, conversationID).Scan(&executionCount); err != nil || executionCount != 1 {
+		t.Fatalf("recovery admitted %d Chat executions: %v", executionCount, err)
 	}
 	if status, body = plane.call(t, http.MethodPost, base, nil); status != http.StatusConflict {
 		t.Fatalf("recovering nonterminal work = %d: %s", status, body)
@@ -178,10 +179,16 @@ func recordTerminalSlackMessageWork(t *testing.T, database *pgx.Conn, integratio
 	), chat AS (
 		INSERT INTO conversation (conversation_id, org_id, source, title)
 		SELECT $6, org_id, 'slack', 'Slack replay' FROM delivery RETURNING conversation_id, org_id
+	), installation AS (
+		INSERT INTO integration_installation (org_id, integration_id, provider, installation_key)
+		SELECT org_id, integration_id, 'slack', ARRAY['A0OPENCLUSTER', $8] FROM delivery
+	), binding AS (
+		INSERT INTO slack_conversation (conversation_id, org_id, integration_id, channel_id, thread_ts)
+		SELECT conversation_id, org_id, integration_id, 'CLEGACY', '1.0' FROM chat JOIN delivery USING (org_id)
 	), message AS (
 		INSERT INTO conversation_message
-			(conversation_id, org_id, sequence, role, author_id, text, window_from, window_until)
-		SELECT conversation_id, org_id, 1, 1, 'UREPLAY', 'investigate', now()-interval '1 hour', now()
+			(conversation_id, org_id, sequence, role, author_id, text, provider_message_id, window_from, window_until)
+		SELECT conversation_id, org_id, 1, 1, 'UREPLAY', 'investigate', '1.0', now()-interval '1 hour', now()
 		FROM chat RETURNING conversation_id, org_id, sequence
 	)
 		INSERT INTO slack_message_work

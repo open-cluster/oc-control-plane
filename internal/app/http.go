@@ -190,7 +190,9 @@ func webhookRouter(process assembled) http.Handler {
 		Database: process.database,
 		Logger:   process.logger,
 		Adapters: webhookAdapters(),
-		Slack:    newSlackAgent(cfg, agentAvailable),
+		Slack: &webhooks.SlackAgent{
+			SigningSecret: cfg.SlackSigningSecret, AgentAvailable: agentAvailable, WakeExecution: process.slackWake,
+		},
 		AlertAdmission: storage.AlertAdmissionPolicy{
 			AgentAvailable: agentAvailable,
 			WindowLead:     defaultInvestigationWindowLead,

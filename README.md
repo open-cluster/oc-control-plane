@@ -95,15 +95,16 @@ Organization, and operational mutations are audited.
 
 Chat and Investigations run on AgentScope. It handles model calls, Tool scheduling, context
 management, and reply recovery. PostgreSQL stores checkpoints and fences Tool authorization,
-evidence recording, and result acceptance. Slack continues to use assigned Investigation turns during the transition.
+evidence recording, and result acceptance. Web and Slack admit ordinary questions as Chat.
 After the investigative reply completes, AgentScope makes a separate structured report request.
 OpenCluster validates the Conclusion and commits it with the execution outcome and any linked
 Message for a legacy assigned turn. Explicit and autonomous Investigations record an assessment when
-they conclude. Web Chat commits the assistant Message and Conversation checkpoint together.
+they conclude. Chat commits the assistant Message and Conversation checkpoint together.
 A crash before commit can regenerate the report from the completed checkpoint without resuming
 the investigative reply.
-Stop older control-plane instances before applying the web Chat and execution migrations. The upgraded
-control plane can resume recoverable legacy Investigation work that was already accepted.
+Stop older control-plane instances before applying the Chat execution migrations. Upgrade Slack Chat
+admission and delivery together. The upgraded control plane can resume already accepted legacy Investigations.
+The first native Slack Chat starts with its own reasoning context while historical records are retained.
 
 Findings require citations to successful reads. Failed or skipped reads can explain
 limitations. Action Proposals for obtaining missing evidence may omit citations. Chat and

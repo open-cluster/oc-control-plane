@@ -23,7 +23,7 @@ func TestSlackMessageMetricsUseTheBoundedWebhookContract(t *testing.T) {
 			t.Fatalf("GET /metrics = %d: %s", status, body)
 		}
 		if strings.Contains(body, "oc_webhooks_slack_ack_duration") &&
-			strings.Contains(body, "oc_webhooks_delivery_delay") {
+			strings.Contains(body, "oc_webhooks_requests_total") {
 			if !strings.Contains(body, "oc_webhooks_requests_total") ||
 				!strings.Contains(body, `surface="slack"`) ||
 				!strings.Contains(body, `result="accepted"`) ||

@@ -82,6 +82,8 @@ Set `OC_SLACK_CLIENT_ID` and either `OC_SLACK_CLIENT_SECRET_FILE` or `OC_SLACK_C
 
 To receive mentions, set `OC_SLACK_SIGNING_SECRET_FILE` or `OC_SLACK_SIGNING_SECRET`. In Slack Event Subscriptions, set the request URL to your public HTTPS origin followed by `/webhooks/v1/slack/events` and subscribe to the `app_mention` bot event.
 
+To receive follow-ups without a mention in existing Chat threads, also subscribe to the `message.channels` bot event for public channels or `message.groups` for private channels. The app must have the corresponding channel history scope and belong to the channel.
+
 See the [Slack guide](/integrations/collaboration/slack) for scopes, connection options, and channel access.
 
 ## Backend listener and public origin

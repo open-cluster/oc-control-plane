@@ -20,7 +20,7 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func TestAlertBatchSharesCapacityWithManualConversationAndSlackProducers(t *testing.T) {
+func TestAlertBatchSharesAdmissionLockWithManualInvestigationAndChat(t *testing.T) {
 	database := openDatabaseForTest(t, postgresDSN(t)+"&pool_max_conns=6")
 	if _, err := database.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
@@ -34,16 +34,6 @@ func TestAlertBatchSharesCapacityWithManualConversationAndSlackProducers(t *test
 	slack, err := connectSlack(t, database, organization, "Slack", slackInstallation("TSHARED"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := database.RecordSlackMessage(ctx, organization, storage.SlackMessage{
-		Integration: slack.ID, ContentDigest: randomDigest(t), Channel: "CSHARED", Thread: "1.0",
-		Subject: "slack question", AuthorID: "USHARED", Text: "investigate",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	work, found, err := database.ClaimSlackMessageWork(ctx, "slack-worker", time.Minute)
-	if err != nil || !found {
-		t.Fatalf("Slack job: found=%t err=%v", found, err)
 	}
 	pool, err := poolForTest(database, organization)
 	if err != nil {
@@ -78,7 +68,14 @@ func TestAlertBatchSharesCapacityWithManualConversationAndSlackProducers(t *test
 			conversation.NewMessage{Text: "What changed?"})
 		web <- err
 	}()
-	go func() { slackResult <- database.ApplySlackMessageWork(ctx, organization, work, time.Hour, 3) }()
+	digest := randomDigest(t)
+	go func() {
+		_, err := database.RecordSlackMessage(ctx, organization, storage.SlackMessage{
+			Integration: slack.ID, ContentDigest: digest, Channel: "CSHARED", Thread: "1.0", MessageID: "1.0",
+			Subject: "slack question", AuthorID: "USHARED", Text: "investigate",
+		})
+		slackResult <- err
+	}()
 	awaitInvestigationAdmissionWaiters(t, ctx, pool, 3)
 	if err := fence.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -92,16 +89,8 @@ func TestAlertBatchSharesCapacityWithManualConversationAndSlackProducers(t *test
 	if err := <-web; err != nil {
 		t.Fatalf("Conversation producer: %v", err)
 	}
-	if err := <-slackResult; !errors.Is(err, storage.ErrInvestigationCapacity) {
+	if err := <-slackResult; err != nil {
 		t.Fatalf("Slack producer: %v", err)
-	}
-	for range 3 {
-		if _, _, found, err := claimFixtureInvestigation(ctx, database); err != nil || !found {
-			t.Fatalf("claiming alert batch: found=%t err=%v", found, err)
-		}
-	}
-	if err := database.ApplySlackMessageWork(ctx, organization, work, time.Hour, 3); err != nil {
-		t.Fatalf("Slack retry after alert batch was claimed: %v", err)
 	}
 }
 
@@ -149,9 +138,6 @@ func TestAcceptedAlertDeliveryLeavesAnInvestigationClaimableWithoutAWebhookWorke
 	if read.WindowFrom.UTC().Format(time.RFC3339) != "2026-09-29T08:00:00Z" ||
 		read.WindowUntil.UTC().Format(time.RFC3339) != "2026-09-29T10:00:00Z" {
 		t.Fatalf("Investigation used incomplete Incident window: %s to %s", read.WindowFrom, read.WindowUntil)
-	}
-	if _, found, err := database.ClaimSlackMessageWork(ctx, "unused-alert-worker", time.Minute); err != nil || found {
-		t.Fatalf("new alert delivery queued webhook work: found=%t err=%v", found, err)
 	}
 	pool, err := poolForTest(database, organization)
 	if err != nil {

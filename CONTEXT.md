@@ -51,8 +51,7 @@ Redelivery is idempotent, and its source timestamps remain distinct from receipt
 ## Webhook Delivery
 
 One accepted inbound webhook request retained for durable idempotency. It is not an API
-resource or a work lifecycle. Alert effects commit during intake; accepted Slack Messages
-have their own durable processing and recovery lifecycle.
+resource or a work lifecycle. Alert effects and native Slack Chat admission commit during intake.
 
 ## Incident
 
@@ -71,14 +70,14 @@ its execution and checkpoint. Completed reports remain immutable.
 ## Conversation
 
 The durable history of a Chat. Its immutable Source is `web` or `slack`. It contains
-ordered visible Messages. Web Chat uses a Conversation checkpoint across replies.
-Transitional Slack Conversations still open assigned Investigation turns.
+ordered visible Messages. Web and Slack Chat each use their Conversation checkpoint across replies.
+Slack Conversations belong to a verified Provider Installation and its originating thread.
 
 ## Message
 
 One ordered entry in a Conversation. Its role is `user` or `assistant`; the Conversation
-Source determines how a user Message is attributed. A web user Message admits one Chat
-execution. Messages assigned to a historical Investigation are the request for that turn.
+Source determines how a user Message is attributed. A user Message admits one Chat execution.
+Slack author IDs identify participants in Slack. Messages assigned to a historical Investigation are the request for that turn.
 
 ## Finding
 

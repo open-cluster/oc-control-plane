@@ -273,8 +273,51 @@ func TestAuthenticatedAppendRefusesSlackConversationWithoutSideEffects(t *testin
 		org, recorded.Conversation).Scan(&messages, &turns, &audits); err != nil {
 		t.Fatal(err)
 	}
-	if messages != 1 || turns != 0 || audits != 0 {
+	if messages != 1 || turns != 0 || audits != 1 {
 		t.Fatalf("refused append persisted messages=%d turns=%d audits=%d", messages, turns, audits)
+	}
+}
+
+func TestConcurrentSlackMessagesCreateOneThreadAndOneExecutionPerMessage(t *testing.T) {
+	database, org, _ := twoOrganizationsInOneDatabase(t)
+	ctx := t.Context()
+	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TCONCURRENT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 4)
+	for _, id := range []string{"1.0", "2.0", "1.0", "2.0"} {
+		input := storage.SlackMessage{
+			Integration: integration.ID, ContentDigest: randomDigest(t), Channel: "CRACE", Thread: "1.0",
+			MessageID: id, AuthorID: "URACE", Subject: "Concurrent Slack Chat", Text: "What changed?",
+		}
+		go func() {
+			<-start
+			_, err := database.RecordSlackMessage(ctx, org, input)
+			results <- err
+		}()
+	}
+	close(start)
+	for range 4 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chats, messages, executions, investigations int
+	if err := pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM conversation WHERE org_id = $1),
+		(SELECT count(*) FROM conversation_message WHERE org_id = $1),
+		(SELECT count(*) FROM agent_execution WHERE org_id = $1 AND conversation_id IS NOT NULL),
+		(SELECT count(*) FROM investigation WHERE org_id = $1)`, org).
+		Scan(&chats, &messages, &executions, &investigations); err != nil ||
+		chats != 1 || messages != 2 || executions != 2 || investigations != 0 {
+		t.Fatalf("parallel admission counts = %d Conversations, %d Messages, %d Chat executions, %d Investigations: %v",
+			chats, messages, executions, investigations, err)
 	}
 }
 
@@ -286,8 +329,8 @@ func TestSlackQueueCapacityPreservesDeduplicationAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	said := storage.SlackMessage{Integration: integration.ID, ContentDigest: randomDigest(t),
-		Channel: "CQUEUE", Thread: "1.0", Subject: "queue", AuthorID: "UQUEUE", Text: "first"}
-	slack, err := database.RecordSlackMessage(ctx, org, said)
+		Channel: "CQUEUE", Thread: "1.0", MessageID: "1.0", Subject: "queue", AuthorID: "UQUEUE", Text: "first"}
+	_, err = database.RecordSlackMessage(ctx, org, said)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,12 +346,13 @@ func TestSlackQueueCapacityPreservesDeduplicationAndRetry(t *testing.T) {
 		t.Fatalf("duplicate at capacity: %+v, %v", outcome, err)
 	}
 	said.ContentDigest = randomDigest(t)
+	said.MessageID = "2.0"
 	said.Text = "retry after capacity is available"
 	if _, err := database.RecordSlackMessage(ctx, org, said); !errors.Is(err, conversation.ErrQueueFull) {
 		t.Fatalf("new Message at capacity: %v", err)
 	}
-	if _, started, err := openTurnForTest(database, ctx, org, slack.Conversation, turnWindowLead); err != nil || !started {
-		t.Fatalf("drain: %v, %v", started, err)
+	if _, _, err := database.ClaimNextAgentExecution(ctx, time.Minute); err != nil {
+		t.Fatalf("claiming queued Chat: %v", err)
 	}
 	if outcome, err := database.RecordSlackMessage(ctx, org, said); err != nil || outcome.Duplicate {
 		t.Fatalf("retry after refusal: %+v, %v", outcome, err)
