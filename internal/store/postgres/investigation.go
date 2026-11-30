@@ -71,9 +71,7 @@ func (p *Database) investigation(
 	if err != nil {
 		return investigation.Investigation{}, fmt.Errorf("checking cited evidence: %w", err)
 	}
-	if missing {
-		found.Conclusion.MarkMissingEvidence()
-	}
+	found.EvidenceUnavailable = missing
 	return found, nil
 }
 

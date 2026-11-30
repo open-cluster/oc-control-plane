@@ -140,9 +140,8 @@ func TestIssue150MigrationConvertsSupportedRetainedData(t *testing.T) {
 	if len(anchors) != 1 || finding.Statement != "Checkout was unavailable" || !reflect.DeepEqual(anchors[0].RunRefs, []int{1, 9}) ||
 		!reflect.DeepEqual(anchors[0].EvidenceRefs, []investigation.HistoricalEvidenceRef{{
 			ToolRunID: runs[0].ID, InvestigationID: investigationID, ToolRunOrdinal: 1,
-		}}) || len(report.Conclusion.Limitations) != 1 ||
-		report.Conclusion.Limitations[0].Statement != investigation.MissingEvidenceStatement {
-		t.Fatalf("migrated Finding = %+v, limitations = %+v", finding, report.Conclusion.Limitations)
+		}}) || !report.EvidenceUnavailable || len(report.Conclusion.Limitations) != 0 {
+		t.Fatalf("migrated Finding = %+v, evidence unavailable = %t, limitations = %+v", finding, report.EvidenceUnavailable, report.Conclusion.Limitations)
 	}
 	pausedIntegration, err := database.Integration(ctx, org, pausedIntegrationID)
 	if err != nil || !pausedIntegration.Disconnected || len(pausedIntegration.CredentialSealed) != 0 || len(pausedIntegration.WebhookSecretDigest) != 0 || pausedIntegration.Status != "" || !pausedIntegration.VerifiedAt.IsZero() || len(pausedIntegration.VerificationGrants) != 0 || pausedIntegration.Installation != nil {

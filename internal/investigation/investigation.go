@@ -71,13 +71,6 @@ const (
 	HistoricalAnswerOnly ConclusionStatus = "answer_only"
 )
 
-var ConclusionStatuses = []string{
-	string(VerifiedCause),
-	string(SupportedExplanation),
-	string(Inconclusive),
-	string(HistoricalAnswerOnly),
-}
-
 type Impact struct {
 	Summary      string        `json:"summary"`
 	EvidenceRefs []EvidenceRef `json:"evidenceRefs,omitempty"`
@@ -88,16 +81,8 @@ type FindingKind string
 const (
 	FindingCause              FindingKind = "cause"
 	FindingContributingFactor FindingKind = "contributing_factor"
-	FindingRuledOut           FindingKind = "ruled_out"
 	FindingObservation        FindingKind = "observation"
 )
-
-var FindingKinds = []string{
-	string(FindingCause),
-	string(FindingContributingFactor),
-	string(FindingObservation),
-	string(FindingRuledOut),
-}
 
 type HypothesisStatus string
 
@@ -106,12 +91,6 @@ const (
 	HypothesisRuledOut   HypothesisStatus = "ruled_out"
 	HypothesisUnresolved HypothesisStatus = "unresolved"
 )
-
-var HypothesisStatuses = []string{
-	string(HypothesisSupported),
-	string(HypothesisRuledOut),
-	string(HypothesisUnresolved),
-}
 
 type HypothesisResult struct {
 	Statement    string           `json:"statement"`
@@ -127,28 +106,10 @@ type ActionProposal struct {
 	EvidenceRefs []EvidenceRef `json:"evidenceRefs,omitempty"`
 }
 
-type LimitationType string
-
-const (
-	LimitationMissingTelemetry     LimitationType = "missing_telemetry"
-	LimitationMissingAccess        LimitationType = "missing_access"
-	LimitationContradiction        LimitationType = "contradiction"
-	LimitationUnresolvedAssumption LimitationType = "unresolved_assumption"
-	LimitationEssentialHumanInput  LimitationType = "essential_human_input"
-)
-
-var LimitationTypes = []string{
-	string(LimitationMissingTelemetry),
-	string(LimitationMissingAccess),
-	string(LimitationContradiction),
-	string(LimitationUnresolvedAssumption),
-	string(LimitationEssentialHumanInput),
-}
-
 type Limitation struct {
-	Type         LimitationType `json:"type"`
-	Statement    string         `json:"statement"`
-	EvidenceRefs []EvidenceRef  `json:"evidenceRefs,omitempty"`
+	Type         string        `json:"type,omitempty"`
+	Statement    string        `json:"statement"`
+	EvidenceRefs []EvidenceRef `json:"evidenceRefs,omitempty"`
 }
 
 const (
@@ -171,23 +132,24 @@ func (u Usage) Add(other Usage) Usage {
 }
 
 type Investigation struct {
-	ExecutionID    uuid.UUID
-	ID             uuid.UUID
-	IncidentID     uuid.UUID
-	ConversationID uuid.UUID
-	Turn           int
-	Subject        string
-	WindowFrom     time.Time
-	WindowUntil    time.Time
-	Status         Status
-	Claimed        bool
-	Conclusion     Conclusion
-	Historical     HistoricalCitations
-	StoppedBy      string
-	Error          string
-	Usage          Usage
-	CreatedAt      time.Time
-	ConcludedAt    time.Time
+	ExecutionID         uuid.UUID
+	ID                  uuid.UUID
+	IncidentID          uuid.UUID
+	ConversationID      uuid.UUID
+	Turn                int
+	Subject             string
+	WindowFrom          time.Time
+	WindowUntil         time.Time
+	Status              Status
+	Claimed             bool
+	Conclusion          Conclusion
+	Historical          HistoricalCitations
+	EvidenceUnavailable bool
+	StoppedBy           string
+	Error               string
+	Usage               Usage
+	CreatedAt           time.Time
+	ConcludedAt         time.Time
 }
 
 type ToolRun struct {

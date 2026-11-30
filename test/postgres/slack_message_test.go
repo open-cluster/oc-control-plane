@@ -239,9 +239,8 @@ func TestLegacySlackStreamDrainsThroughTheSameUpdatePath(t *testing.T) {
 		investigation.Conclusion{Status: investigation.Inconclusive, Summary: "Stored legacy answer."}); err != nil {
 		t.Fatal(err)
 	}
-	if err := seedInvestigationEvent(ctx, database, org, turn.InvestigationID, investigation.Event{
-		Type: investigation.EventProgress, Payload: map[string]any{"text": "Historical progress"},
-	}); err != nil {
+	if err := seedInvestigationEvent(ctx, database, org, turn.InvestigationID, historicalInvestigationProgress,
+		map[string]any{"text": "Historical progress"}); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := poolForTest(database, org)

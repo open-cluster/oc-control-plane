@@ -24,18 +24,24 @@ func claimFixtureInvestigation(ctx context.Context, db *storage.Database) (uuid.
 	return org, opened, err == nil, err
 }
 
-func seedInvestigationEvent(ctx context.Context, db *storage.Database, org, id uuid.UUID, event investigation.Event) error {
+const (
+	historicalInvestigationStarted   int16 = 1
+	historicalInvestigationProgress  int16 = 2
+	historicalInvestigationConcluded int16 = 6
+)
+
+func seedInvestigationEvent(ctx context.Context, db *storage.Database, org, id uuid.UUID, kind int16, details map[string]any) error {
 	pool, err := poolForTest(db, org)
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(event.Payload)
+	payload, err := json.Marshal(details)
 	if err != nil {
 		return err
 	}
 	_, err = pool.Exec(ctx, `INSERT INTO investigation_event (org_id, investigation_id, sequence, type, payload)
 		SELECT $1, $2, coalesce(max(sequence), 0) + 1, $3, $4
-		FROM investigation_event WHERE org_id = $1 AND investigation_id = $2`, org, id, int16(event.Type), payload)
+		FROM investigation_event WHERE org_id = $1 AND investigation_id = $2`, org, id, kind, payload)
 	return err
 }
 
@@ -65,7 +71,7 @@ func seedInvestigationConclusion(ctx context.Context, db *storage.Database, org,
 	SELECT i.org_id, i.investigation_id, (SELECT coalesce(max(sequence), 0) + 1 FROM investigation_event
 		WHERE org_id = i.org_id AND investigation_id = i.investigation_id), $5,
 		jsonb_build_object('summary', $4::text, 'status', $6::text) FROM ended i`,
-		org, id, report, conclusion.Summary, int16(investigation.EventConcluded), string(conclusion.Status))
+		org, id, report, conclusion.Summary, historicalInvestigationConcluded, string(conclusion.Status))
 	return err
 }
 
@@ -86,17 +92,13 @@ func aTurn(
 
 func appendEvents(
 	t *testing.T, database *storage.Database, organization uuid.UUID,
-	id uuid.UUID, types ...investigation.EventType,
+	id uuid.UUID, types ...int16,
 ) {
 	t.Helper()
 
 	for position, eventType := range types {
-		if err := seedInvestigationEvent(context.Background(), database, organization, id, investigation.Event{
-			Sequence: int64(position + 1),
-			At:       time.Now().UTC(),
-			Type:     eventType,
-			Payload:  map[string]any{"position": position},
-		}); err != nil {
+		if err := seedInvestigationEvent(context.Background(), database, organization, id, eventType,
+			map[string]any{"position": position}); err != nil {
 			t.Fatalf("appending event %d: %v", position+1, err)
 		}
 	}
@@ -107,8 +109,7 @@ func TestInvestigationCannotBeDeletedThroughItsEventHistory(t *testing.T) {
 
 	database, organization := migratedDatabase(t)
 	id := aTurn(t, database, organization)
-	appendEvents(t, database, organization, id, investigation.EventStarted,
-		investigation.EventConcluded)
+	appendEvents(t, database, organization, id, historicalInvestigationStarted, historicalInvestigationConcluded)
 
 	pool, err := poolForTest(database, organization)
 	if err != nil {

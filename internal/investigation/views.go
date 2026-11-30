@@ -13,28 +13,29 @@ type usageView struct {
 }
 
 type investigationView struct {
-	ID               string             `json:"id"`
-	Status           string             `json:"status"`
-	Subject          string             `json:"subject"`
-	IncidentID       string             `json:"incidentId,omitempty"`
-	ConversationID   string             `json:"conversationId,omitempty"`
-	ExecutionID      string             `json:"executionId,omitempty"`
-	EventsURL        string             `json:"eventsUrl,omitempty"`
-	WindowFrom       string             `json:"windowFrom"`
-	WindowUntil      string             `json:"windowUntil"`
-	ConclusionStatus ConclusionStatus   `json:"conclusionStatus,omitempty"`
-	Summary          string             `json:"summary,omitempty"`
-	Impact           Impact             `json:"impact"`
-	Findings         []Finding          `json:"findings"`
-	Hypotheses       []HypothesisResult `json:"hypotheses"`
-	Actions          []ActionProposal   `json:"actions"`
-	Limitations      []Limitation       `json:"limitations"`
-	StoppedBy        string             `json:"stoppedBy,omitempty"`
-	Error            string             `json:"error,omitempty"`
-	Usage            usageView          `json:"usage"`
-	CreatedAt        string             `json:"createdAt"`
-	ConcludedAt      string             `json:"concludedAt,omitempty"`
-	historical       HistoricalCitations
+	ID                  string             `json:"id"`
+	Status              string             `json:"status"`
+	Subject             string             `json:"subject"`
+	IncidentID          string             `json:"incidentId,omitempty"`
+	ConversationID      string             `json:"conversationId,omitempty"`
+	ExecutionID         string             `json:"executionId,omitempty"`
+	EventsURL           string             `json:"eventsUrl,omitempty"`
+	WindowFrom          string             `json:"windowFrom"`
+	WindowUntil         string             `json:"windowUntil"`
+	ConclusionStatus    ConclusionStatus   `json:"conclusionStatus,omitempty"`
+	Summary             string             `json:"summary,omitempty"`
+	Impact              Impact             `json:"impact"`
+	Findings            []Finding          `json:"findings"`
+	Hypotheses          []HypothesisResult `json:"hypotheses"`
+	Actions             []ActionProposal   `json:"actions"`
+	Limitations         []Limitation       `json:"limitations"`
+	EvidenceUnavailable bool               `json:"evidenceUnavailable,omitempty"`
+	StoppedBy           string             `json:"stoppedBy,omitempty"`
+	Error               string             `json:"error,omitempty"`
+	Usage               usageView          `json:"usage"`
+	CreatedAt           string             `json:"createdAt"`
+	ConcludedAt         string             `json:"concludedAt,omitempty"`
+	historical          HistoricalCitations
 }
 
 type runView struct {
@@ -94,21 +95,22 @@ func (view detailView) MarshalJSON() ([]byte, error) {
 
 func investigationViewOf(found Investigation) investigationView {
 	view := investigationView{
-		ID:               found.ID.String(),
-		Status:           found.Status.PublicStatus(found.Claimed),
-		Subject:          found.Subject,
-		WindowFrom:       found.WindowFrom.UTC().Format(time.RFC3339Nano),
-		WindowUntil:      found.WindowUntil.UTC().Format(time.RFC3339Nano),
-		ConclusionStatus: found.Conclusion.Status,
-		Summary:          found.Conclusion.Summary,
-		Impact:           found.Conclusion.Impact,
-		Findings:         append([]Finding{}, found.Conclusion.Findings...),
-		historical:       found.Historical,
-		Hypotheses:       found.Conclusion.Hypotheses,
-		Actions:          found.Conclusion.Actions,
-		Limitations:      found.Conclusion.Limitations,
-		StoppedBy:        found.StoppedBy,
-		Error:            found.Error,
+		ID:                  found.ID.String(),
+		Status:              found.Status.PublicStatus(found.Claimed),
+		Subject:             found.Subject,
+		WindowFrom:          found.WindowFrom.UTC().Format(time.RFC3339Nano),
+		WindowUntil:         found.WindowUntil.UTC().Format(time.RFC3339Nano),
+		ConclusionStatus:    found.Conclusion.Status,
+		Summary:             found.Conclusion.Summary,
+		Impact:              found.Conclusion.Impact,
+		Findings:            append([]Finding{}, found.Conclusion.Findings...),
+		historical:          found.Historical,
+		Hypotheses:          found.Conclusion.Hypotheses,
+		Actions:             found.Conclusion.Actions,
+		Limitations:         found.Conclusion.Limitations,
+		EvidenceUnavailable: found.EvidenceUnavailable,
+		StoppedBy:           found.StoppedBy,
+		Error:               found.Error,
 		Usage: usageView{
 			InputTokens:  found.Usage.InputTokens,
 			OutputTokens: found.Usage.OutputTokens,

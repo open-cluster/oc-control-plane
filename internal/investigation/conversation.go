@@ -22,17 +22,3 @@ type ConversationOrigin struct {
 type EvidenceRef struct {
 	ToolRunID uuid.UUID `json:"toolRunId"`
 }
-
-const MissingEvidenceStatement = "Some cited Tool Runs are no longer available. Retained Findings have not been reverified."
-
-func (c *Conclusion) MarkMissingEvidence() {
-	for _, limitation := range c.Limitations {
-		if limitation.Type == LimitationMissingTelemetry && limitation.Statement == MissingEvidenceStatement {
-			return
-		}
-	}
-	c.Limitations = append(c.Limitations, Limitation{
-		Type:      LimitationMissingTelemetry,
-		Statement: MissingEvidenceStatement,
-	})
-}

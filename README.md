@@ -30,6 +30,7 @@ how a conclusion was reached instead of treating the AI response as a black box.
 Uncertainty, missing telemetry, and unresolved assumptions remain explicit.
 Tool Runs preserve subsecond execution timing separately from source-query bounds.
 Each Tool Run has a stable evidence ID. Retained citations keep their original ordinal links.
+Investigation details indicate when a cited Tool Run is no longer available.
 Web reports, Conversation turns, and event streams enforce source access for both citation forms.
 Source limits and content clipped for the model remain distinct limitations.
 Editors and Admins can inspect retained bounded observations on demand. Ordinary
