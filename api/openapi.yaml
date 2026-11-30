@@ -956,7 +956,8 @@ paths:
   /webhooks/v1/slack/events:
     post:
       operationId: receiveSlackEvent
-      summary: Receive slack event
+      summary: Receive a signed Slack event or interaction
+      description: Receive Slack Events as JSON. With Slack Interactivity enabled, the same endpoint receives signed form submissions for Chat questions.
       tags: [Webhook Intake]
       security:
         - SlackSignature: []
@@ -968,11 +969,18 @@ paths:
         content:
           application/json:
             schema: { type: object, additionalProperties: true }
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload: { type: string, description: JSON-encoded Slack interaction payload. }
       responses:
-        "200": { description: Slack challenge or duplicate accepted. }
+        "200": { description: Slack challenge, duplicate accepted, interaction acknowledgement, or modal validation feedback. }
         "202": { $ref: "#/components/responses/WebhookAccepted" }
         "400": { $ref: "#/components/responses/WebhookRejected" }
         "401": { $ref: "#/components/responses/WebhookUnauthorized" }
+        "404": { description: Slack webhook or Interactivity is disabled. }
         "413": { $ref: "#/components/responses/WebhookOversized" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/WebhookUnavailable" }
