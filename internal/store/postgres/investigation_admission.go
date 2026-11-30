@@ -28,7 +28,7 @@ func (p *Database) CreateInvestigation(
 	var created investigation.Investigation
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		created, err = createInvestigation(ctx, tx, principal, org, wanted, maxPending)
+		created, err = p.createInvestigation(ctx, tx, principal, org, wanted, maxPending)
 		return err
 	})
 	if err != nil {
@@ -37,7 +37,7 @@ func (p *Database) CreateInvestigation(
 	return created, nil
 }
 
-func createInvestigation(ctx context.Context, tx pgx.Tx, principal authz.Principal, org uuid.UUID,
+func (p *Database) createInvestigation(ctx context.Context, tx pgx.Tx, principal authz.Principal, org uuid.UUID,
 	wanted investigation.NewInvestigation, maxPending int,
 ) (investigation.Investigation, error) {
 	if wanted.RequestKey != "" || wanted.ConversationID != uuid.Nil || maxPending > 0 {
@@ -91,7 +91,7 @@ func createInvestigation(ctx context.Context, tx pgx.Tx, principal authz.Princip
 	if err != nil {
 		return investigation.Investigation{}, err
 	}
-	err = writeEvent(ctx, tx, audit.Event{
+	err = writeEvent(ctx, p.queries.WithTx(tx), audit.Event{
 		Organization:  org.String(),
 		Actor:         principal.Actor(),
 		Action:        audit.ActionInvestigationOpened,

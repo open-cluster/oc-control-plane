@@ -14,20 +14,37 @@ import (
 )
 
 func (p *Database) RenameConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID, title string) (conversation.Conversation, error) {
-	if !principal.HavePermission(authz.ConversationWrite) {
+	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
 		return conversation.Conversation{}, ErrNotAMember
 	}
-	return audited(ctx, p, principal, org, audit.ActionConversationRenamed, func(ctx context.Context, tx pgx.Tx) (
-		conversation.Conversation, audit.Target, audit.Detail, error,
-	) {
-		found, err := scanConversation(tx.QueryRow(ctx, `UPDATE conversation SET title = $3, custom_title = true
-			WHERE org_id = $1 AND conversation_id = $2 AND source = 'web' AND deleted_at IS NULL
-			RETURNING `+conversationColumns, org, id, title))
+	pool, err := p.poolForOrganization(org)
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	var result conversation.Conversation
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		found, err := queries.RenameConversation(ctx, dbgen.RenameConversationParams{
+			OrgID: org, ConversationID: id, Title: title,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = conversation.ErrUnknown
+			return conversation.ErrUnknown
 		}
-		return found, audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil, err
+		if err != nil {
+			return err
+		}
+		result = conversation.Conversation{
+			ID: found.ConversationID, IncidentID: uuid.UUID(found.IncidentID.Bytes),
+			Source: conversation.Source(found.Source), Title: found.Title, CreatedBy: found.CreatedBy,
+			CreatedAt: found.CreatedAt, LastActivityAt: found.LastActivityAt,
+		}
+		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationRenamed,
+			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
 	})
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	return result, nil
 }
 
 func setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, sequence int64) (string, error) {

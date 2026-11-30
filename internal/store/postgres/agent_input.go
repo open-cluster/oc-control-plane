@@ -254,7 +254,7 @@ func (p *Database) AnswerChatInput(
 		if !now.Before(expires) {
 			return authz.ErrNotAMember
 		}
-		return recordInputAnswer(ctx, tx, org, executionID, occurrenceID, status, input, answer, now, audit.Event{
+		return p.recordInputAnswer(ctx, tx, org, executionID, occurrenceID, status, input, answer, now, audit.Event{
 			Organization: org.String(), Actor: principal.Actor(), Action: audit.ActionChatInputAnswered,
 			Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
 			SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(),
@@ -263,7 +263,7 @@ func (p *Database) AnswerChatInput(
 	})
 }
 
-func recordInputAnswer(ctx context.Context, tx pgx.Tx, org, executionID, occurrenceID uuid.UUID,
+func (p *Database) recordInputAnswer(ctx context.Context, tx pgx.Tx, org, executionID, occurrenceID uuid.UUID,
 	status string, input *agentInput, answer tool.AskUserMetadata, now time.Time, event audit.Event,
 ) error {
 	if input == nil || input.OccurrenceID != occurrenceID {
@@ -304,7 +304,7 @@ func recordInputAnswer(ctx context.Context, tx pgx.Tx, org, executionID, occurre
 		WHERE org_id = $1 AND execution_id = $2`, org, executionID, input); err != nil {
 		return err
 	}
-	return writeEvent(ctx, tx, event)
+	return writeEvent(ctx, p.queries.WithTx(tx), event)
 }
 
 func lockSlackQuestionInstallation(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, expected *integrations.Installation) error {
@@ -383,7 +383,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 				return conversation.ErrInputConflict
 			}
 			event.Action = audit.ActionChatExecutionCancelled
-			return writeEvent(ctx, tx, event)
+			return writeEvent(ctx, p.queries.WithTx(tx), event)
 		}
 		if interaction.Trigger != "" {
 			question = input.PendingInput
@@ -394,7 +394,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err != nil {
 			return conversation.ErrInvalidInputAnswer
 		}
-		return recordInputAnswer(ctx, tx, org, target.Execution, target.Occurrence, status, input, answer, now, event)
+		return p.recordInputAnswer(ctx, tx, org, target.Execution, target.Occurrence, status, input, answer, now, event)
 	})
 	return question, credential, err
 }

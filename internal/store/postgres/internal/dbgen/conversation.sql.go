@@ -7,8 +7,10 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const chatTitleIsCurrent = `-- name: ChatTitleIsCurrent :one
@@ -35,6 +37,47 @@ func (q *Queries) ChatTitleIsCurrent(ctx context.Context, arg ChatTitleIsCurrent
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const renameConversation = `-- name: RenameConversation :one
+UPDATE conversation
+SET title = $1, custom_title = true
+WHERE org_id = $2
+  AND conversation_id = $3
+  AND source = 'web'
+  AND deleted_at IS NULL
+RETURNING conversation_id, incident_id, source, title, created_by, created_at, last_activity_at
+`
+
+type RenameConversationParams struct {
+	Title          string
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+type RenameConversationRow struct {
+	ConversationID uuid.UUID
+	IncidentID     pgtype.UUID
+	Source         string
+	Title          string
+	CreatedBy      string
+	CreatedAt      time.Time
+	LastActivityAt time.Time
+}
+
+func (q *Queries) RenameConversation(ctx context.Context, arg RenameConversationParams) (RenameConversationRow, error) {
+	row := q.db.QueryRow(ctx, renameConversation, arg.Title, arg.OrgID, arg.ConversationID)
+	var i RenameConversationRow
+	err := row.Scan(
+		&i.ConversationID,
+		&i.IncidentID,
+		&i.Source,
+		&i.Title,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.LastActivityAt,
+	)
+	return i, err
 }
 
 const setAutomaticChatTitle = `-- name: SetAutomaticChatTitle :exec

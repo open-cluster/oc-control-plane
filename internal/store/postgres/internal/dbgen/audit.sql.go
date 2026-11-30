@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -41,4 +42,51 @@ func (q *Queries) DeclaredAuditRetentions(ctx context.Context) ([]DeclaredAuditR
 		return nil, err
 	}
 	return items, nil
+}
+
+const insertAuditEvent = `-- name: InsertAuditEvent :exec
+INSERT INTO audit_event (
+    event_id, org_id, actor_kind, actor_id, actor_display_name, action,
+    target_kind, target_id, outcome, source_address, request_id, detail, occurred_at
+) VALUES (
+    $1, NULLIF($2::text, '')::uuid,
+    $3, $4, $5, $6,
+    $7, $8, $9, $10,
+    $11, $12, $13
+)
+`
+
+type InsertAuditEventParams struct {
+	EventID          uuid.UUID
+	Organization     string
+	ActorKind        int16
+	ActorID          string
+	ActorDisplayName string
+	Action           string
+	TargetKind       string
+	TargetID         string
+	Outcome          int16
+	SourceAddress    string
+	RequestID        string
+	Detail           []byte
+	OccurredAt       time.Time
+}
+
+func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error {
+	_, err := q.db.Exec(ctx, insertAuditEvent,
+		arg.EventID,
+		arg.Organization,
+		arg.ActorKind,
+		arg.ActorID,
+		arg.ActorDisplayName,
+		arg.Action,
+		arg.TargetKind,
+		arg.TargetID,
+		arg.Outcome,
+		arg.SourceAddress,
+		arg.RequestID,
+		arg.Detail,
+		arg.OccurredAt,
+	)
+	return err
 }
