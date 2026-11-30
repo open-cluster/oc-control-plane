@@ -112,6 +112,7 @@ func TestIssue150MigrationConvertsSupportedRetainedData(t *testing.T) {
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
+		"0022_remove_investigation_leases",
 	}) {
 		t.Fatalf("applied migrations = %v", applied)
 	}
@@ -432,6 +433,7 @@ func TestCleanupMigrationValidatesAndConvertsPostmortemReviewers(t *testing.T) {
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
+		"0022_remove_investigation_leases",
 	}) {
 		t.Fatalf("repaired reviewer migration applied %v: %v", applied, err)
 	}
@@ -684,6 +686,62 @@ INSERT INTO slack_message_work (org_id, integration_id, delivery_id, work_id, co
 	}
 }
 
+func TestInvestigationLeaseRemovalRequiresLegacyDrain(t *testing.T) {
+	ctx := t.Context()
+	dsn := postgresDSN(t)
+	conn := baselineDatabase(t, ctx, dsn)
+	defer func() { _ = conn.Close(context.Background()) }()
+	applyMigrationsBefore(t, conn, "0022_")
+	database := openDatabaseForTest(t, dsn)
+	org := uuid.MustParse(testOrganization)
+	ensureTestOrganization(t, database, org)
+	legacy, current, execution := uuid.New(), uuid.New(), uuid.New()
+	legacyLease, currentLease := uuid.New(), uuid.New()
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO investigation
+		    (org_id, investigation_id, subject, window_from, window_until, lease_worker, lease_token, lease_expires_at)
+		VALUES ($1, $2, 'Legacy Investigation', now(), now(), 'legacy-worker', $4, now() - interval '1 minute'),
+		       ($1, $3, 'Current Investigation', now(), now(), '', NULL, NULL)`, org, legacy, current, legacyLease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO agent_execution (org_id, execution_id, investigation_id, status, lease_token, lease_expires_at)
+		VALUES ($1, $2, $3, 'running', $4, now() + interval '1 minute')`, org, execution, current, currentLease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy Investigation leases must drain") {
+		t.Fatalf("migration with a legacy lease = %v", err)
+	}
+	var retained uuid.UUID
+	if err := conn.QueryRow(ctx, `SELECT lease_token FROM investigation WHERE org_id = $1 AND investigation_id = $2`, org, legacy).
+		Scan(&retained); err != nil || retained != legacyLease {
+		t.Fatalf("refused migration changed the legacy lease to %s: %v", retained, err)
+	}
+	if _, err := conn.Exec(ctx, `
+		UPDATE investigation
+		   SET status = 2, concluded_at = now(), lease_worker = '', lease_token = NULL, lease_expires_at = NULL
+		 WHERE org_id = $1 AND investigation_id = $2`, org, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var oldColumns, oldIndex bool
+	if err := conn.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		               WHERE table_schema = 'public' AND table_name = 'investigation'
+		                 AND column_name IN ('lease_worker', 'lease_token', 'lease_expires_at')),
+		       to_regclass('public.investigation_lease_expiry_idx') IS NOT NULL`).Scan(&oldColumns, &oldIndex); err != nil || oldColumns || oldIndex {
+		t.Fatalf("obsolete lease columns = %t, expiry index = %t: %v", oldColumns, oldIndex, err)
+	}
+	if err := conn.QueryRow(ctx, `
+		SELECT lease_token FROM agent_execution
+		 WHERE org_id = $1 AND execution_id = $2 AND investigation_id = $3 AND status = 'running'`,
+		org, execution, current).Scan(&retained); err != nil || retained != currentLease {
+		t.Fatalf("current AgentScope execution lease = %s: %v", retained, err)
+	}
+}
+
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
@@ -713,6 +771,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
+		"0022_remove_investigation_leases",
 	}) {
 		t.Fatalf("fresh migration applied %v, want every schema migration", applied)
 	}
