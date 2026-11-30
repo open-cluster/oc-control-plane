@@ -36,8 +36,6 @@ type agentInput struct {
 	AnswerDigest string                `json:"answerDigest,omitempty"`
 }
 
-const slackInputLifetime = 24 * time.Hour
-
 func (input *agentInput) result() (*message.ToolResultBlock, error) {
 	body, err := json.Marshal(input.Answer)
 	if err != nil {
@@ -343,7 +341,11 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err := lockConversation(ctx, tx, org, conversationID); err != nil {
 			return err
 		}
-		if err := lockSlackQuestionInstallation(ctx, tx, org, integration, &installation); err != nil {
+		lockInstallation := lockSlackQuestionInstallation
+		if interaction.Cancel {
+			lockInstallation = lockSlackInstallation
+		}
+		if err := lockInstallation(ctx, tx, org, integration, &installation); err != nil {
 			return err
 		}
 		var status string
@@ -363,9 +365,25 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err != nil {
 			return err
 		}
-		if input == nil || input.OccurrenceID != target.Occurrence || status != string(AgentExecutionNeedsInput) ||
-			input.WaitingSince == nil || !now.Before(input.WaitingSince.Add(slackInputLifetime)) {
+		if input == nil || input.OccurrenceID != target.Occurrence || status != string(AgentExecutionNeedsInput) || input.WaitingSince == nil {
 			return conversation.ErrInputConflict
+		}
+		event := audit.Event{
+			Organization: org.String(), Actor: audit.System("Slack"), Action: audit.ActionChatInputAnswered,
+			Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
+			RequestID: requestID, Detail: audit.Detail{"executionId": target.Execution.String(), "occurrenceId": target.Occurrence.String(),
+				"integrationId": integration.String(), "slackUserId": interaction.Author},
+		}
+		if interaction.Cancel {
+			_, cancelled, err := revokeAgentExecution(ctx, tx, org, conversationID, target.Execution, uuid.Nil)
+			if err != nil {
+				return err
+			}
+			if !cancelled {
+				return conversation.ErrInputConflict
+			}
+			event.Action = audit.ActionChatExecutionCancelled
+			return writeEvent(ctx, tx, event)
 		}
 		if interaction.Trigger != "" {
 			question = input.PendingInput
@@ -376,12 +394,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err != nil {
 			return conversation.ErrInvalidInputAnswer
 		}
-		return recordInputAnswer(ctx, tx, org, target.Execution, target.Occurrence, status, input, answer, now, audit.Event{
-			Organization: org.String(), Actor: audit.System("Slack"), Action: audit.ActionChatInputAnswered,
-			Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
-			RequestID: requestID, Detail: audit.Detail{"executionId": target.Execution.String(), "occurrenceId": target.Occurrence.String(),
-				"integrationId": integration.String(), "slackUserId": interaction.Author},
-		})
+		return recordInputAnswer(ctx, tx, org, target.Execution, target.Occurrence, status, input, answer, now, event)
 	})
 	return question, credential, err
 }

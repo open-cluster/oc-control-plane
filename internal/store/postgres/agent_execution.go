@@ -282,54 +282,25 @@ func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Du
 	var organization, id uuid.UUID
 	var execution AgentExecution
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		var expiredChat uuid.NullUUID
 		err := tx.QueryRow(ctx, `
-			WITH expired_input AS MATERIALIZED (
-			    SELECT e.org_id, e.execution_id, e.created_at, e.conversation_id AS expired_chat
-			      FROM agent_execution e
-			      JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
-			     WHERE e.status = 'needs_input' AND c.source = 'slack' AND c.deleted_at IS NULL
-			       AND e.created_at <= statement_timestamp() - $1::interval
-			       AND (e.pending_input ->> 'waitingSince')::timestamptz <= statement_timestamp() - $1::interval
-			     ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF c SKIP LOCKED
-			), chat AS MATERIALIZED (
-			    SELECT e.org_id, e.execution_id, e.created_at, NULL::uuid AS expired_chat FROM agent_execution e
+			WITH chat AS MATERIALIZED (
+			    SELECT e.org_id, e.execution_id, e.created_at FROM agent_execution e
 			      JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
 			     WHERE c.deleted_at IS NULL AND e.status IN ('queued', 'running') `+agentExecutionEligible+`
 			     ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF c SKIP LOCKED
 			), investigation_work AS MATERIALIZED (
-			    SELECT e.org_id, e.execution_id, e.created_at, NULL::uuid AS expired_chat FROM agent_execution e
+			    SELECT e.org_id, e.execution_id, e.created_at FROM agent_execution e
 			      JOIN investigation i ON i.org_id = e.org_id AND i.investigation_id = e.investigation_id
 			     WHERE e.status IN ('queued', 'running') `+agentExecutionEligible+`
 			     ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED
-			) SELECT org_id, execution_id, expired_chat FROM (
-				SELECT * FROM expired_input UNION ALL SELECT * FROM chat UNION ALL SELECT * FROM investigation_work
-			) AS candidates ORDER BY created_at, execution_id LIMIT 1`, slackInputLifetime.String()).Scan(&organization, &id, &expiredChat)
+			) SELECT org_id, execution_id FROM (
+				SELECT * FROM chat UNION ALL SELECT * FROM investigation_work
+			) AS candidates ORDER BY created_at, execution_id LIMIT 1`).Scan(&organization, &id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAgentExecutionUnavailable
 		}
 		if err != nil {
 			return err
-		}
-		if expiredChat.Valid {
-			var expired bool
-			if err := tx.QueryRow(ctx, `SELECT status = 'needs_input' AND
-				(pending_input ->> 'waitingSince')::timestamptz <= clock_timestamp() - $3::interval
-				FROM agent_execution WHERE org_id = $1 AND execution_id = $2`, organization, id, slackInputLifetime.String()).Scan(&expired); err != nil {
-				return err
-			}
-			if !expired {
-				return nil
-			}
-			_, changed, err := revokeAgentExecution(ctx, tx, organization, expiredChat.UUID, id, uuid.Nil)
-			if err != nil || !changed {
-				return err
-			}
-			return writeEvent(ctx, tx, audit.Event{
-				Organization: organization.String(), Actor: audit.System("control-plane"),
-				Action: audit.ActionChatExecutionCancelled, Target: audit.Target{Kind: audit.TargetConversation, ID: expiredChat.UUID.String()},
-				Outcome: audit.OutcomeAllowed, Detail: audit.Detail{"executionId": id.String(), "reason": "input expired"},
-			})
 		}
 		execution, err = claimEligibleAgentExecution(ctx, tx, organization, id, leaseFor)
 		return err
@@ -337,7 +308,7 @@ func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Du
 	if err != nil {
 		return uuid.Nil, AgentExecution{}, fmt.Errorf("claiming the next agent execution: %w", err)
 	}
-	if execution.ID == uuid.Nil || execution.Status == AgentExecutionFailed {
+	if execution.Status == AgentExecutionFailed {
 		return uuid.Nil, AgentExecution{}, ErrAgentExecutionUnavailable
 	}
 	return organization, execution, nil

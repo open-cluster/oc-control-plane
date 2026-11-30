@@ -47,7 +47,7 @@ func claimSlackReply(t *testing.T, database *storage.Database) slack.Reply {
 	return replies[0]
 }
 
-func TestSlackQuestionExpiryIsIndependentOfDeliveryFailure(t *testing.T) {
+func TestSlackQuestionRemainsPendingAfterDeliveryFailureAndElapsedTime(t *testing.T) {
 	database, org := migratedDatabase(t)
 	ctx := t.Context()
 	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TEXPIRY"))
@@ -87,16 +87,15 @@ func TestSlackQuestionExpiryIsIndependentOfDeliveryFailure(t *testing.T) {
 		WHERE e.org_id = $1 AND e.execution_id = $2`, org, reply.ID).Scan(&status, &delivery); err != nil {
 		t.Fatal(err)
 	}
-	if status != "cancelled" || delivery != storage.SlackReplyFailed {
-		t.Fatalf("input deadline must settle only execution state, got execution=%s delivery=%d", status, delivery)
+	if status != "needs_input" || delivery != storage.SlackReplyFailed {
+		t.Fatalf("the question must remain pending after a delivery failure, got execution=%s delivery=%d", status, delivery)
 	}
 	message.ContentDigest, message.MessageID, message.Text = randomDigest(t), "2.0", "A follow-up"
 	if _, err := database.RecordSlackMessage(ctx, org, message); err != nil {
 		t.Fatal(err)
 	}
-	_, claimed, err := database.ClaimNextAgentExecution(ctx, time.Minute)
-	if err != nil || claimed.ConversationID != reply.Conversation || claimed.ID == reply.ID {
-		t.Fatalf("the follow-up did not become runnable: %+v %v", claimed, err)
+	if _, _, err := database.ClaimNextAgentExecution(ctx, time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
+		t.Fatalf("unanswered input must keep later Messages queued: %v", err)
 	}
 }
 

@@ -47,7 +47,7 @@ Slack participation is separate from OpenCluster API roles. Questions arrive thr
 
 OpenCluster updates the same Slack reply as it works and replaces progress with the final answer. A failed update can be retried using the stored answer. If Slack may have accepted the first post but its confirmation was lost, OpenCluster records the uncertain outcome for review.
 
-If your deployment has [enabled Slack Interactivity](/self-hosting/configuration#slack-app-setup), OpenCluster can ask for more information in the thread. The person who asked the question selects **Answer question** and submits the form within 24 hours. An answer supplies context for that reply. It grants no permissions. A normal thread message queues as a follow-up. Once the question expires, the next message can proceed.
+If your deployment has [enabled Slack Interactivity](/self-hosting/configuration#slack-app-setup), OpenCluster can ask for more information in the thread. The person who started the reply can select **Answer question** or **Cancel reply**. An answer supplies context for that reply. It grants no permissions. A normal thread message queues as a follow-up while the question is pending.
 
 ## Read Slack as evidence
 

@@ -111,6 +111,7 @@ func TestIssue150MigrationConvertsSupportedRetainedData(t *testing.T) {
 		"0018_slack_chat_cutover",
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
+		"0021_remove_agent_execution_waiting",
 	}) {
 		t.Fatalf("applied migrations = %v", applied)
 	}
@@ -430,6 +431,7 @@ func TestCleanupMigrationValidatesAndConvertsPostmortemReviewers(t *testing.T) {
 		"0018_slack_chat_cutover",
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
+		"0021_remove_agent_execution_waiting",
 	}) {
 		t.Fatalf("repaired reviewer migration applied %v: %v", applied, err)
 	}
@@ -710,6 +712,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		"0018_slack_chat_cutover",
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
+		"0021_remove_agent_execution_waiting",
 	}) {
 		t.Fatalf("fresh migration applied %v, want every schema migration", applied)
 	}

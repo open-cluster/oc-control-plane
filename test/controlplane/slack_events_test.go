@@ -207,6 +207,19 @@ func (m *slackQuestionModel) Chat(_ context.Context, prompt []*message.Msg, opti
 }
 
 func TestSlackAskUserResumesOnlyTheOriginatingRespondent(t *testing.T) {
+	testSlackAskUser(t, false)
+}
+
+func TestSlackAskUserCanBeCancelledByTheOriginatingRespondent(t *testing.T) {
+	testSlackAskUser(t, true)
+}
+
+func testSlackAskUser(t *testing.T, cancelReply bool) {
+	t.Helper()
+	actionID, finalText := "opencluster_ask_user", "Using West."
+	if cancelReply {
+		actionID, finalText = "opencluster_cancel_reply", "This reply was cancelled."
+	}
 	vendor := newVendorFake(t, "xoxb-installed-token")
 	vendor.grant("channels:read,channels:history,users:read,chat:write")
 	question, opened, final := make(chan string, 1), make(chan string, 1), make(chan struct{}, 1)
@@ -236,12 +249,12 @@ func TestSlackAskUserResumesOnlyTheOriginatingRespondent(t *testing.T) {
 		_ = json.Unmarshal([]byte(request.PostFormValue("blocks")), &blocks)
 		for _, block := range blocks {
 			for _, action := range block.Elements {
-				if action.Action == "opencluster_ask_user" {
+				if action.Action == actionID {
 					question <- action.Value
 				}
 			}
 		}
-		if request.PostFormValue("text") == "Using West." {
+		if request.PostFormValue("text") == finalText {
 			final <- struct{}{}
 		}
 		_, _ = io.WriteString(writer, `{"ok":true,"ts":"2.1"}`)
@@ -278,6 +291,11 @@ func TestSlackAskUserResumesOnlyTheOriginatingRespondent(t *testing.T) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := persisted.Exec(t.Context(), `UPDATE agent_execution SET created_at = clock_timestamp() - interval '25 hours',
+		pending_input = pending_input || jsonb_build_object('waitingSince', clock_timestamp() - interval '25 hours')
+		WHERE org_id = $1 AND status = 'needs_input'`, surfaceOrg); err != nil {
+		t.Fatal(err)
 	}
 	interact := func(payload map[string]any) string {
 		t.Helper()
@@ -321,7 +339,7 @@ func TestSlackAskUserResumesOnlyTheOriginatingRespondent(t *testing.T) {
 		"type": "block_actions", "trigger_id": "fixture-trigger", "user": map[string]string{"id": "U9SRE"},
 		"container": map[string]string{"type": "message", "channel_id": "CASK", "message_ts": "2.1"},
 		"message":   map[string]string{"ts": "2.1", "thread_ts": "9.9"},
-		"actions":   []map[string]string{{"action_id": "opencluster_ask_user", "value": action}},
+		"actions":   []map[string]string{{"action_id": actionID, "value": action}},
 	}
 	interact(button)
 	select {
@@ -330,6 +348,26 @@ func TestSlackAskUserResumesOnlyTheOriginatingRespondent(t *testing.T) {
 	default:
 	}
 	button["message"] = map[string]string{"ts": "2.1", "thread_ts": "1.1"}
+	if cancelReply {
+		button["user"] = map[string]string{"id": "UOTHER"}
+		interact(button)
+		var waiting bool
+		if err := persisted.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM agent_execution WHERE org_id = $1 AND status = 'needs_input')`, surfaceOrg).Scan(&waiting); err != nil || !waiting {
+			t.Fatalf("another respondent changed the pending execution: %t %v", waiting, err)
+		}
+		button["user"] = map[string]string{"id": "U9SRE"}
+		interact(button)
+		interact(button)
+		select {
+		case <-final:
+		case <-time.After(8 * time.Second):
+			t.Fatal("the designated respondent could not cancel the pending reply")
+		}
+		if agent.calls.Load() != 1 {
+			t.Fatalf("cancellation invoked the model again: %d calls", agent.calls.Load())
+		}
+		return
+	}
 	interact(button)
 	var metadata string
 	select {

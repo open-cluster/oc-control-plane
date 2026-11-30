@@ -104,9 +104,10 @@ func replyForm(text, action string) (url.Values, error) {
 	}
 	blocks := appendTextBlocks(nil, text)
 	if action != "" {
-		blocks = append(blocks, block{Type: "actions", Elements: []blockElement{{
-			Type: "button", Action: askUserAction, Text: plainText("Answer question"), Value: action,
-		}}})
+		blocks = append(blocks, block{Type: "actions", Elements: []blockElement{
+			{Type: "button", Action: askUserAction, Text: plainText("Answer question"), Value: action},
+			{Type: "button", Action: cancelReplyAction, Text: plainText("Cancel reply"), Value: action},
+		}})
 	}
 	encoded, err := json.Marshal(blocks)
 	if err != nil {

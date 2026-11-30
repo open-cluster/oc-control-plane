@@ -16,7 +16,10 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 )
 
-const askUserAction = "opencluster_ask_user"
+const (
+	askUserAction     = "opencluster_ask_user"
+	cancelReplyAction = "opencluster_cancel_reply"
+)
 
 type QuestionTarget struct {
 	Execution  uuid.UUID
@@ -30,6 +33,7 @@ type Interaction struct {
 	Installation integrations.InstallationKey
 	Author       string
 	Trigger      string
+	Cancel       bool
 	Target       QuestionTarget
 	values       map[string]map[string]inputValue
 }
@@ -93,15 +97,25 @@ func ParseInteraction(body []byte) (Interaction, error) {
 	}
 	switch payload.Type {
 	case "block_actions":
-		if payload.Trigger == "" || payload.Container.Type != "message" || payload.Message.TS != payload.Container.Message ||
-			len(payload.Actions) != 1 || payload.Actions[0].ID != askUserAction {
+		if payload.Container.Type != "message" || payload.Message.TS != payload.Container.Message || len(payload.Actions) != 1 {
 			return result, errors.New("invalid Slack question action")
+		}
+		switch payload.Actions[0].ID {
+		case askUserAction:
+			if payload.Trigger == "" {
+				return result, errors.New("slack question action requires a trigger")
+			}
+			result.Trigger = payload.Trigger
+		case cancelReplyAction:
+			result.Cancel = true
+		default:
+			return result, errors.New("unsupported Slack question action")
 		}
 		executionID, occurrenceID, _ := strings.Cut(payload.Actions[0].Value, "/")
 		result.Target.Execution, _ = uuid.Parse(executionID)
 		result.Target.Occurrence, _ = uuid.Parse(occurrenceID)
 		result.Target.Channel, result.Target.Thread = payload.Container.Channel, payload.Message.Thread
-		result.Target.Message, result.Trigger = payload.Container.Message, payload.Trigger
+		result.Target.Message = payload.Container.Message
 		result.Installation = integrations.InstallationKey(providerInstallationKey(payload.App, payload.Enterprise.ID, payload.Team.ID))
 	case "view_submission":
 		// Some Slack submissions omit the App ID. The signed view carries the verified key from the button click.
