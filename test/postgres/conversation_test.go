@@ -74,9 +74,8 @@ func TestAnotherOrganizationsConversationIsNotFound(t *testing.T) {
 	database, mine, theirs := twoOrganizationsInOneDatabase(t)
 	opened := openConversation(t, database, mine, "checkout is slow")
 
-	if _, err := database.ConversationDetail(context.Background(), theirs, opened.ID,
-		50); !errors.Is(err, conversation.ErrUnknown) {
-		t.Errorf("reading the detail across tenants answered %v", err)
+	if _, err := database.WebConversation(context.Background(), theirs, opened.ID); !errors.Is(err, conversation.ErrUnknown) {
+		t.Errorf("reading Conversation metadata across Organizations returned %v", err)
 	}
 	if _, _, err := openTurnForTest(database, context.Background(), theirs, opened.ID,
 		turnWindowLead); !errors.Is(err, conversation.ErrUnknown) {
@@ -390,12 +389,16 @@ func TestAtomicMessageAppendRollsBackDatabaseFailures(t *testing.T) {
 			if err == nil {
 				t.Fatal("injected database failure was reported as acceptance")
 			}
-			detail, err := database.ConversationDetail(ctx, org, chat.ID, 50)
+			messages, err := database.ConversationMessages(ctx, org, chat.ID, 50, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(detail.Messages) != 0 || len(detail.Turns) != 0 {
-				t.Fatalf("partial transaction persisted: %+v", detail)
+			turns, err := database.ConversationTurns(ctx, org, chat.ID, 50, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(messages.Messages) != 0 || len(turns.Turns) != 0 {
+				t.Fatalf("partial transaction persisted: messages=%+v turns=%+v", messages, turns)
 			}
 		})
 	}
@@ -458,7 +461,7 @@ func TestQueuedMessageAdmissionIsAtomicAcrossConversations(t *testing.T) {
 	}
 }
 
-func TestConversationDetailBoundsTurns(t *testing.T) {
+func TestConversationTurnsAreBounded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, org, otherOrg := twoOrganizationsInOneDatabase(t)
@@ -473,19 +476,19 @@ func TestConversationDetailBoundsTurns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	detail, err := database.ConversationDetail(ctx, org, opened.ID, 100)
+	first, err := database.ConversationTurns(ctx, org, opened.ID, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(detail.Turns) != 50 || detail.Turns[0].Ordinal != 1 || detail.Turns[49].Ordinal != 50 {
-		t.Fatalf("detail returned %d turns; want first 50 in ascending order", len(detail.Turns))
+	if len(first.Turns) != 50 || first.Turns[0].Ordinal != 1 || first.Turns[49].Ordinal != 50 {
+		t.Fatalf("default page returned %d turns; want first 50 in ascending order", len(first.Turns))
 	}
-	if detail.TurnsNext == "" {
-		t.Fatal("bounded detail omitted its continuation")
+	if first.Next == "" {
+		t.Fatal("default page omitted its continuation")
 	}
-	page, err := database.ConversationTurns(ctx, org, opened.ID, 0, detail.TurnsNext)
+	page, err := database.ConversationTurns(ctx, org, opened.ID, 0, first.Next)
 	if err != nil || len(page.Turns) != 50 || page.Turns[0].Ordinal != 51 {
-		t.Fatalf("detail continuation = %+v err=%v", page, err)
+		t.Fatalf("second page = %+v err=%v", page, err)
 	}
 	page, err = database.ConversationTurns(ctx, org, opened.ID, 999, "")
 	if err != nil || len(page.Turns) != 200 || page.Next == "" {
@@ -496,7 +499,7 @@ func TestConversationDetailBoundsTurns(t *testing.T) {
 		t.Fatalf("last page = %+v err=%v", page, err)
 	}
 	other := openConversation(t, database, otherOrg, "another organization")
-	if _, err = database.ConversationTurns(ctx, otherOrg, other.ID, 50, detail.TurnsNext); !errors.Is(err, conversation.ErrBadCursor) {
+	if _, err = database.ConversationTurns(ctx, otherOrg, other.ID, 50, first.Next); !errors.Is(err, conversation.ErrBadCursor) {
 		t.Fatalf("cursor reused across Organizations: %v", err)
 	}
 	for _, id := range []uuid.UUID{opened.ID, uuid.New()} {
