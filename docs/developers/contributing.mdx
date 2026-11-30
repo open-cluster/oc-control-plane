@@ -48,7 +48,7 @@ the required environment values. Then start the complete local stack from the re
 root:
 
 ```bash
-docker compose -f deploy/compose/compose.yaml run --build --rm migration
+docker compose -f deploy/compose/compose.yaml run --build --rm migration &&
 docker compose -f deploy/compose/compose.yaml up
 ```
 

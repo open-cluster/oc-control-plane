@@ -489,7 +489,7 @@ func baselineDatabase(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {
 		t.Fatal(err)
 	}
 	_, file, _, _ := runtime.Caller(0)
-	baseline, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "internal", "store", "migration", "migrations", "0001_current_schema.sql"))
+	baseline, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "internal", "store", "migration", "migrations", "legacy", "0001_current_schema.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -914,32 +914,8 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(applied, []string{
-		"0001_current_schema",
-		"0002_simplify_conversation_investigation_contracts",
-		"0003_cleanup_conversation_schema",
-		"0004_tool_run_observation",
-		"0006_disconnect_integrations",
-		"0007_browser_session_creation",
-		"0008_bound_audit_retention",
-		"0009_agent_execution",
-		"0010_agent_recovery",
-		"0011_conversation_checkpoint",
-		"0012_agent_execution_claim",
-		"0013_tool_run_ownership",
-		"0014_investigation_requester",
-		"0015_web_chat",
-		"0016_agent_execution_draft",
-		"0017_agent_execution_input",
-		"0018_slack_chat_cutover",
-		"0019_slack_chat_replies",
-		"0020_agent_execution_waiting",
-		"0021_remove_agent_execution_waiting",
-		"0022_remove_investigation_leases",
-		"0023_retire_assigned_investigations",
-		"0024_remove_assigned_message_index",
-	}) {
-		t.Fatalf("fresh migration applied %v, want every schema migration", applied)
+	if !reflect.DeepEqual(applied, []string{"0025_schema_baseline"}) {
+		t.Fatalf("fresh migration applied %v, want the current-schema baseline alone", applied)
 	}
 	if applied, err := migrateTestDatabase(database, ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("repeated migration applied %v: %v", applied, err)
@@ -1208,7 +1184,7 @@ func TestEmptyLedgerDoesNotMaskApplicationObjects(t *testing.T) {
 	}
 }
 
-func TestBaselineSerializesConcurrentStartup(t *testing.T) {
+func TestBaselineSerializesConcurrentMigrations(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	first, second := openDatabaseForTest(t, dsn), openDatabaseForTest(t, dsn)
@@ -1233,7 +1209,7 @@ func TestBaselineSerializesConcurrentStartup(t *testing.T) {
 		applied = append(applied, len(<-results))
 	}
 	if (applied[0] == 0) == (applied[1] == 0) {
-		t.Fatalf("concurrent startup applied migration batches of sizes %v, want exactly one initializer", applied)
+		t.Fatalf("concurrent invocations applied migration batches of sizes %v, want exactly one initializer", applied)
 	}
 }
 

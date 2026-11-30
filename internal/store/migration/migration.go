@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -13,17 +15,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-//go:embed migrations/*.sql
+//go:embed migrations/*.sql migrations/legacy/*.sql
 var files embed.FS
 
 const lockKey int64 = 7_263_041_998_120_001
+const baseline = "migrations/0025_schema_baseline.sql"
 
 // Apply runs the pending migrations and records them in one transaction.
 func Apply(ctx context.Context, dsn string) ([]string, error) {
-	migrations, err := fs.Glob(files, "migrations/*.sql")
-	if err != nil {
-		return nil, err
-	}
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, errors.New("database has an unusable connection string")
@@ -47,7 +46,7 @@ func Apply(ctx context.Context, dsn string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	pending, err := pendingMigrations(migrations, applied)
+	pending, err := pendingMigrations(applied)
 	if err != nil {
 		return nil, err
 	}
@@ -80,10 +79,6 @@ func Apply(ctx context.Context, dsn string) ([]string, error) {
 
 // Check verifies the complete migration history using a read-only transaction.
 func Check(ctx context.Context, pool *pgxpool.Pool) error {
-	migrations, err := fs.Glob(files, "migrations/*.sql")
-	if err != nil {
-		return err
-	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return databaseError("starting the schema check", err)
@@ -98,7 +93,7 @@ func Check(ctx context.Context, pool *pgxpool.Pool) error {
 	if err != nil {
 		return databaseError("reading the migration ledger", err)
 	}
-	pending, err := pendingMigrations(migrations, applied)
+	pending, err := pendingMigrations(applied)
 	if err != nil {
 		return err
 	}
@@ -163,7 +158,30 @@ func ledgerVersions(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func pendingMigrations(migrations, applied []string) ([]string, error) {
+func migrationPath(applied []string) ([]string, error) {
+	current, err := fs.Glob(files, "migrations/*.sql")
+	if err != nil {
+		return nil, err
+	}
+	if len(current) == 0 || current[0] != baseline {
+		return nil, errors.New("the embedded baseline must precede all forward migrations")
+	}
+	if len(applied) == 0 || slices.Contains(applied, migrationVersion(baseline)) {
+		return current, nil
+	}
+	legacy, err := fs.Glob(files, "migrations/legacy/*.sql")
+	if err != nil {
+		return nil, err
+	}
+	// Both histories reach the same schema before the first forward migration.
+	return append(legacy, current[1:]...), nil
+}
+
+func pendingMigrations(applied []string) ([]string, error) {
+	migrations, err := migrationPath(applied)
+	if err != nil {
+		return nil, err
+	}
 	present := make(map[string]struct{}, len(applied))
 	for _, version := range applied {
 		present[version] = struct{}{}
@@ -187,7 +205,7 @@ func pendingMigrations(migrations, applied []string) ([]string, error) {
 }
 
 func migrationVersion(file string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(file, "migrations/"), ".sql")
+	return strings.TrimSuffix(path.Base(file), ".sql")
 }
 
 func databaseError(operation string, err error) error {

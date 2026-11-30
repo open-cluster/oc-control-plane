@@ -41,7 +41,7 @@ copy it to `.env`, fill in the file paths, and export its values before starting
 set -a
 . ./.env
 set +a
-go run ./cmd/migration
+go run ./cmd/migration &&
 go run ./cmd/controlplane
 ```
 

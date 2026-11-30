@@ -60,7 +60,7 @@ the API-only procedure below, use the default `OPENCLUSTER_PUBLIC_URL=http://loc
 Apply the database schema, then start the control plane:
 
 ```bash
-docker compose -f deploy/compose/compose.yaml run --build --rm migration
+docker compose -f deploy/compose/compose.yaml run --build --rm migration &&
 docker compose -f deploy/compose/compose.yaml up -d
 docker compose -f deploy/compose/compose.yaml ps
 curl --fail http://localhost:8081/healthz
@@ -133,12 +133,19 @@ same key, sealed integration credentials cannot be opened.
 
 ## Replace an older pre-release deployment
 
+For deployments that predate Slack Chat, upgrade Slack Chat admission and delivery
+together first. Before upgrading to a release that retires assigned Investigations,
+pause Slack intake and let accepted Investigations and Slack replies finish on the
+preceding Slack Chat release. Confirm and record the closure of any failed delivery
+that still holds a Slack stream.
+
 Stop every old control-plane replica and back up PostgreSQL before replacing the image.
 Remove the obsolete administrator token inputs and any `security.bootstrapTokenFile` YAML
 setting. Retain the database and encryption key. Existing accounts and Relay enrollment credentials remain valid. Remove the old session lifetime setting. Users must sign in again after this upgrade.
 
-Do not run mixed versions against one database. The current ledgered baseline migrates in
-place only when retained user Message attribution agrees with each Conversation source and
+Do not run mixed versions against one database. Run the migration service while the old
+control plane is stopped. Supported older databases migrate in place when retained
+user Message attribution agrees with each Conversation source and
 every retained nonempty Investigation question has assigned user Messages. Any nonempty
 retained Postmortem reviewer must also be the UUID of an existing User. If a check fails,
 the migration command leaves the old schema unchanged. Repair the data with the

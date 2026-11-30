@@ -205,7 +205,7 @@ func slackDeliveryWorker(t *testing.T, database *storage.Database, org, integrat
 
 func applyMigrationsBefore(t *testing.T, conn *pgx.Conn, before string) {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "store", "migration", "migrations", "*.sql"))
+	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "store", "migration", "migrations", "legacy", "*.sql"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("find PostgreSQL migrations: %v", err)
 	}

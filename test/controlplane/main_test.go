@@ -509,41 +509,71 @@ func (s *syncBuffer) logLines(t *testing.T) []map[string]any {
 	return entries
 }
 
-func TestControlPlane_RefusesAnUnmigratedDatabaseBeforeListening(t *testing.T) {
+func TestControlPlane_RefusesAnIncompatibleDatabaseBeforeListening(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test: requires PostgreSQL")
 	}
 
-	dsn := freshDatabase(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	address := freeAddress(t)
-	cfg := config.Config{
-		HTTPListenAddress: address,
-		PublicURL:         "http://" + address,
-		DatabaseDSN:       dsn,
-		SealingKey:        bytes.Repeat([]byte{7}, 32),
-	}
-	var listened bool
-	err := app.Run(ctx, cfg, io.Discard, app.Options{OnListen: func(net.Addr) {
-		listened = true
-		cancel()
-	}})
-	if listened || err == nil || !strings.Contains(err.Error(), "run the migration command") {
-		t.Fatalf("startup listened = %t, error = %v", listened, err)
-	}
+	for _, scenario := range []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{name: "missing", want: "the migration ledger is missing; run the migration command"},
+		{name: "pending", version: "0001_current_schema", want: "schema migration 0002_"},
+		{name: "newer", version: "9999_newer_schema", want: "unrecognized version in the migration ledger"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			dsn := freshDatabase(t)
+			conn, err := pgx.Connect(t.Context(), dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close(t.Context()) }()
+			if scenario.version != "" {
+				if _, err := conn.Exec(t.Context(), `CREATE TABLE public.schema_migration (version text PRIMARY KEY)`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.Exec(t.Context(), `INSERT INTO public.schema_migration (version) VALUES ($1)`, scenario.version); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	conn, err := pgx.Connect(t.Context(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(t.Context()) }()
-	var untouched bool
-	if err := conn.QueryRow(t.Context(), `SELECT to_regclass('public.schema_migration') IS NULL`).Scan(&untouched); err != nil {
-		t.Fatal(err)
-	}
-	if !untouched {
-		t.Fatal("control-plane startup initialized the migration ledger")
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			address := freeAddress(t)
+			cfg := config.Config{
+				HTTPListenAddress: address,
+				PublicURL:         "http://" + address,
+				DatabaseDSN:       dsn,
+				SealingKey:        bytes.Repeat([]byte{7}, 32),
+			}
+			var listened bool
+			err = app.Run(ctx, cfg, io.Discard, app.Options{OnListen: func(net.Addr) {
+				listened = true
+				cancel()
+			}})
+			if listened || err == nil || !strings.Contains(err.Error(), scenario.want) {
+				t.Fatalf("startup listened = %t, error = %v, want %q", listened, err, scenario.want)
+			}
+
+			var ledgerExists bool
+			if err := conn.QueryRow(t.Context(), `SELECT to_regclass('public.schema_migration') IS NOT NULL`).Scan(&ledgerExists); err != nil {
+				t.Fatal(err)
+			}
+			if ledgerExists != (scenario.version != "") {
+				t.Fatalf("startup changed whether a migration ledger exists: %t", ledgerExists)
+			}
+			if ledgerExists {
+				var versions []string
+				if err := conn.QueryRow(t.Context(), `SELECT array_agg(version) FROM public.schema_migration`).Scan(&versions); err != nil {
+					t.Fatal(err)
+				}
+				if len(versions) != 1 || versions[0] != scenario.version {
+					t.Fatalf("startup changed the migration ledger: %v", versions)
+				}
+			}
+		})
 	}
 }
 
