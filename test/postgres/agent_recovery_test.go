@@ -554,25 +554,17 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 	defer cancel()
 	owner := executionOwner(t, database, org)
 	chat := openConversation(t, database, org, "Checkout latency")
-	admit := func(text string) uuid.UUID {
-		t.Helper()
-		_, err := appendMessageForTest(database, ctx, owner, org, chat.ID, conversation.NewMessage{
-			Role: conversation.RoleUser, AuthorID: owner.UserID().String(), AuthorName: "On-call", Text: text,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		turn, opened, err := openTurnForTest(database, ctx, org, chat.ID, time.Hour)
-		if err != nil || !opened {
-			t.Fatalf("open Investigation turn: %t, %v", opened, err)
-		}
-		return turn.InvestigationID
-	}
 	const summary = "Checkout impact appeared after the deployment."
 	const recap = "No cause established."
 	initial := strings.Repeat("checkout telemetry context ", 220)
-	opened := admit(initial)
-	execution := investigationExecutionID(t, database, org, opened)
+	now := time.Now().UTC()
+	created, err := database.CreateInvestigation(ctx, owner, org, investigation.NewInvestigation{
+		ConversationID: chat.ID, Subject: "Checkout latency", WindowFrom: now.Add(-time.Hour), WindowUntil: now,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, execution := created.ID, created.ExecutionID
 	pool, err := poolForTest(database, org)
 	if err != nil {
 		t.Fatal(err)
@@ -594,9 +586,8 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var investigativeCalls, reportCalls, toolCalls, compactions atomic.Int32
+	var investigativeCalls, reportCalls, toolCalls atomic.Int32
 	const answer = "The cause remains unconfirmed."
-	const followUpAnswer = "The current evidence is unchanged."
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/probe" {
 			toolCalls.Add(1)
@@ -624,24 +615,23 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 			case 1:
 				writeAgentCall(w, "recover-report-read", "probe")
 				return
-			case 3:
-				if bytes.Count(request.Messages, []byte(answer)) != 1 || !bytes.Contains(request.Messages, []byte(summary)) ||
-					!bytes.Contains(request.Messages, []byte("port-result-8443")) || bytes.Contains(request.Messages, []byte(recap)) ||
-					bytes.Contains(request.Messages, []byte("Produce the Investigation Conclusion")) {
-					t.Error("restored Conversation lost native results or retained extra finalization text")
+			case 2:
+				if !bytes.Contains(request.Messages, []byte("port-result-8443")) {
+					t.Error("investigative reply lost its Tool result")
 				}
+			default:
+				t.Error("investigative reply repeated after its final checkpoint")
 			}
 			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", recap)
 			return
 		}
 		if len(request.Tools) == 1 && bytes.Contains(request.Tools[0].Function.Parameters, []byte("task_overview")) {
-			compactions.Add(1)
 			arguments := `{"task_overview":"` + summary + `","current_state":"","important_discoveries":"","next_steps":"","context_to_preserve":""}`
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"compact","type":"function","function":{"name":"generate_structured_output","arguments":%s}}]},"finish_reason":"tool_calls"}]}`, strconv.Quote(arguments))
 			return
 		}
-		call := reportCalls.Add(1)
+		reportCalls.Add(1)
 		if !bytes.Contains(request.Messages, []byte("port-result-8443")) {
 			t.Error("report generation lost the checkpointed Tool result")
 		}
@@ -650,12 +640,8 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		visible := answer
-		if call == 3 {
-			visible = followUpAnswer
-		}
 		arguments, _ := json.Marshal(investigation.Conclusion{
-			Status: investigation.Inconclusive, Summary: visible,
+			Status: investigation.Inconclusive, Summary: answer,
 			Impact: investigation.Impact{Summary: "Impact remains unknown."},
 		})
 		w.Header().Set("Content-Type", "application/json")
@@ -711,30 +697,13 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 	if err != nil || terminal.Status != "completed" || terminal.InvestigationID != opened {
 		t.Fatalf("expected a committed terminal snapshot, got %+v, %v", terminal, err)
 	}
-	var visibleCount int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM conversation_message
-		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id = $3 AND role = 2 AND text = $4`,
-		org, chat.ID, opened, answer).Scan(&visibleCount); err != nil || visibleCount != 1 {
-		t.Fatalf("expected one accepted visible reply after restart, got %d, %v", visibleCount, err)
-	}
-	next := admit("What did we learn?")
-	startAgentRecoveryProcess(t, path)
-	for {
-		result, err := database.Investigation(ctx, org, next)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.Status == investigation.StatusConcluded && result.Conclusion.Summary == followUpAnswer {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("restored Conversation did not complete its follow-up: %+v", result)
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-	if compactions.Load() != 1 || toolCalls.Load() != 1 {
-		t.Fatalf("compactions=%d reads=%d, want one each", compactions.Load(), toolCalls.Load())
+	var visibleCount, conversationCheckpoints int
+	if err := pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM conversation_message WHERE org_id = $1 AND conversation_id = $2),
+		(SELECT count(*) FROM agent_checkpoint WHERE org_id = $1 AND conversation_id = $2)`,
+		org, chat.ID).Scan(&visibleCount, &conversationCheckpoints); err != nil || visibleCount != 0 || conversationCheckpoints != 0 {
+		t.Fatalf("independent Investigation wrote %d Chat Messages and %d Conversation checkpoints: %v",
+			visibleCount, conversationCheckpoints, err)
 	}
 }
 
