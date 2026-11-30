@@ -40,6 +40,7 @@ docs:
 
 sqlc-generate:
 	test "$$(sqlc version)" = "$(SQLC_VERSION)"
+	rm -f $(SQLC_OUTPUT)/*.go
 	sqlc generate
 
 sqlc-check: sqlc-generate
