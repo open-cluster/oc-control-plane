@@ -129,14 +129,6 @@ func webhookSurface(process assembled) http.Handler {
 	return correlation.Middleware(otelhttp.NewHandler(logged, "webhooks"))
 }
 
-func logMigrationSummary(logger *slog.Logger, applied []string) {
-	if len(applied) == 0 {
-		logger.Info("schema current")
-		return
-	}
-	logger.Info("migrations applied", slog.Any("versions", applied))
-}
-
 func apiRouter(process assembled) (http.Handler, error) {
 	cfg := process.config
 	if bearing := process.catalog.CredentialBearing(); len(bearing) > 0 &&

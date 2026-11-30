@@ -117,7 +117,7 @@ func TestOIDCFlowIsDisposable(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	connection, err := pgx.Connect(ctx, dsn)
@@ -155,7 +155,7 @@ func TestIntegrationConnectFlowIsDisposable(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	connection, err := pgx.Connect(ctx, dsn)

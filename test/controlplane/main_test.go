@@ -27,6 +27,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
+	"github.com/open-cluster/oc-control-plane/internal/store/migration"
 )
 
 func TestMain(m *testing.M) {
@@ -269,6 +270,9 @@ func startControlPlaneRunning(
 	if cfg.PublicURL == "" {
 		cfg.PublicURL = "http://" + cfg.HTTPListenAddress
 	}
+	if cfg.DatabaseDSN == gatedDSN {
+		migrateDatabase(t, dsn)
+	}
 
 	runCtx, stop := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
@@ -303,6 +307,13 @@ func startControlPlaneRunning(
 			cfg.PublicURL, cfg.DatabaseDSN)
 	}
 	return plane
+}
+
+func migrateDatabase(t *testing.T, dsn string) {
+	t.Helper()
+	if _, err := migration.Apply(t.Context(), dsn); err != nil {
+		t.Fatalf("migrating test database: %v", err)
+	}
 }
 
 func (c *controlPlane) bootstrapAdmin(
@@ -498,7 +509,45 @@ func (s *syncBuffer) logLines(t *testing.T) []map[string]any {
 	return entries
 }
 
-func TestControlPlane_StartsAppliesMigrationsAndServes(t *testing.T) {
+func TestControlPlane_RefusesAnUnmigratedDatabaseBeforeListening(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test: requires PostgreSQL")
+	}
+
+	dsn := freshDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	address := freeAddress(t)
+	cfg := config.Config{
+		HTTPListenAddress: address,
+		PublicURL:         "http://" + address,
+		DatabaseDSN:       dsn,
+		SealingKey:        bytes.Repeat([]byte{7}, 32),
+	}
+	var listened bool
+	err := app.Run(ctx, cfg, io.Discard, app.Options{OnListen: func(net.Addr) {
+		listened = true
+		cancel()
+	}})
+	if listened || err == nil || !strings.Contains(err.Error(), "run the migration command") {
+		t.Fatalf("startup listened = %t, error = %v", listened, err)
+	}
+
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var untouched bool
+	if err := conn.QueryRow(t.Context(), `SELECT to_regclass('public.schema_migration') IS NULL`).Scan(&untouched); err != nil {
+		t.Fatal(err)
+	}
+	if !untouched {
+		t.Fatal("control-plane startup initialized the migration ledger")
+	}
+}
+
+func TestControlPlane_ServesAfterExplicitMigration(t *testing.T) {
 	plane := startControlPlane(t, nil)
 
 	status, body := plane.get(t, "/healthz")
@@ -511,9 +560,6 @@ func TestControlPlane_StartsAppliesMigrationsAndServes(t *testing.T) {
 		t.Errorf("GET /readyz = %d, body %s", status, body)
 	}
 
-	if !strings.Contains(plane.logs.String(), "migrations applied") {
-		t.Errorf("startup must report the migrations it applied\nlogs:\n%s", plane.logs.String())
-	}
 }
 
 func TestControlPlane_ServesEveryHTTPRouteGroupOnOneAddress(t *testing.T) {

@@ -181,10 +181,13 @@ See [SECURITY.md](./SECURITY.md) and the
 The fastest way to run OpenCluster locally is with Docker Compose:
 
 ```bash
-docker compose -f deploy/compose/compose.yaml up --build
+docker compose -f deploy/compose/compose.yaml run --build --rm migration
+docker compose -f deploy/compose/compose.yaml up
 ```
 
 A local deployment requires PostgreSQL, an encryption key, and a supported model provider.
+Run the migration command before starting the control plane for a new database or release.
+The control plane checks schema compatibility at startup.
 
 Follow [Docker Compose setup](https://docs.open-cluster.io/self-hosting/docker-compose) for installation and private initial signup.
 With a compatible frontend, open `/setup` over a trusted private connection to create

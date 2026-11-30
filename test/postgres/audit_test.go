@@ -124,7 +124,7 @@ func TestPruneEventsBefore_RemovesWhatAgedOutAndKeepsWhatDidNot(t *testing.T) {
 	dsn := postgresDSN(t)
 
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	org := organization(t, "org-a")
@@ -156,7 +156,7 @@ func TestPruneEventsBefore_RemovesNoMoreThanItWasAskedFor(t *testing.T) {
 	dsn := postgresDSN(t)
 
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	org := organization(t, "org-a")
@@ -184,7 +184,7 @@ func TestPruneEventsBefore_TouchesNoOtherTenantsRecord(t *testing.T) {
 	dsn := postgresDSN(t)
 
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	mine, theirs := organization(t, "org-a"), organization(t, "org-b")
@@ -208,7 +208,7 @@ func TestTheRecordIsDeletableOnlyInsideATransactionThatDeclaresItselfThePruner(t
 	dsn := postgresDSN(t)
 
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	org := organization(t, "org-a")
@@ -255,7 +255,7 @@ func TestDeclaredRetentions_ReportsOnlyTheTenantsThatDeclaredASchedule(t *testin
 	dsn := postgresDSN(t)
 
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 

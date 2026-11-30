@@ -16,6 +16,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	"github.com/open-cluster/oc-control-plane/internal/store/migration"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -71,6 +72,14 @@ func openDatabaseForTest(t *testing.T, dsn string) *storage.Database {
 }
 
 var testDatabasePools sync.Map
+
+func migrateTestDatabase(database *storage.Database, ctx context.Context) ([]string, error) {
+	pool, ok := testDatabasePools.Load(database)
+	if !ok {
+		return nil, errors.New("test-owned database pool is unavailable")
+	}
+	return migration.Apply(ctx, pool.(*pgxpool.Pool).Config().ConnString())
+}
 
 func poolForTest(database *storage.Database, organization uuid.UUID) (*pgxpool.Pool, error) {
 	if organization == uuid.Nil {

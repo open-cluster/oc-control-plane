@@ -16,9 +16,9 @@ services:
       retries: 12
 
   control-plane:
-    user: ${OPENCLUSTER_RUNTIME_UID:?set the invoking non-root uid}:${OPENCLUSTER_RUNTIME_GID:?set the invoking non-root gid}
-    image: opencluster-control-plane:dev
-    build:
+    user: &control-plane-user ${OPENCLUSTER_RUNTIME_UID:?set the invoking non-root uid}:${OPENCLUSTER_RUNTIME_GID:?set the invoking non-root gid}
+    image: &control-plane-image opencluster-control-plane:dev
+    build: &control-plane-build
       context: ../..
       dockerfile: deploy/compose/Dockerfile
     environment:
@@ -44,6 +44,25 @@ services:
       - postgres_dsn
       - sealing_key
       - model_key
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  migration:
+    profiles: [migration]
+    user: *control-plane-user
+    image: *control-plane-image
+    build: *control-plane-build
+    entrypoint: ["/usr/local/bin/migration"]
+    environment:
+      OC_DATABASE_DSN_FILE: /run/secrets/postgres_dsn
+    depends_on:
+      postgres:
+        condition: service_healthy
+    secrets:
+      - postgres_dsn
     read_only: true
     security_opt:
       - no-new-privileges:true

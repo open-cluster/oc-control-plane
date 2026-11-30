@@ -156,11 +156,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if err = validateHostPort(cfg.HTTPListenAddress); err != nil {
 		return Config{}, fmt.Errorf("%s must be a host:port listen address: %w", EnvHTTPAddress, err)
 	}
-	if cfg.DatabaseDSN, err = readSecretText(lookup, EnvDatabaseDSNFile); err != nil {
+	if cfg.DatabaseDSN, err = databaseDSN(lookup); err != nil {
 		return Config{}, err
-	}
-	if cfg.DatabaseDSN == "" {
-		return Config{}, fmt.Errorf("%s or %s is required", EnvDatabaseDSN, EnvDatabaseDSNFile)
 	}
 	if cfg.OTLPEndpoint, err = optionalHostPort(lookup, EnvOTLPEndpoint); err != nil {
 		return Config{}, err

@@ -41,6 +41,7 @@ copy it to `.env`, fill in the file paths, and export its values before starting
 set -a
 . ./.env
 set +a
+go run ./cmd/migration
 go run ./cmd/controlplane
 ```
 
@@ -50,7 +51,7 @@ for Compose rather than the standalone `.env.example`.
 
 | Requirement | When needed |
 | --- | --- |
-| Database DSN and encryption key | A running HTTP service. Retain the encryption key across restarts. Recovery commands need only the database DSN. |
+| Database DSN and encryption key | A running HTTP service. Retain the encryption key across restarts. Migration and password recovery commands need only the database DSN. |
 | AI provider, exact model, and API key | Together, to enable Investigations. Without them, the API remains available and Investigation requests report unavailability. |
 | OIDC issuer, client ID, and client secret | Together, when using OIDC. Local authentication remains available. |
 | GitHub App credentials | Optional. The App ID and private key allow reads from existing Integrations. Connect also needs the OAuth client ID and secret. |

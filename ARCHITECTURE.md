@@ -9,8 +9,10 @@ OpenCluster has two execution boundaries:
   the closed Kubernetes read capability protocol. The control plane has no Kubernetes
   library and receives no cluster credential.
 
-PostgreSQL is the only deployment database. Only the storage adapter accesses it, and
-every customer-owned statement keeps the Organization predicate explicit.
+PostgreSQL is the only deployment database. The storage adapter owns runtime queries, and
+every customer-owned statement keeps the Organization predicate explicit. The standalone
+migration command applies schema changes before deployment. The control plane checks the
+migration ledger read-only before starting listeners and workers.
 
 ## Alert Event to proposed action
 

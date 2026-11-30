@@ -2,12 +2,16 @@ package config
 
 import "fmt"
 
-func LoadRecoveryDatabase(lookup func(string) (string, bool)) (string, error) {
+// LoadDatabase reads configuration for commands that need only PostgreSQL.
+func LoadDatabase(lookup func(string) (string, bool)) (string, error) {
 	effective, err := effectiveLookup(lookup)
 	if err != nil {
 		return "", err
 	}
-	lookup = effective
+	return databaseDSN(effective)
+}
+
+func databaseDSN(lookup func(string) (string, bool)) (string, error) {
 	dsn, err := readSecretText(lookup, EnvDatabaseDSNFile)
 	if err != nil {
 		return "", err

@@ -47,9 +47,17 @@ credentials:
   existingSecret: opencluster-credentials
 ```
 
-Install from a checkout of the matching release:
+From a checkout of the matching release, create the namespace and Secrets, then render
+and run the migration Job. Wait for it to complete before installing the control plane:
 
 ```bash
+job="$(helm template opencluster ./deploy/helm/opencluster \
+  --namespace opencluster --values values.yaml --set migration.enabled=true \
+  --show-only templates/migration-job.yaml \
+  | kubectl --namespace opencluster create -f - -o name)"
+kubectl --namespace opencluster wait --for=condition=complete --timeout=10m "$job"
+kubectl --namespace opencluster logs "$job"
+
 helm upgrade --install opencluster ./deploy/helm/opencluster \
   --namespace opencluster --create-namespace --values values.yaml
 kubectl --namespace opencluster rollout status deployment/opencluster-opencluster
@@ -123,13 +131,13 @@ when retained user Message attribution agrees with each Conversation source, eve
 retained nonempty Investigation question has assigned user Messages, and any nonempty
 Postmortem reviewer is the UUID of an existing User. A failed check rolls back the migration
 without changing the old schema. Repair the data with the old version or restore the backup
-before retrying. Unknown or unledgered pre-release schemas still
-require a fresh application database and complete setup.
+before retrying. If the migration Job refuses the history, use a release that supports
+that history and preserve the existing database.
 
 Before installing a release that retires assigned Investigations, pause Slack intake and
 finish accepted Investigations and Slack replies on the preceding Slack Chat release.
 Confirm and record the closure of any failed delivery that still holds a Slack stream.
-Once the old Pods are stopped, start the upgrade. To return to the preceding binary after
+Once the old Pods are stopped, run the migration Job before upgrading. To return to the preceding binary after
 the migration succeeds, restore its database backup.
 
 Update API clients before the new Pods start. Conversations now expose `source` (`web` or

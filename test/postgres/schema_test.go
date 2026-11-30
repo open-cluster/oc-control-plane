@@ -90,7 +90,7 @@ func TestIssue150MigrationConvertsSupportedRetainedData(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := openDatabaseForTest(t, dsn)
-	applied, err := database.Migrate(ctx)
+	applied, err := migrateTestDatabase(database, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestIssue150MigrationRefusesAmbiguousRetainedDataWithoutMutation(t *testing
 			}
 
 			database := openDatabaseForTest(t, dsn)
-			if _, err := database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), test.want) {
+			if _, err := migrateTestDatabase(database, ctx); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("migration error = %v, want %q", err, test.want)
 			}
 			var versions []string
@@ -393,7 +393,7 @@ func TestCleanupMigrationValidatesAndConvertsPostmortemReviewers(t *testing.T) {
 	}
 
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "not a User identity") {
+	if _, err := migrateTestDatabase(database, ctx); err == nil || !strings.Contains(err.Error(), "not a User identity") {
 		t.Fatalf("malformed reviewer migration error = %v", err)
 	}
 	var versions []string
@@ -408,14 +408,14 @@ func TestCleanupMigrationValidatesAndConvertsPostmortemReviewers(t *testing.T) {
 	if _, err := connection.Exec(ctx, `UPDATE postmortem SET reviewed_by=$2 WHERE incident_id=$1`, reviewedIncident, reviewerID.String()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "does not reference a User") {
+	if _, err := migrateTestDatabase(database, ctx); err == nil || !strings.Contains(err.Error(), "does not reference a User") {
 		t.Fatalf("orphan reviewer migration error = %v", err)
 	}
 	if _, err := connection.Exec(ctx, `INSERT INTO app_user(user_id, issuer, subject, email)
 		VALUES ($1, 'test', 'reviewer', 'reviewer@example.com')`, reviewerID); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := database.Migrate(ctx)
+	applied, err := migrateTestDatabase(database, ctx)
 	if err != nil || !reflect.DeepEqual(applied, []string{
 		"0002_simplify_conversation_investigation_contracts",
 		"0003_cleanup_conversation_schema",
@@ -489,7 +489,7 @@ func baselineDatabase(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {
 		t.Fatal(err)
 	}
 	_, file, _, _ := runtime.Caller(0)
-	baseline, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "internal", "store", "postgres", "migrations", "0001_current_schema.sql"))
+	baseline, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "internal", "store", "migration", "migrations", "0001_current_schema.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +508,7 @@ func TestOrganizationAuditRetentionUsesOrganizationValue(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	org := organization(t, "org-a")
@@ -544,7 +544,7 @@ func TestAuditRetentionMigrationRequiresAnExplicitDecisionForLongPolicies(t *tes
 		t.Fatal(err)
 	}
 	db := openDatabaseForTest(t, dsn)
-	if _, err := db.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "audit retention exceeds 365 days") {
+	if _, err := migrateTestDatabase(db, ctx); err == nil || !strings.Contains(err.Error(), "audit retention exceeds 365 days") {
 		t.Fatalf("migration with long policy = %v", err)
 	}
 	if days, err := db.OrganizationAuditRetention(ctx, org); err != nil || days != 366 {
@@ -553,7 +553,7 @@ func TestAuditRetentionMigrationRequiresAnExplicitDecisionForLongPolicies(t *tes
 	if _, err := conn.Exec(ctx, `UPDATE organization SET audit_retention_days=0 WHERE org_id=$1`, org); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(db, ctx); err != nil {
 		t.Fatal(err)
 	}
 	if days, err := db.OrganizationAuditRetention(ctx, org); err != nil || days != 0 {
@@ -590,7 +590,7 @@ func TestSessionCreationMigrationInvalidatesOnlyLegacySessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := openDatabaseForTest(t, dsn)
-	if _, err := db.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(db, ctx); err != nil {
 		t.Fatal(err)
 	}
 	var preserved bool
@@ -601,7 +601,7 @@ func TestSessionCreationMigrationInvalidatesOnlyLegacySessions(t *testing.T) {
 		AND EXISTS (SELECT 1 FROM audit_event WHERE action='session.sign-in-completed')`).Scan(&preserved); err != nil || !preserved {
 		t.Fatalf("legacy session invalidation or identity preservation failed: %v", err)
 	}
-	if versions, err := db.Migrate(ctx); err != nil || len(versions) != 0 {
+	if versions, err := migrateTestDatabase(db, ctx); err != nil || len(versions) != 0 {
 		t.Fatalf("repeated migration applied %v: %v", versions, err)
 	}
 }
@@ -669,7 +669,7 @@ INSERT INTO slack_message_work (org_id, integration_id, delivery_id, work_id, co
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := database.Migrate(ctx); err != nil {
+		if _, err := migrateTestDatabase(database, ctx); err != nil {
 			t.Fatal(err)
 		}
 		var sequences []int64
@@ -719,7 +719,7 @@ func TestInvestigationLeaseRemovalRequiresLegacyDrain(t *testing.T) {
 		VALUES ($1, $2, $3, 'running', $4, now() + interval '1 minute')`, org, execution, current, currentLease); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy Investigation leases must drain") {
+	if _, err := migrateTestDatabase(database, ctx); err == nil || !strings.Contains(err.Error(), "legacy Investigation leases must drain") {
 		t.Fatalf("migration with a legacy lease = %v", err)
 	}
 	var retained uuid.UUID
@@ -733,7 +733,7 @@ func TestInvestigationLeaseRemovalRequiresLegacyDrain(t *testing.T) {
 		 WHERE org_id = $1 AND investigation_id = $2`, org, legacy); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	var oldColumns, oldIndex bool
@@ -831,7 +831,7 @@ func TestAssignedInvestigationCutoverRequiresDrainAndPreservesNativeCheckpoints(
 		t.Fatal(err)
 	}
 
-	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy assigned Investigations must drain") {
+	if _, err = migrateTestDatabase(database, ctx); err == nil || !strings.Contains(err.Error(), "legacy assigned Investigations must drain") {
 		t.Fatalf("migration with a live assigned Investigation = %v", err)
 	}
 	var leaseColumn, leaseMigration bool
@@ -852,20 +852,20 @@ func TestAssignedInvestigationCutoverRequiresDrainAndPreservesNativeCheckpoints(
 		VALUES ($1, $2, $3)`, org, legacyExecution, assigned); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy assigned Investigations must drain") {
+	if _, err = migrateTestDatabase(database, ctx); err == nil || !strings.Contains(err.Error(), "legacy assigned Investigations must drain") {
 		t.Fatalf("migration with a nonterminal assigned execution = %v", err)
 	}
 	if _, err = conn.Exec(ctx, "UPDATE agent_execution SET status = 'cancelled' WHERE org_id = $1 AND execution_id = $2",
 		org, legacyExecution); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy Slack replies must drain") {
+	if _, err = migrateTestDatabase(database, ctx); err == nil || !strings.Contains(err.Error(), "legacy Slack replies must drain") {
 		t.Fatalf("migration with an outstanding legacy reply = %v", err)
 	}
 	if _, err = conn.Exec(ctx, "UPDATE slack_reply SET status = 4 WHERE org_id = $1 AND reply_id = $2", org, assigned); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy Slack replies must drain") {
+	if _, err = migrateTestDatabase(database, ctx); err == nil || !strings.Contains(err.Error(), "legacy Slack replies must drain") {
 		t.Fatalf("migration with an unresolved legacy Slack stream = %v", err)
 	}
 	var snapshots int
@@ -875,7 +875,7 @@ func TestAssignedInvestigationCutoverRequiresDrainAndPreservesNativeCheckpoints(
 	if _, err = conn.Exec(ctx, "UPDATE slack_reply SET status = 3 WHERE org_id = $1 AND reply_id = $2", org, assigned); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := database.Migrate(ctx)
+	applied, err := migrateTestDatabase(database, ctx)
 	if err != nil || !reflect.DeepEqual(applied, []string{
 		"0022_remove_investigation_leases", "0023_retire_assigned_investigations", "0024_remove_assigned_message_index",
 	}) {
@@ -910,7 +910,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	applied, err := database.Migrate(ctx)
+	applied, err := migrateTestDatabase(database, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -941,7 +941,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	}) {
 		t.Fatalf("fresh migration applied %v, want every schema migration", applied)
 	}
-	if applied, err := database.Migrate(ctx); err != nil || len(applied) != 0 {
+	if applied, err := migrateTestDatabase(database, ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("repeated migration applied %v: %v", applied, err)
 	}
 	connection, err := pgx.Connect(ctx, dsn)
@@ -1125,9 +1125,9 @@ func TestUnrecognizedMigrationLedgerIsRefusedWithoutMutation(t *testing.T) {
 			}
 
 			database := openDatabaseForTest(t, dsn)
-			_, err = database.Migrate(ctx)
-			if err == nil || !strings.Contains(err.Error(), "pre-release database must be recreated") {
-				t.Fatalf("migration error = %v, want actionable recreation refusal", err)
+			_, err = migrateTestDatabase(database, ctx)
+			if err == nil || !strings.Contains(err.Error(), "unrecognized version in the migration ledger") {
+				t.Fatalf("migration error = %v, want an unsupported history refusal", err)
 			}
 			var marker string
 			var versions []string
@@ -1158,9 +1158,9 @@ func TestUnledgeredApplicationSchemaIsRefusedWithoutMutation(t *testing.T) {
 	}
 
 	database := openDatabaseForTest(t, dsn)
-	_, err = database.Migrate(ctx)
-	if err == nil || !strings.Contains(err.Error(), "pre-release database must be recreated") {
-		t.Fatalf("unledgered schema error = %v, want actionable recreation refusal", err)
+	_, err = migrateTestDatabase(database, ctx)
+	if err == nil || !strings.Contains(err.Error(), "supported migration history") {
+		t.Fatalf("unledgered schema error = %v, want an unsupported history refusal", err)
 	}
 	var marker string
 	var ledgerAbsent bool
@@ -1191,9 +1191,9 @@ func TestEmptyLedgerDoesNotMaskApplicationObjects(t *testing.T) {
 	}
 
 	database := openDatabaseForTest(t, dsn)
-	_, err = database.Migrate(ctx)
-	if err == nil || !strings.Contains(err.Error(), "pre-release database must be recreated") {
-		t.Fatalf("empty-ledger schema error = %v, want actionable recreation refusal", err)
+	_, err = migrateTestDatabase(database, ctx)
+	if err == nil || !strings.Contains(err.Error(), "supported migration history") {
+		t.Fatalf("empty-ledger schema error = %v, want an unsupported history refusal", err)
 	}
 	var marker string
 	var versions int
@@ -1220,7 +1220,7 @@ func TestBaselineSerializesConcurrentStartup(t *testing.T) {
 		go func() {
 			started.Done()
 			started.Wait()
-			applied, err := database.Migrate(ctx)
+			applied, err := migrateTestDatabase(database, ctx)
 			results <- applied
 			errors <- err
 		}()
@@ -1249,7 +1249,7 @@ func TestBaselineFailureRollsBackCompletely(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := openDatabaseForTest(t, dsn)
-	if _, err = database.Migrate(ctx); err == nil {
+	if _, err = migrateTestDatabase(database, ctx); err == nil {
 		t.Fatal("conflicting baseline unexpectedly succeeded")
 	}
 	var rolledBack bool

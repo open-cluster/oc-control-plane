@@ -96,11 +96,9 @@ func Run(
 	}
 	defer database.Close()
 
-	applied, err := database.Migrate(ctx)
-	if err != nil {
-		return fmt.Errorf("applying migrations: %w", err)
+	if err := database.CheckSchema(ctx); err != nil {
+		return fmt.Errorf("checking database schema: %w", err)
 	}
-	logMigrationSummary(logger, applied)
 
 	gitHubClient := github.NewClient(options.GitHubAPIURL)
 	var gitHubApp *github.App

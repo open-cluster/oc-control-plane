@@ -57,10 +57,11 @@ non-root ID such as `1000`.
 The control-plane API is published at `127.0.0.1:8081`. Keep this listener and any
 frontend proxy inaccessible to untrusted callers until the first Admin exists. For
 the API-only procedure below, use the default `OPENCLUSTER_PUBLIC_URL=http://localhost:8081`.
-Start Compose using its single base file:
+Apply the database schema, then start the control plane:
 
 ```bash
-docker compose -f deploy/compose/compose.yaml up --build -d
+docker compose -f deploy/compose/compose.yaml run --build --rm migration
+docker compose -f deploy/compose/compose.yaml up -d
 docker compose -f deploy/compose/compose.yaml ps
 curl --fail http://localhost:8081/healthz
 curl --fail http://localhost:8081/readyz
@@ -140,13 +141,11 @@ Do not run mixed versions against one database. The current ledgered baseline mi
 place only when retained user Message attribution agrees with each Conversation source and
 every retained nonempty Investigation question has assigned user Messages. Any nonempty
 retained Postmortem reviewer must also be the UUID of an existing User. If a check fails,
-startup refuses the migration and leaves the old schema unchanged. Repair the data with the
+the migration command leaves the old schema unchanged. Repair the data with the
 old version or restore the backup before retrying.
 
-Unknown or unledgered pre-release schemas are still refused before mutation and require a
-fresh application database. Removing the `postgres_data` volume deletes retained history,
-Organizations, Users, Integrations, and credentials, so complete setup again after starting
-the new version. Do not delete individual rows merely to force startup.
+If the command refuses the migration history, use a release that supports that history.
+Keep the database and its migration ledger intact while you diagnose the refusal.
 
 This migration changes the API contract: Conversations expose `source` (`web` or `slack`)
 instead of `surface` and no lifecycle `state`. Message roles are `user` and `assistant`,
