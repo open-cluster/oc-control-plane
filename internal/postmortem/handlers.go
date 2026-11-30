@@ -124,7 +124,7 @@ func (h Handlers) correct(writer http.ResponseWriter, request *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
 	defer cancel()
-	found, err := h.Service.Correct(ctx, principal, organization, incident, corrections)
+	found, err := h.Service.Store.Correct(ctx, principal, organization, incident, corrections)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -139,7 +139,7 @@ func (h Handlers) review(writer http.ResponseWriter, request *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
 	defer cancel()
-	found, err := h.Service.Review(ctx, principal, organization, incident)
+	found, err := h.Service.Store.Review(ctx, principal, organization, incident)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
