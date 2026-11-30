@@ -215,26 +215,13 @@ func (p *Database) AuditEvents(
 }
 
 func (p *Database) DeclaredRetentions(ctx context.Context) ([]audit.Retention, error) {
-	var declared []audit.Retention
-	rows, err := p.pool.Query(ctx, `
-			SELECT org_id, audit_retention_days
-			  FROM organization
-			 WHERE audit_retention_days > 0
-			 ORDER BY org_id`)
+	rows, err := p.queries.DeclaredAuditRetentions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading retention schedules: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var organization uuid.UUID
-		var days int
-		if err = rows.Scan(&organization, &days); err != nil {
-			return nil, fmt.Errorf("reading a retention schedule: %w", err)
-		}
-		declared = append(declared, audit.Retention{Organization: organization, Days: days})
-	}
-	if err = rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading retention schedules: %w", err)
+	var declared []audit.Retention
+	for _, row := range rows {
+		declared = append(declared, audit.Retention{Organization: row.OrgID, Days: int(row.AuditRetentionDays)})
 	}
 	return declared, nil
 }

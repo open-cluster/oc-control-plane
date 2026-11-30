@@ -203,6 +203,10 @@ remains configurable through `OC_AI_MAX_OUTPUT_SIZE`.
 
 ## Development
 
+After changing a named PostgreSQL query, run `make sqlc-generate` with the
+pinned tools from `make tools`. Run `make sqlc-check` to check generated
+code against the committed files.
+
 ```bash
 make tools
 make test-short

@@ -68,9 +68,10 @@ func TestOnlyStorageImportsTheDatabaseDriver(t *testing.T) {
 
 	const driver = "github.com/jackc/pgx/v5"
 	allowed := map[string]bool{
-		"internal/store/postgres":  true,
-		"internal/store/migration": true,
-		"test/architecture":        true,
+		"internal/store/postgres/internal/dbgen": true,
+		"internal/store/postgres":                true,
+		"internal/store/migration":               true,
+		"test/architecture":                      true,
 	}
 
 	for _, loaded := range loadPackages(t) {

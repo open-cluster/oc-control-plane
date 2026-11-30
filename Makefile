@@ -2,8 +2,10 @@ GOLANGCI_LINT_VERSION := v2.12.2
 GOVULNCHECK_VERSION := v1.1.4
 GOLICENSES_VERSION := v2.0.1
 GITLEAKS_VERSION := v8.30.1
+SQLC_VERSION := v1.31.1
+SQLC_OUTPUT := internal/store/postgres/internal/dbgen
 
-.PHONY: tools release-tools lint openapi docs build test test-short test-postgres vuln licenses secrets-current secrets-history deploy-verify check release-check verify
+.PHONY: tools release-tools lint openapi docs sqlc-generate sqlc-check build test test-short test-postgres vuln licenses secrets-current secrets-history deploy-verify check release-check verify
 
 HARNESS_MODULE := test/e2e
 TEST_TIMEOUT ?= 30m
@@ -15,6 +17,7 @@ LICENSE_FLAGS := --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC
 tools:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	go install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
+	go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
 
 release-tools: tools
 	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
@@ -34,6 +37,14 @@ docs:
 	sh scripts/openapi.sh docs/api/openapi.yaml
 	git diff --exit-code -- docs/api/openapi.yaml
 	node scripts/validate-docs.mjs
+
+sqlc-generate:
+	test "$$(sqlc version)" = "$(SQLC_VERSION)"
+	sqlc generate
+
+sqlc-check: sqlc-generate
+	git diff --exit-code HEAD -- $(SQLC_OUTPUT)
+	test -z "$$(git ls-files --others --exclude-standard -- $(SQLC_OUTPUT))"
 
 build:
 	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" ./...
@@ -79,8 +90,8 @@ deploy-verify:
 	docker build --file deploy/compose/Dockerfile --tag opencluster-control-plane:ci .
 	OC_REQUIRE_CONTAINERS=1 go test -count=1 ./test/deployment
 
-check: openapi docs lint build test-short test-postgres secrets-current
+check: openapi docs sqlc-check lint build test-short test-postgres secrets-current
 
-release-check: openapi docs lint build test vuln licenses deploy-verify secrets-history
+release-check: openapi docs sqlc-check lint build test vuln licenses deploy-verify secrets-history
 
 verify: release-check

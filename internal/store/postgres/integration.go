@@ -16,6 +16,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var _ integrations.Store = (*Database)(nil)
@@ -530,18 +531,12 @@ func decodeCapabilityNames(raw []byte) ([]string, error) {
 func (p *Database) LastAcceptedDelivery(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
 ) (time.Time, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+	if _, err := p.poolForOrganization(organization); err != nil {
 		return time.Time{}, err
 	}
-
-	var last time.Time
-	err = pool.QueryRow(ctx, `
-		SELECT received_at
-		  FROM webhook_delivery
-		 WHERE integration_id = $1 AND org_id = $2
-		 ORDER BY received_at DESC
-		 LIMIT 1`, id, organization).Scan(&last)
+	last, err := p.queries.LastAcceptedDelivery(ctx, dbgen.LastAcceptedDeliveryParams{
+		OrgID: organization, IntegrationID: id,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}

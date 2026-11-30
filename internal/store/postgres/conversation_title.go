@@ -10,6 +10,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 func (p *Database) RenameConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID, title string) (conversation.Conversation, error) {
@@ -55,24 +56,19 @@ func setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, seq
 }
 
 func (p *Database) ChatTitleIsCurrent(ctx context.Context, org, id uuid.UUID, fallback string) (bool, error) {
-	pool, err := p.poolForOrganization(org)
-	if err != nil {
+	if _, err := p.poolForOrganization(org); err != nil {
 		return false, err
 	}
-	var eligible bool
-	err = pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM conversation
-		WHERE org_id = $1 AND conversation_id = $2 AND source = 'web' AND deleted_at IS NULL AND NOT custom_title AND title = $3)`,
-		org, id, fallback).Scan(&eligible)
-	return eligible, err
+	return p.queries.ChatTitleIsCurrent(ctx, dbgen.ChatTitleIsCurrentParams{
+		OrgID: org, ConversationID: id, Fallback: fallback,
+	})
 }
 
 func (p *Database) SetAutomaticChatTitle(ctx context.Context, org, id uuid.UUID, fallback, title string) error {
-	pool, err := p.poolForOrganization(org)
-	if err != nil {
+	if _, err := p.poolForOrganization(org); err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, `UPDATE conversation SET title = $4
-		WHERE org_id = $1 AND conversation_id = $2 AND source = 'web' AND deleted_at IS NULL AND NOT custom_title AND title = $3`,
-		org, id, fallback, title)
-	return err
+	return p.queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
+		OrgID: org, ConversationID: id, Fallback: fallback, Title: title,
+	})
 }
