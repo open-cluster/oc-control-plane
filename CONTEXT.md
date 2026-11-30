@@ -83,8 +83,9 @@ Slack author IDs identify participants in Slack. Messages assigned to a historic
 ## Finding
 
 A factual statement established by an Investigation and supported by Tool Run references.
-Findings use cause, contributing_factor, observation, or ruled_out. Causal Findings state
-the mechanism that produced impact.
+New Findings use `cause`, `contributing_factor`, or `observation`. Causal Findings state
+the mechanism that produced impact. A hypothesis can be ruled out, supported, or unresolved.
+Historical Findings can still use `ruled_out`.
 
 ## Tool Run
 

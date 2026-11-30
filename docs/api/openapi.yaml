@@ -3331,6 +3331,7 @@ components:
             - contributing_factor
             - observation
             - ruled_out
+          description: The ruled_out Finding kind appears in historical reports. New reports record ruled-out hypotheses under hypotheses.
         mechanism:
           type: string
           maxLength: 4096
@@ -3441,17 +3442,18 @@ components:
       type: object
       additionalProperties: false
       required:
-        - type
         - statement
       properties:
         type:
           type: string
+          readOnly: true
           enum:
             - missing_telemetry
             - missing_access
             - contradiction
             - unresolved_assumption
             - essential_human_input
+          description: Classification from a historical report when present.
         statement:
           type: string
           minLength: 1
@@ -3532,7 +3534,7 @@ components:
             - supported_explanation
             - inconclusive
             - answer_only
-          description: Assessment outcome. Omitted for an unassessed factual Conversation reply. verified_cause and answer_only are historical values.
+          description: Assessment outcome. Historical unassessed reports can omit it. verified_cause and answer_only are historical values.
         summary:
           type: string
           minLength: 1
@@ -3555,6 +3557,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Limitation'
+        evidenceUnavailable:
+          type: boolean
+          readOnly: true
+          description: Present with value true on detail responses when a cited Tool Run is no longer available.
         stoppedBy:
           type: string
           enum:

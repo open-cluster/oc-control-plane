@@ -3,7 +3,7 @@
 OpenCluster has two execution boundaries:
 
 - The control plane owns durable Organization-scoped product state, the public API,
-  webhook intake, Investigation coordination, and audit events. It runs AgentScope for
+  webhook intake, Chat and Investigation coordination, and audit events. It runs AgentScope for
   model calls, Tool scheduling, context compaction, and reply recovery.
 - The Relay runs inside the customer boundary, opens an outbound gRPC session, and performs
   the closed Kubernetes read capability protocol. The control plane has no Kubernetes
@@ -24,10 +24,10 @@ The following path is the primary product walkthrough.
    creates the Incident and, when an Agent is available, its automatic Investigation.
    Alert intake does not create a Conversation. Resolution occurs when no grouped Alert
    Event remains firing.
-4. **Conversation and Investigation** separate continuity from execution. Web and Slack
-   Messages still open Investigation turns during their Chat cutovers. Native checkpoints
-   carry Tool results, compacted context, and the accepted visible reply across those turns.
-   Independent Investigations own their execution checkpoints.
+4. **Conversation and Investigation** have independent lifecycles. Web and Slack Messages
+   enter shared Chat execution without opening an Investigation. Chat checkpoints preserve
+   context across replies. Alert-triggered and explicitly requested Investigations own
+   independent execution checkpoints. Historical turns remain readable.
 5. **AgentScope** selects reads from a Toolkit built from current authorization and
    verified Integration capabilities. OpenCluster checks current access on Tool admission.
    Tool arguments carry provider-specific input and an optional purpose.
@@ -38,20 +38,21 @@ The following path is the primary product walkthrough.
    purpose, stripped provider input, applied window, outcome, truncation, summary, and
    source identifiers. Agent execution work links Relay Jobs through their Tool Runs.
    The execution lease fences completion of those observations and scopes cancellation.
-8. **Operational events** expose durable startup, Tool activity, and terminal outcomes.
-   Tool completion activity follows the commit of its Tool Run. Incremental public model
-   output is tracked in #234.
-9. **Conclusion** generation uses a buffered structured request after the native reply
-   and its checkpoint complete. An assigned Conversation turn needs its matching native
-   assistant Message to publish an accepted reply. The transaction commits the Conclusion,
-   terminal event, and any linked reply and promoted checkpoint under the execution lease.
+8. **Execution snapshots** expose authorized startup, Tool activity, and terminal outcomes.
+   Tool completion activity follows the commit of its Tool Run. Chat snapshots also expose
+   authorized incremental reply text.
+9. **Conclusion** generation uses a buffered structured request after the native
+   investigative reply completes. OpenCluster validates and commits the Conclusion under
+   the execution lease. Chat commits its assistant Message and Conversation checkpoint
+   together.
 10. **Cited Findings** refer to successful Tool Runs. Causal Findings state a mechanism.
     New citations use Tool Run UUIDs. Historical ordinal links continue to resolve while
-    their evidence is retained.
+    their evidence is retained. Investigation details report unavailable evidence separately
+    from the limitations recorded in the Conclusion.
 11. **Action Proposals** contain a title, rationale, verification step, and optional
     evidence citations. They are recommendations for the operator.
-12. **Delivery** exposes the structured Conclusion through the Investigation API.
-    Slack presents the accepted summary and activity in its thread.
+12. **Delivery** exposes the structured Conclusion through the Investigation API. Slack
+    delivers Chat progress and the committed reply under its own lease.
 
 ## Postmortem workflow
 
@@ -95,7 +96,7 @@ explanation.
 - Credential-shaped fields are mechanically removed from events, audit details, and logs.
 - Provider content, webhook text, and Conversation messages remain untrusted throughout
   storage, prompt rendering, and UI responses.
-- Model providers receive only the bounded Investigation context and tools authorized for
+- Model providers receive only the bounded Chat or Investigation context and Tools authorized for
   that Organization.
 - Application audit events and operational Tool Run provenance are distinct records: one
   attributes human mutations, the other explains what evidence the investigator read.

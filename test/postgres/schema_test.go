@@ -11,7 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
@@ -112,6 +114,9 @@ func TestIssue150MigrationConvertsSupportedRetainedData(t *testing.T) {
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
+		"0022_remove_investigation_leases",
+		"0023_retire_assigned_investigations",
+		"0024_remove_assigned_message_index",
 	}) {
 		t.Fatalf("applied migrations = %v", applied)
 	}
@@ -140,9 +145,8 @@ func TestIssue150MigrationConvertsSupportedRetainedData(t *testing.T) {
 	if len(anchors) != 1 || finding.Statement != "Checkout was unavailable" || !reflect.DeepEqual(anchors[0].RunRefs, []int{1, 9}) ||
 		!reflect.DeepEqual(anchors[0].EvidenceRefs, []investigation.HistoricalEvidenceRef{{
 			ToolRunID: runs[0].ID, InvestigationID: investigationID, ToolRunOrdinal: 1,
-		}}) || len(report.Conclusion.Limitations) != 1 ||
-		report.Conclusion.Limitations[0].Statement != investigation.MissingEvidenceStatement {
-		t.Fatalf("migrated Finding = %+v, limitations = %+v", finding, report.Conclusion.Limitations)
+		}}) || !report.EvidenceUnavailable || len(report.Conclusion.Limitations) != 0 {
+		t.Fatalf("migrated Finding = %+v, evidence unavailable = %t, limitations = %+v", finding, report.EvidenceUnavailable, report.Conclusion.Limitations)
 	}
 	pausedIntegration, err := database.Integration(ctx, org, pausedIntegrationID)
 	if err != nil || !pausedIntegration.Disconnected || len(pausedIntegration.CredentialSealed) != 0 || len(pausedIntegration.WebhookSecretDigest) != 0 || pausedIntegration.Status != "" || !pausedIntegration.VerifiedAt.IsZero() || len(pausedIntegration.VerificationGrants) != 0 || pausedIntegration.Installation != nil {
@@ -432,6 +436,9 @@ func TestCleanupMigrationValidatesAndConvertsPostmortemReviewers(t *testing.T) {
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
+		"0022_remove_investigation_leases",
+		"0023_retire_assigned_investigations",
+		"0024_remove_assigned_message_index",
 	}) {
 		t.Fatalf("repaired reviewer migration applied %v: %v", applied, err)
 	}
@@ -631,6 +638,11 @@ func TestSlackChatCutoverBackfillsOnlyUnprocessedAcceptedMessages(t *testing.T) 
 		        '{"status":"answer_only","summary":"Historical answer"}', now())`, org, investigationID, conversationID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO slack_reply
+		(org_id, investigation_id, conversation_id, status, updated_at)
+		VALUES ($1, $2, $3, 4, now())`, org, investigationID, conversationID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `INSERT INTO conversation_message
 		(org_id, conversation_id, sequence, role, author_id, text, provider_message_id, investigation_id, window_from, window_until)
 		SELECT $1, $2, n, 1, 'UOWNER', 'Question',
@@ -684,6 +696,216 @@ INSERT INTO slack_message_work (org_id, integration_id, delivery_id, work_id, co
 	}
 }
 
+func TestInvestigationLeaseRemovalRequiresLegacyDrain(t *testing.T) {
+	ctx := t.Context()
+	dsn := postgresDSN(t)
+	conn := baselineDatabase(t, ctx, dsn)
+	defer func() { _ = conn.Close(context.Background()) }()
+	applyMigrationsBefore(t, conn, "0022_")
+	database := openDatabaseForTest(t, dsn)
+	org := uuid.MustParse(testOrganization)
+	ensureTestOrganization(t, database, org)
+	legacy, current, execution := uuid.New(), uuid.New(), uuid.New()
+	legacyLease, currentLease := uuid.New(), uuid.New()
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO investigation
+		    (org_id, investigation_id, subject, window_from, window_until, lease_worker, lease_token, lease_expires_at)
+		VALUES ($1, $2, 'Legacy Investigation', now(), now(), 'legacy-worker', $4, now() - interval '1 minute'),
+		       ($1, $3, 'Current Investigation', now(), now(), '', NULL, NULL)`, org, legacy, current, legacyLease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO agent_execution (org_id, execution_id, investigation_id, status, lease_token, lease_expires_at)
+		VALUES ($1, $2, $3, 'running', $4, now() + interval '1 minute')`, org, execution, current, currentLease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy Investigation leases must drain") {
+		t.Fatalf("migration with a legacy lease = %v", err)
+	}
+	var retained uuid.UUID
+	if err := conn.QueryRow(ctx, `SELECT lease_token FROM investigation WHERE org_id = $1 AND investigation_id = $2`, org, legacy).
+		Scan(&retained); err != nil || retained != legacyLease {
+		t.Fatalf("refused migration changed the legacy lease to %s: %v", retained, err)
+	}
+	if _, err := conn.Exec(ctx, `
+		UPDATE investigation
+		   SET status = 2, concluded_at = now(), lease_worker = '', lease_token = NULL, lease_expires_at = NULL
+		 WHERE org_id = $1 AND investigation_id = $2`, org, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var oldColumns, oldIndex bool
+	if err := conn.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		               WHERE table_schema = 'public' AND table_name = 'investigation'
+		                 AND column_name IN ('lease_worker', 'lease_token', 'lease_expires_at')),
+		       to_regclass('public.investigation_lease_expiry_idx') IS NOT NULL`).Scan(&oldColumns, &oldIndex); err != nil || oldColumns || oldIndex {
+		t.Fatalf("obsolete lease columns = %t, expiry index = %t: %v", oldColumns, oldIndex, err)
+	}
+	if err := conn.QueryRow(ctx, `
+		SELECT lease_token FROM agent_execution
+		 WHERE org_id = $1 AND execution_id = $2 AND investigation_id = $3 AND status = 'running'`,
+		org, execution, current).Scan(&retained); err != nil || retained != currentLease {
+		t.Fatalf("current AgentScope execution lease = %s: %v", retained, err)
+	}
+}
+
+func TestAssignedInvestigationCutoverRequiresDrainAndPreservesNativeCheckpoints(t *testing.T) {
+	ctx := t.Context()
+	dsn := postgresDSN(t)
+	conn := baselineDatabase(t, ctx, dsn)
+	defer func() { _ = conn.Close(context.Background()) }()
+	applyMigrationsBefore(t, conn, "0022_")
+	database := openDatabaseForTest(t, dsn)
+	org := uuid.MustParse(testOrganization)
+	ensureTestOrganization(t, database, org)
+	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TDRAIN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, current, web, assigned := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if _, err = conn.Exec(ctx, `
+		INSERT INTO conversation (org_id, conversation_id, source, title) VALUES
+		  ($1, $2, 'slack', 'Legacy thread'), ($1, $3, 'slack', 'Native thread'), ($1, $4, 'web', 'Web Chat')`,
+		org, legacy, current, web); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, `
+		INSERT INTO slack_conversation (org_id, conversation_id, integration_id, channel_id, thread_ts)
+		VALUES ($1, $2, $3, 'CDRAIN', '1.0')`, org, legacy, integration.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, `
+		INSERT INTO investigation (org_id, investigation_id, conversation_id, turn, subject, window_from, window_until)
+		VALUES ($1, $2, $3, 1, 'Legacy Investigation', now(), now())`, org, assigned, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, `
+		INSERT INTO slack_reply (org_id, reply_id, investigation_id, conversation_id, stream_ts, native, updated_at)
+		VALUES ($1, $2, $2, $3, '1.1', true, now())`, org, assigned, legacy); err != nil {
+		t.Fatal(err)
+	}
+	active, firstNative, legacyExecution := uuid.New(), uuid.New(), uuid.New()
+	if _, err = conn.Exec(ctx, `
+		INSERT INTO conversation_message
+		    (org_id, conversation_id, sequence, role, author_id, text, window_from, window_until, provider_message_id)
+		VALUES ($1, $2, 1, 1, 'UOWNER', 'First native Message', now() - interval '1 hour', now(), '2.0'),
+		       ($1, $2, 2, 1, 'UOWNER', 'Follow-up Message', now() - interval '1 hour', now(), '2.1'),
+		       ($1, $3, 1, 1, 'UOWNER', 'Native Chat in an older thread', now() - interval '1 hour', now(), '1.2')`, org, current, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, `
+		INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence, status)
+		VALUES ($1, gen_random_uuid(), $2, 1, 'completed'), ($1, $3, $2, 2, 'queued'),
+		       ($1, $4, $5, 1, 'queued')`, org, current, active, firstNative, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, `
+		INSERT INTO agent_checkpoint (org_id, session_id, conversation_id, committed, state)
+		SELECT org_id, 'conversation/' || conversation_id::text, conversation_id, true, '{}'::jsonb
+		  FROM conversation WHERE org_id = $1 AND conversation_id IN ($2, $3, $4)`, org, legacy, current, web); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, `
+		INSERT INTO agent_checkpoint (org_id, session_id, conversation_id, writer_execution_id, state)
+		VALUES ($1, 'conversation/' || $2::uuid::text, $2, $3, '{}'::jsonb)`, org, current, active); err != nil {
+		t.Fatal(err)
+	}
+	nativeState := agent.AgentState{
+		SchemaVersion: agent.StateSchemaVersion,
+		SessionID:     "conversation/" + legacy.String(),
+		Summary:       "Interrupted first native reply",
+	}
+	if _, err = conn.Exec(ctx, `
+		WITH interrupted AS (
+		  UPDATE agent_execution SET status = 'running', lease_token = gen_random_uuid(),
+		         lease_expires_at = now() - interval '1 minute'
+		   WHERE org_id = $1 AND execution_id = $3 AND conversation_id = $2
+		   RETURNING org_id, execution_id, conversation_id
+		)
+		INSERT INTO agent_checkpoint (org_id, session_id, conversation_id, writer_execution_id, state)
+		SELECT org_id, 'conversation/' || conversation_id::text, conversation_id, execution_id, $4::jsonb
+		  FROM interrupted`, org, legacy, firstNative, &nativeState); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy assigned Investigations must drain") {
+		t.Fatalf("migration with a live assigned Investigation = %v", err)
+	}
+	var leaseColumn, leaseMigration bool
+	if err = conn.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		               WHERE table_schema = 'public' AND table_name = 'investigation' AND column_name = 'lease_worker'),
+		       EXISTS (SELECT 1 FROM schema_migration WHERE version = '0022_remove_investigation_leases')
+	`).Scan(&leaseColumn, &leaseMigration); err != nil || !leaseColumn || leaseMigration {
+		t.Fatalf("refused cutover changed the preceding migration: lease column = %t, ledger entry = %t: %v",
+			leaseColumn, leaseMigration, err)
+	}
+	if _, err = conn.Exec(ctx, `
+		UPDATE investigation SET status = 2, concluded_at = now()
+		 WHERE org_id = $1 AND investigation_id = $2`, org, assigned); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, `INSERT INTO agent_execution (org_id, execution_id, investigation_id)
+		VALUES ($1, $2, $3)`, org, legacyExecution, assigned); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy assigned Investigations must drain") {
+		t.Fatalf("migration with a nonterminal assigned execution = %v", err)
+	}
+	if _, err = conn.Exec(ctx, "UPDATE agent_execution SET status = 'cancelled' WHERE org_id = $1 AND execution_id = $2",
+		org, legacyExecution); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy Slack replies must drain") {
+		t.Fatalf("migration with an outstanding legacy reply = %v", err)
+	}
+	if _, err = conn.Exec(ctx, "UPDATE slack_reply SET status = 4 WHERE org_id = $1 AND reply_id = $2", org, assigned); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy Slack replies must drain") {
+		t.Fatalf("migration with an unresolved legacy Slack stream = %v", err)
+	}
+	var snapshots int
+	if err = conn.QueryRow(ctx, "SELECT count(*) FROM agent_checkpoint WHERE org_id = $1", org).Scan(&snapshots); err != nil || snapshots != 5 {
+		t.Fatalf("refused migrations left %d checkpoints: %v", snapshots, err)
+	}
+	if _, err = conn.Exec(ctx, "UPDATE slack_reply SET status = 3 WHERE org_id = $1 AND reply_id = $2", org, assigned); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := database.Migrate(ctx)
+	if err != nil || !reflect.DeepEqual(applied, []string{
+		"0022_remove_investigation_leases", "0023_retire_assigned_investigations", "0024_remove_assigned_message_index",
+	}) {
+		t.Fatalf("drained cutover applied %v: %v", applied, err)
+	}
+	var old, chat, browser bool
+	if err = conn.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE conversation_id = $2) = 1,
+		       count(*) FILTER (WHERE conversation_id = $3) = 1,
+		       count(*) FILTER (WHERE conversation_id = $4) = 1
+		  FROM agent_checkpoint WHERE org_id = $1 AND committed`, org, legacy, current, web).Scan(&old, &chat, &browser); err != nil || old || !chat || !browser {
+		t.Fatalf("after cutover legacy checkpoint = %t, Slack Chat checkpoint = %t, web checkpoint = %t: %v", old, chat, browser, err)
+	}
+	var activeWriter, historicalReply bool
+	if err = conn.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM agent_checkpoint WHERE org_id = $1 AND writer_execution_id = $2),
+		       EXISTS (SELECT 1 FROM slack_reply WHERE org_id = $1 AND investigation_id = $3
+		                  AND stream_ts = '1.1' AND status = 3)`, org, active, assigned).Scan(&activeWriter, &historicalReply); err != nil || !activeWriter || !historicalReply {
+		t.Fatalf("after cutover active checkpoint = %t, historical Slack reply = %t: %v", activeWriter, historicalReply, err)
+	}
+	claim, err := database.ClaimAgentExecution(ctx, org, firstNative, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, writer, err := database.AgentStateSaver(org, claim).Restore(ctx); err != nil ||
+		state == nil || state.Summary != nativeState.Summary || writer != firstNative {
+		t.Fatalf("first native Chat lost its own checkpoint: state present = %t, writer = %s: %v", state != nil, writer, err)
+	}
+}
+
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
@@ -713,6 +935,9 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		"0019_slack_chat_replies",
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
+		"0022_remove_investigation_leases",
+		"0023_retire_assigned_investigations",
+		"0024_remove_assigned_message_index",
 	}) {
 		t.Fatalf("fresh migration applied %v, want every schema migration", applied)
 	}
@@ -795,6 +1020,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		`SELECT to_regclass('session') IS NOT NULL`,
 		`SELECT to_regclass('webhook_delivery') IS NOT NULL`,
 		`SELECT to_regclass('slack_message_work') IS NOT NULL`,
+		`SELECT to_regclass('conversation_message_assigned_idx') IS NULL`,
 		`SELECT to_regclass('webhook_job') IS NULL`,
 		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns
 		 WHERE table_schema = 'public' AND table_name = 'webhook_delivery' AND column_name = 'request_id')`,

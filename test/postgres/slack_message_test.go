@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
@@ -202,100 +201,6 @@ func slackDeliveryWorker(t *testing.T, database *storage.Database, org, integrat
 	t.Cleanup(vendor.Close)
 	return slack.Worker{Replies: database, Sealer: sealer, Client: slack.NewClient(vendor.URL),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 20 * time.Millisecond, Batch: 1}
-}
-
-func TestLegacySlackStreamDrainsThroughTheSameUpdatePath(t *testing.T) {
-	ctx := t.Context()
-	dsn := postgresDSN(t)
-	conn := baselineDatabase(t, ctx, dsn)
-	defer func() { _ = conn.Close(context.Background()) }()
-	applyMigrationsBefore(t, conn, "0019_")
-	database := openDatabaseForTest(t, dsn)
-	org := uuid.MustParse(testOrganization)
-	ensureTestOrganization(t, database, org)
-	installed, err := connectSlack(t, database, org, "Legacy Slack", slackInstallation("TLEGACY"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	conversationID := uuid.New()
-	if _, err := conn.Exec(ctx, `WITH opened AS (
-		INSERT INTO conversation (org_id, conversation_id, source, title)
-		VALUES ($1, $2, 'slack', 'Historical turn') RETURNING org_id, conversation_id
-	), bound AS (
-		INSERT INTO slack_conversation (org_id, conversation_id, integration_id, channel_id, thread_ts)
-		SELECT org_id, conversation_id, $3, 'CLEGACY', '1.0' FROM opened RETURNING org_id, conversation_id
-	)
-	INSERT INTO conversation_message (org_id, conversation_id, sequence, role, author_id, text, provider_message_id,
-		window_from, window_until)
-	SELECT org_id, conversation_id, 1, 1, 'ULEGACY', 'What happened?', '1.0', now() - interval '1 hour', now()
-	FROM bound`, org, conversationID, installed.ID); err != nil {
-		t.Fatal(err)
-	}
-	turn, opened, err := openTurnForTest(database, ctx, org, conversationID, time.Hour)
-	if err != nil || !opened {
-		t.Fatalf("seed legacy turn: %v", err)
-	}
-	if err := seedInvestigationConclusion(ctx, database, org, turn.InvestigationID,
-		investigation.Conclusion{Status: investigation.Inconclusive, Summary: "Stored legacy answer."}); err != nil {
-		t.Fatal(err)
-	}
-	if err := seedInvestigationEvent(ctx, database, org, turn.InvestigationID, investigation.Event{
-		Type: investigation.EventProgress, Payload: map[string]any{"text": "Historical progress"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	pool, err := poolForTest(database, org)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO slack_reply
-		(org_id, conversation_id, investigation_id, stream_ts, native, status, last_sequence, leased_until, lease_owner, updated_at)
-		VALUES ($1, $2, $3, '2.0', true, 2, 10, now() - interval '1 second', gen_random_uuid(), now())`,
-		org, conversationID, turn.InvestigationID); err != nil {
-		t.Fatal(err)
-	}
-	var historicalEvents int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM investigation_event WHERE org_id = $1 AND investigation_id = $2`,
-		org, turn.InvestigationID).Scan(&historicalEvents); err != nil || historicalEvents == 0 {
-		t.Fatalf("seeded %d historical events: %v", historicalEvents, err)
-	}
-	if _, err := database.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var stops, updates atomic.Int32
-	worker := slackDeliveryWorker(t, database, org, installed.ID, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			t.Error(err)
-		}
-		if r.PostFormValue("channel") != "CLEGACY" || r.PostFormValue("ts") != "2.0" {
-			t.Errorf("legacy reply was retargeted: %s", r.URL.Path)
-		}
-		switch r.URL.Path {
-		case "/chat.stopStream":
-			if stops.Add(1) == 1 {
-				_, _ = io.WriteString(w, `{"ok":false,"error":"temporary_failure"}`)
-				return
-			}
-		case "/chat.update":
-			updates.Add(1)
-			if r.PostFormValue("text") != "Stored legacy answer." {
-				t.Error("legacy delivery omitted the committed summary")
-			}
-		default:
-			t.Errorf("legacy delivery opened another reply: %s", r.URL.Path)
-		}
-		_, _ = io.WriteString(w, `{"ok":true,"ts":"2.0"}`)
-	}))
-	runSlackWorker(t, worker)
-	awaitSlackReply(t, database, org, turn.InvestigationID, storage.SlackReplyDelivered, "2.0")
-	var retained int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM investigation_event
-		WHERE org_id = $1 AND investigation_id = $2`, org, turn.InvestigationID).Scan(&retained); err != nil {
-		t.Fatal(err)
-	}
-	if retained != historicalEvents || stops.Load() != 2 || updates.Load() != 1 {
-		t.Fatalf("historical events=%d legacy closes=%d updates=%d", retained, stops.Load(), updates.Load())
-	}
 }
 
 func applyMigrationsBefore(t *testing.T, conn *pgx.Conn, before string) {

@@ -73,7 +73,7 @@ func TestCompletedSnapshotKeepsToolRunProvenance(t *testing.T) {
 	if status, body := plane.createSlack(t, "Operator testimony", "xoxb-good-token-1234"); status != http.StatusCreated {
 		t.Fatalf("create Slack = %d: %s", status, body)
 	}
-	conversationID, turn := plane.openConversation(t, "event schema", "investigate checkout")
+	_, turn := plane.openConversation(t, "event schema", "investigate checkout")
 	result := plane.awaitInvestigation(t, turn)
 	var final struct {
 		Summary string `json:"summary"`
@@ -189,10 +189,5 @@ func TestCompletedSnapshotKeepsToolRunProvenance(t *testing.T) {
 	if err := database.QueryRow(t.Context(), `SELECT count(*) FROM investigation_event
 		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, turn).Scan(&legacyEvents); err != nil || legacyEvents != 0 {
 		t.Fatalf("web execution wrote %d redundant legacy events: %v", legacyEvents, err)
-	}
-	followUp := plane.seedLegacyTurn(t, conversationID, "Which channel did you find?")
-	if got := plane.awaitInvestigation(t, followUp); !strings.Contains(got, `"status":"concluded"`) ||
-		!strings.Contains(got, `"evidenceRefs":[{"toolRunId":`) {
-		t.Fatalf("follow-up lost its earlier Tool Run citation: %s", got)
 	}
 }
