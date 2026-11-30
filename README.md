@@ -107,7 +107,8 @@ admission and delivery together. The upgraded control plane can resume already a
 Pause Slack intake and let old reply posts settle before stopping instances. An old claim with no
 recorded Slack message identifier has an uncertain posting outcome and needs review.
 The first native Slack Chat starts with its own reasoning context while historical records are retained.
-Slack delivery has its own lease and retries updates to the same provider message. An initial post
+Slack delivery has its own lease and retries updates to the same provider message. When Slack
+Interactivity is enabled, the person who asked can answer a clarification in Slack. An initial post
 with an unknown outcome is recorded for review. Retire legacy stream cleanup and summary delivery once
 no assigned Slack Investigation can still finish and every legacy delivery has reached an audited or
 recorded terminal outcome.

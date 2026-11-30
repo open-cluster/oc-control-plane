@@ -18,14 +18,14 @@ import (
 const ollamaContextSize = 32_768
 
 func prepareAgentExecution(
-	db *storage.Database, catalog integrations.Catalog, sealer seal.Sealer, chatModel model.ChatModel,
+	db *storage.Database, catalog integrations.Catalog, sealer seal.Sealer, chatModel model.ChatModel, slackInteractivity bool,
 ) PrepareExecution {
 	return func(ctx context.Context, org uuid.UUID, execution storage.AgentExecution) (ExecutionProfile, error) {
 		profile := ExecutionProfile{Config: ai.Config{
 			Name:         "chat",
 			Instructions: ai.ChatInstructions,
 			Model:        chatModel,
-		}}
+		}, slackInteractivity: slackInteractivity}
 		profile.Input = func(ctx context.Context) (string, error) {
 			return db.AgentChatInput(ctx, org, execution)
 		}

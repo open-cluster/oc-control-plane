@@ -21,6 +21,8 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
+	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
 )
 
 type agentInput struct {
@@ -33,6 +35,8 @@ type agentInput struct {
 	Answer       *tool.AskUserMetadata `json:"answer,omitempty"`
 	AnswerDigest string                `json:"answerDigest,omitempty"`
 }
+
+const slackInputLifetime = 24 * time.Hour
 
 func (input *agentInput) result() (*message.ToolResultBlock, error) {
 	body, err := json.Marshal(input.Answer)
@@ -185,7 +189,7 @@ func authorizeAskUserExecution(ctx context.Context, tx pgx.Tx, org uuid.UUID, ex
 		return err
 	}
 	if origin != nil {
-		return ErrAgentCheckpoint
+		return lockSlackQuestionInstallation(ctx, tx, org, origin.IntegrationID, nil)
 	}
 	return nil
 }
@@ -252,49 +256,132 @@ func (p *Database) AnswerChatInput(
 		if !now.Before(expires) {
 			return authz.ErrNotAMember
 		}
-		if input == nil || input.OccurrenceID != occurrenceID {
-			return conversation.ErrInputConflict
-		}
-		body, err := json.Marshal(answer)
-		if err != nil {
-			return err
-		}
-		for _, item := range answer.Answers {
-			if strings.ContainsRune(item.Other, 0) || utf8.RuneCountInString(item.Other) > conversation.MaxMessageTextLength {
-				return conversation.ErrInvalidInputAnswer
-			}
-		}
-		sum := sha256.Sum256(body)
-		digest := hex.EncodeToString(sum[:])
-		if input.AnswerDigest != "" {
-			if input.AnswerDigest == digest {
-				return nil
-			}
-			return conversation.ErrInputConflict
-		}
-		if status != string(AgentExecutionNeedsInput) || input.WaitingSince == nil {
-			return conversation.ErrInputConflict
-		}
-		input.Answer, input.AnswerDigest = &answer, digest
-		result, err := input.result()
-		if err != nil {
-			return err
-		}
-		validator := tool.AskUserTool().(tool.ExternalResultValidator)
-		if err := validator.ValidateExternalResult(map[string]any{"questions": input.Questions}, result); err != nil {
-			return conversation.ErrInvalidInputAnswer
-		}
-		input.ParkedMicros += max(0, now.Sub(*input.WaitingSince).Microseconds())
-		input.WaitingSince = nil
-		if _, err := tx.Exec(ctx, `UPDATE agent_execution SET status = 'queued', pending_input = $3::jsonb
-			WHERE org_id = $1 AND execution_id = $2`, org, executionID, input); err != nil {
-			return err
-		}
-		return writeEvent(ctx, tx, audit.Event{
+		return recordInputAnswer(ctx, tx, org, executionID, occurrenceID, status, input, answer, now, audit.Event{
 			Organization: org.String(), Actor: principal.Actor(), Action: audit.ActionChatInputAnswered,
 			Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
 			SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(),
 			Detail: audit.Detail{"executionId": executionID.String(), "occurrenceId": occurrenceID.String()},
 		})
 	})
+}
+
+func recordInputAnswer(ctx context.Context, tx pgx.Tx, org, executionID, occurrenceID uuid.UUID,
+	status string, input *agentInput, answer tool.AskUserMetadata, now time.Time, event audit.Event,
+) error {
+	if input == nil || input.OccurrenceID != occurrenceID {
+		return conversation.ErrInputConflict
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	for _, item := range answer.Answers {
+		if strings.ContainsRune(item.Other, 0) || utf8.RuneCountInString(item.Other) > conversation.MaxMessageTextLength {
+			return conversation.ErrInvalidInputAnswer
+		}
+	}
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
+	if input.AnswerDigest != "" {
+		if input.AnswerDigest == digest {
+			return nil
+		}
+		return conversation.ErrInputConflict
+	}
+	if status != string(AgentExecutionNeedsInput) || input.WaitingSince == nil {
+		return conversation.ErrInputConflict
+	}
+	input.Answer, input.AnswerDigest = &answer, digest
+	result, err := input.result()
+	if err != nil {
+		return err
+	}
+	validator := tool.AskUserTool().(tool.ExternalResultValidator)
+	if err := validator.ValidateExternalResult(map[string]any{"questions": input.Questions}, result); err != nil {
+		return conversation.ErrInvalidInputAnswer
+	}
+	input.ParkedMicros += max(0, now.Sub(*input.WaitingSince).Microseconds())
+	input.WaitingSince = nil
+	if _, err := tx.Exec(ctx, `UPDATE agent_execution SET status = 'queued', pending_input = $3::jsonb
+		WHERE org_id = $1 AND execution_id = $2`, org, executionID, input); err != nil {
+		return err
+	}
+	return writeEvent(ctx, tx, event)
+}
+
+func lockSlackQuestionInstallation(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, expected *integrations.Installation) error {
+	if err := lockSlackInstallation(ctx, tx, org, id, expected); err != nil {
+		return err
+	}
+	var canDeliver bool
+	err := tx.QueryRow(ctx, `SELECT 'chat:write' = ANY(verification_grants) FROM integration
+		WHERE org_id = $1 AND integration_id = $2`, org, id).Scan(&canDeliver)
+	if err == nil && !canDeliver {
+		return integrations.ErrUnknown
+	}
+	return err
+}
+
+func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID, installation integrations.Installation,
+	interaction slack.Interaction, requestID string,
+) (execution.PendingInput, []byte, error) {
+	var question execution.PendingInput
+	var credential []byte
+	pool, err := p.poolForOrganization(org)
+	if err != nil {
+		return question, nil, err
+	}
+	target := interaction.Target
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		conversationID, err := slackThreadConversation(ctx, tx, org, integration, target.Channel, target.Thread)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return conversation.ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		if err := lockConversation(ctx, tx, org, conversationID); err != nil {
+			return err
+		}
+		if err := lockSlackQuestionInstallation(ctx, tx, org, integration, &installation); err != nil {
+			return err
+		}
+		var status string
+		var input *agentInput
+		var now time.Time
+		err = tx.QueryRow(ctx, `SELECT e.status, e.pending_input, clock_timestamp()
+			FROM agent_execution e JOIN conversation_message m
+			  ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id AND m.sequence = e.message_sequence
+			JOIN slack_reply r ON r.org_id = e.org_id AND r.execution_id = e.execution_id AND r.conversation_id = e.conversation_id
+			WHERE e.org_id = $1 AND e.conversation_id = $2 AND e.execution_id = $3
+			  AND m.role = $6 AND m.author_id = $4 AND r.stream_ts = $5 AND NOT r.native
+			FOR UPDATE OF e`, org, conversationID, target.Execution, interaction.Author, target.Message,
+			int16(conversation.RoleUser)).Scan(&status, &input, &now)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return conversation.ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		if input == nil || input.OccurrenceID != target.Occurrence || status != string(AgentExecutionNeedsInput) ||
+			input.WaitingSince == nil || !now.Before(input.WaitingSince.Add(slackInputLifetime)) {
+			return conversation.ErrInputConflict
+		}
+		if interaction.Trigger != "" {
+			question = input.PendingInput
+			return tx.QueryRow(ctx, `SELECT credential_sealed FROM integration WHERE org_id = $1 AND integration_id = $2`,
+				org, integration).Scan(&credential)
+		}
+		answer, err := interaction.Answers(input.Questions)
+		if err != nil {
+			return conversation.ErrInvalidInputAnswer
+		}
+		return recordInputAnswer(ctx, tx, org, target.Execution, target.Occurrence, status, input, answer, now, audit.Event{
+			Organization: org.String(), Actor: audit.System("Slack"), Action: audit.ActionChatInputAnswered,
+			Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
+			RequestID: requestID, Detail: audit.Detail{"executionId": target.Execution.String(), "occurrenceId": target.Occurrence.String(),
+				"integrationId": integration.String(), "slackUserId": interaction.Author},
+		})
+	})
+	return question, credential, err
 }

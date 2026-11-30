@@ -37,7 +37,8 @@ const (
 // ExecutionProfile supplies current authorized agent configuration for a claim.
 type ExecutionProfile struct {
 	ai.Config
-	Input func(context.Context) (string, error)
+	Input              func(context.Context) (string, error)
+	slackInteractivity bool
 }
 
 type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (ExecutionProfile, error)

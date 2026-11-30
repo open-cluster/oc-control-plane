@@ -22,6 +22,7 @@ const (
 	retryCeiling  = 2 * time.Minute
 	maxAttempts   = 8
 	leaseDuration = 2 * time.Minute
+	settleTimeout = 2 * time.Second
 )
 
 type Reply struct {
@@ -82,7 +83,7 @@ func (w Worker) Run(ctx context.Context) {
 				break
 			}
 			reply := claimed[0]
-			attempt, cancel := context.WithDeadline(ctx, reply.LeaseExpiresAt.Add(-time.Second))
+			attempt, cancel := context.WithDeadline(ctx, reply.LeaseExpiresAt)
 			w.answer(attempt, reply)
 			cancel()
 		}
@@ -95,20 +96,26 @@ func (w Worker) Run(ctx context.Context) {
 
 func (w Worker) answer(ctx context.Context, reply Reply) {
 	if reply.PostingStarted {
-		w.retry(ctx, reply, "Slack post outcome unknown", true)
+		w.retry(ctx, reply, "Slack post outcome unknown", true, nil)
 		return
 	}
 	snapshot, err := w.Replies.SlackReplySnapshot(ctx, reply.Organization, reply)
 	if err != nil {
 		if !errors.Is(err, ErrReplyClaimLost) {
-			w.retry(ctx, reply, "could not read the Slack reply", false)
+			w.retry(ctx, reply, "could not read the Slack reply", false, nil)
 		}
 		return
 	}
 
 	text := replyText(snapshot)
-	digest := sha256.Sum256([]byte(text))
-	if text != "" && !bytes.Equal(digest[:], reply.DeliveredDigest) && !w.deliver(ctx, reply, text, digest[:]) {
+	var action string
+	visible := text
+	if snapshot.PendingInput != nil {
+		action = snapshot.ExecutionID.String() + "/" + snapshot.PendingInput.OccurrenceID.String()
+		visible += "\x00" + action
+	}
+	digest := sha256.Sum256([]byte(visible))
+	if text != "" && !bytes.Equal(digest[:], reply.DeliveredDigest) && !w.deliver(ctx, reply, text, action, digest[:]) {
 		return
 	}
 	if snapshot.Terminal() {
@@ -134,6 +141,11 @@ func replyText(snapshot execution.Snapshot) string {
 		return "OpenCluster could not complete this reply."
 	case "cancelled":
 		return "This reply was cancelled."
+	case "needs_input":
+		if snapshot.PendingInput != nil {
+			return "OpenCluster has a question for the person who asked."
+		}
+		return ""
 	case "running":
 		if snapshot.InvestigationID != uuid.Nil {
 			return ""
@@ -153,30 +165,22 @@ func replyText(snapshot execution.Snapshot) string {
 	return "OpenCluster could not complete this reply."
 }
 
-func (w Worker) deliver(ctx context.Context, reply Reply, text string, digest []byte) bool {
+func (w Worker) deliver(ctx context.Context, reply Reply, text, action string, digest []byte) bool {
 	token, err := w.credential(ctx, reply)
 	if err != nil {
-		w.retry(ctx, reply, "the Slack integration is unavailable", false)
+		w.retry(ctx, reply, "the Slack integration is unavailable", false, nil)
 		return false
 	}
 	stream := reply.Stream
 	first := !stream.Held()
-	request, cancel := context.WithTimeout(ctx, requestTimeout)
+	request, cancel := context.WithDeadline(ctx, minTime(time.Now().Add(requestTimeout), reply.LeaseExpiresAt.Add(-settleTimeout)))
 	defer cancel()
 	if first {
 		if err := w.Replies.BeginSlackReplyPost(ctx, reply.Organization, reply.ID, reply.ClaimToken); err != nil {
 			w.logError(ctx, "fencing the first Slack post", err)
 			return false
 		}
-		stream.TS, err = w.Client.PostReply(request, token, stream, text)
-		if err != nil {
-			if postDefinitelyRejected(err) {
-				w.retry(ctx, reply, "Slack refused the reply", false)
-			} else {
-				w.retry(ctx, reply, "Slack post outcome unknown", true)
-			}
-			return false
-		}
+		stream.TS, err = w.Client.PostReply(request, token, stream, text, action)
 	} else {
 		// Existing streams are closed once, then use the same update path as Chat.
 		if stream.Native {
@@ -185,22 +189,41 @@ func (w Worker) deliver(ctx context.Context, reply Reply, text string, digest []
 			}
 		}
 		if err == nil {
-			err = w.Client.UpdateReply(request, token, stream, text)
-		}
-		if err != nil {
-			w.retry(ctx, reply, "Slack could not update the reply", false)
-			return false
+			err = w.Client.UpdateReply(request, token, stream, text, action)
 		}
 	}
-	if err := w.Replies.AdvanceSlackReply(ctx, reply.Organization, reply.ID, reply.ClaimToken, stream.TS, digest); err != nil {
+	settle, cancelSettlement := context.WithDeadline(context.WithoutCancel(ctx),
+		minTime(time.Now().Add(settleTimeout), reply.LeaseExpiresAt))
+	defer cancelSettlement()
+	if err != nil {
+		switch {
+		case !first:
+			w.retry(settle, reply, "Slack could not update the reply", false, err)
+		case errors.Is(err, errRequestNotSent):
+			w.retry(settle, reply, "Slack reply was not sent", false, err)
+		case postDefinitelyRejected(err):
+			w.retry(settle, reply, "Slack refused the reply", false, err)
+		default:
+			w.retry(settle, reply, "Slack post outcome unknown", true, err)
+		}
+		return false
+	}
+	if err := w.Replies.AdvanceSlackReply(settle, reply.Organization, reply.ID, reply.ClaimToken, stream.TS, digest); err != nil {
 		w.logError(ctx, "recording Slack reply delivery", err)
 		return false
 	}
 	if first {
-		w.logError(ctx, "auditing Slack collaboration write",
-			w.Replies.RecordCollaborationWrite(ctx, reply.Organization, reply.Integration, stream.Channel))
+		w.logError(settle, "auditing Slack collaboration write",
+			w.Replies.RecordCollaborationWrite(settle, reply.Organization, reply.Integration, stream.Channel))
 	}
 	return true
+}
+
+func minTime(first, second time.Time) time.Time {
+	if first.Before(second) {
+		return first
+	}
+	return second
 }
 
 func (w Worker) credential(ctx context.Context, reply Reply) (string, error) {
@@ -218,10 +241,15 @@ func (w Worker) credential(ctx context.Context, reply Reply) (string, error) {
 	return w.Sealer.Open(integration.CredentialSealed, integrations.CredentialBinding(integration.ID))
 }
 
-func (w Worker) retry(ctx context.Context, reply Reply, note string, terminal bool) {
+func (w Worker) retry(ctx context.Context, reply Reply, note string, terminal bool, cause error) {
 	giveUp := terminal || reply.Attempts+1 >= maxAttempts
 	wait := min(retryBase<<min(reply.Attempts, 6), retryCeiling)
-	at := time.Now().Add(wait + time.Duration(rand.Int64N(int64(wait/2)+1)))
+	wait += time.Duration(rand.Int64N(int64(wait/2) + 1))
+	var limited rateLimitError
+	if errors.As(cause, &limited) {
+		wait = max(wait, limited.wait)
+	}
+	at := time.Now().Add(wait)
 	if err := w.Replies.RetrySlackReply(ctx, reply.Organization, reply.ID, reply.ClaimToken, at, note, giveUp); err != nil {
 		w.logError(ctx, "rescheduling Slack reply", err)
 		return

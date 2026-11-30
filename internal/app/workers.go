@@ -65,7 +65,7 @@ func startSlackReplyWorker(
 ) {
 	worker := slack.Worker{
 		Replies:  process.database,
-		Client:   slack.NewClient(process.slackAPIURL),
+		Client:   process.slackClient,
 		Sealer:   process.sealer,
 		Logger:   process.logger,
 		Counters: slack.NewInstruments(process.logger),

@@ -15,12 +15,99 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
+
+func TestSlackFirstPostRetriesWhenTheConnectionWasNeverEstablished(t *testing.T) {
+	database, org := migratedDatabase(t)
+	chat, integration := completeSlackChat(t, database, org)
+	var posts atomic.Int32
+	healthy := slackDeliveryWorker(t, database, org, integration, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat.postMessage" {
+			t.Errorf("unexpected Slack call %s", r.URL.Path)
+		}
+		posts.Add(1)
+		_, _ = io.WriteString(w, `{"ok":true,"ts":"2.0"}`)
+	}))
+	unreachable := healthy
+	unreachable.Client = slack.NewClient("http://127.0.0.1:1")
+	stop := runSlackWorker(t, unreachable)
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		var status, attempts int
+		var started bool
+		var note string
+		err := pool.QueryRow(ctx, `SELECT status, attempts, posting_started, note FROM slack_reply
+			WHERE org_id = $1 AND reply_id = $2`, org, chat.ID).Scan(&status, &attempts, &started, &note)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempts > 0 {
+			if status != storage.SlackReplyPending || started || note != "Slack reply was not sent" {
+				t.Fatalf("a failed dial must leave a retryable first post, got status=%d posting_started=%t note=%q", status, started, note)
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the failed dial was not settled")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	stop()
+	runSlackWorker(t, healthy)
+	awaitSlackReply(t, database, org, chat.ID, storage.SlackReplyDelivered, "2.0")
+	if posts.Load() != 1 {
+		t.Fatalf("Slack received %d posts, want 1", posts.Load())
+	}
+}
+
+func TestSlackFirstPostPersistsProviderRetryAfter(t *testing.T) {
+	database, org := migratedDatabase(t)
+	chat, integration := completeSlackChat(t, database, org)
+	posted := make(chan struct{}, 1)
+	worker := slackDeliveryWorker(t, database, org, integration, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat.postMessage" {
+			t.Errorf("unexpected Slack call %s", r.URL.Path)
+		}
+		w.Header().Set("Retry-After", "900")
+		w.WriteHeader(http.StatusTooManyRequests)
+		select {
+		case posted <- struct{}{}:
+		default:
+			t.Error("Slack received a second post during its rate limit")
+		}
+	}))
+	runSlackWorker(t, worker)
+	select {
+	case <-posted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Slack did not receive the first post")
+	}
+	awaitSlackReply(t, database, org, chat.ID, storage.SlackReplyPending, "")
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var honorsRetryAfter bool
+	if err := pool.QueryRow(t.Context(), `SELECT next_attempt_at >= updated_at + interval '899 seconds' AND NOT posting_started
+		FROM slack_reply WHERE org_id = $1 AND reply_id = $2`, org, chat.ID).Scan(&honorsRetryAfter); err != nil {
+		t.Fatal(err)
+	}
+	if !honorsRetryAfter {
+		t.Fatal("the next attempt was scheduled before Slack's Retry-After")
+	}
+}
 
 func TestSlackAcceptanceBeforeIdentityPersistenceDoesNotDuplicate(t *testing.T) {
 	database, org := migratedDatabase(t)
@@ -44,8 +131,12 @@ func TestSlackAcceptanceBeforeIdentityPersistenceDoesNotDuplicate(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err = pool.Exec(ctx, `
+		CREATE SEQUENCE attempted_slack_identity;
 		CREATE FUNCTION refuse_slack_identity() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN IF NEW.stream_ts <> '' THEN RAISE EXCEPTION 'interrupted persistence'; END IF; RETURN NEW; END $$;
+	BEGIN IF NEW.stream_ts <> '' THEN
+		PERFORM nextval('attempted_slack_identity');
+		RAISE EXCEPTION 'interrupted persistence';
+	END IF; RETURN NEW; END $$;
 		CREATE TRIGGER refuse_slack_identity BEFORE UPDATE ON slack_reply FOR EACH ROW EXECUTE FUNCTION refuse_slack_identity()`); err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +145,18 @@ func TestSlackAcceptanceBeforeIdentityPersistenceDoesNotDuplicate(t *testing.T) 
 	case <-accepted:
 	case <-time.After(8 * time.Second):
 		t.Fatal("Slack did not accept the initial post")
+	}
+	persistCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		var attempted bool
+		if err := pool.QueryRow(persistCtx, `SELECT is_called FROM attempted_slack_identity`).Scan(&attempted); err != nil {
+			t.Fatalf("worker did not attempt to store Slack's message timestamp: %v", err)
+		}
+		if attempted {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	stop()
 	tag, err := pool.Exec(ctx, `UPDATE slack_reply SET leased_until = now() - interval '1 second'
@@ -106,29 +209,7 @@ func TestLegacySlackStreamDrainsThroughTheSameUpdatePath(t *testing.T) {
 	dsn := postgresDSN(t)
 	conn := baselineDatabase(t, ctx, dsn)
 	defer func() { _ = conn.Close(context.Background()) }()
-	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "store", "postgres", "migrations", "*.sql"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("find PostgreSQL migrations: %v", err)
-	}
-	for _, file := range files {
-		version := strings.TrimSuffix(filepath.Base(file), ".sql")
-		if strings.HasPrefix(version, "0001_") {
-			continue
-		}
-		if strings.HasPrefix(version, "0019_") {
-			break
-		}
-		body, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = conn.Exec(ctx, string(body)); err != nil {
-			t.Fatalf("apply %s: %v", version, err)
-		}
-		if _, err = conn.Exec(ctx, "INSERT INTO schema_migration(version) VALUES ($1)", version); err != nil {
-			t.Fatal(err)
-		}
-	}
+	applyMigrationsBefore(t, conn, "0019_")
 	database := openDatabaseForTest(t, dsn)
 	org := uuid.MustParse(testOrganization)
 	ensureTestOrganization(t, database, org)
@@ -215,6 +296,34 @@ func TestLegacySlackStreamDrainsThroughTheSameUpdatePath(t *testing.T) {
 	if retained != historicalEvents || stops.Load() != 2 || updates.Load() != 1 {
 		t.Fatalf("historical events=%d legacy closes=%d updates=%d", retained, stops.Load(), updates.Load())
 	}
+}
+
+func applyMigrationsBefore(t *testing.T, conn *pgx.Conn, before string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "store", "postgres", "migrations", "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("find PostgreSQL migrations: %v", err)
+	}
+	for _, file := range files {
+		version := strings.TrimSuffix(filepath.Base(file), ".sql")
+		if strings.HasPrefix(version, "0001_") {
+			continue
+		}
+		if strings.HasPrefix(version, before) {
+			return
+		}
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = conn.Exec(t.Context(), string(body)); err != nil {
+			t.Fatalf("apply %s: %v", version, err)
+		}
+		if _, err = conn.Exec(t.Context(), "INSERT INTO schema_migration(version) VALUES ($1)", version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatalf("no migration matching %s", before)
 }
 
 func runSlackWorker(t *testing.T, worker slack.Worker) func() {

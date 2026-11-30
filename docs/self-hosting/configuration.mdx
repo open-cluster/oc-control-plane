@@ -84,6 +84,8 @@ To receive mentions, set `OC_SLACK_SIGNING_SECRET_FILE` or `OC_SLACK_SIGNING_SEC
 
 To receive follow-ups without a mention in existing Chat threads, also subscribe to the `message.channels` bot event for public channels or `message.groups` for private channels. The app must have the corresponding channel history scope and belong to the channel.
 
+To let a workspace-installed app ask for more information, enable **Interactivity & Shortcuts** in Slack. Set its Request URL to the same public `/webhooks/v1/slack/events` endpoint, then set `OC_SLACK_INTERACTIVITY=true` or `slack.interactivity: true` in your configuration file. The app needs `chat:write` and Slack must identify the workspace in the callback.
+
 See the [Slack guide](/integrations/collaboration/slack) for scopes, connection options, and channel access.
 
 ## Backend listener and public origin
@@ -288,6 +290,7 @@ and training terms before production use.
 | `OC_SLACK_CLIENT_ID` | Deployment Slack App client ID. |
 | `OC_SLACK_CLIENT_SECRET` / `OC_SLACK_CLIENT_SECRET_FILE` | Slack App client-secret file. Direct value or file. Do not set both. |
 | `OC_SLACK_SIGNING_SECRET` / `OC_SLACK_SIGNING_SECRET_FILE` | Slack request signing-secret file. Direct value or file. Do not set both. |
+| `OC_SLACK_INTERACTIVITY` | Enable Slack question buttons and modals after configuring Slack Interactivity. Defaults to false. |
 | `OC_GITHUB_CLIENT_ID` | OAuth client ID for new GitHub authorization. |
 | `OC_GITHUB_CLIENT_SECRET` / `OC_GITHUB_CLIENT_SECRET_FILE` | OAuth client secret. Use a direct value or file. Do not set both. |
 | `OC_GITHUB_APP_ID` | Deployment GitHub App ID. |

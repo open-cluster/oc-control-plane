@@ -6,8 +6,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -144,7 +146,7 @@ func startSlackEventPlane(t *testing.T, vendor *vendorFake) *slackEventPlane {
 }
 
 func startSlackEventPlaneWithOptions(
-	t *testing.T, vendor *vendorFake, options app.Options,
+	t *testing.T, vendor *vendorFake, options app.Options, adjust ...func(*config.Config),
 ) *slackEventPlane {
 	t.Helper()
 
@@ -159,11 +161,216 @@ func startSlackEventPlaneWithOptions(
 		cfg.SlackSigningSecret = slackSigningSecret
 		cfg.PublicURL = "http://" + apiAddress
 		dsn = cfg.DatabaseDSN
+		for _, apply := range adjust {
+			apply(cfg)
+		}
 	}, options)
 	return &slackEventPlane{
 		integrationPlane: &integrationPlane{controlPlane: plane, api: apiAddress},
 		intake:           intakeAddress,
 		dsn:              dsn,
+	}
+}
+
+type slackQuestionModel struct {
+	bufferedModel
+	calls atomic.Int32
+}
+
+func (m *slackQuestionModel) Chat(_ context.Context, prompt []*message.Msg, options ...model.CallOption) (*model.ChatResponse, error) {
+	if m.calls.Add(1) == 1 {
+		var offered model.CallOptions
+		for _, option := range options {
+			option(&offered)
+		}
+		for _, one := range offered.Tools {
+			if one.Function.Name == "AskUser" {
+				return toolResponse("slack-region", "AskUser", `{"questions":[
+					{"question":"Which region?","header":"Region","options":[{"label":"West","description":"Western region"},{"label":"East","description":"Eastern region"}]},
+					{"question":"Which components?","header":"Components","multi_select":true,"options":[{"label":"API","description":"HTTP API"},{"label":"Relay","description":"Relay job delivery"}]}
+				]}`), nil
+			}
+		}
+		return nil, errors.New("Slack did not offer AskUser")
+	}
+	for _, msg := range prompt {
+		for _, item := range msg.Content {
+			if result, ok := item.(message.ToolResultBlock); ok && result.ID == "slack-region" &&
+				result.State == message.ToolResultSuccess && strings.Contains(result.GetOutputText(), "West") &&
+				strings.Contains(result.GetOutputText(), `"selected":["API","Relay"]`) && strings.Contains(result.GetOutputText(), "After handoff") {
+				return &model.ChatResponse{IsLast: true, StopReason: model.StopReasonStop,
+					Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "Using West."}}}, nil
+			}
+		}
+	}
+	return nil, errors.New("the answer did not resume the same native Tool call")
+}
+
+func TestSlackAskUserResumesOnlyTheOriginatingRespondent(t *testing.T) {
+	vendor := newVendorFake(t, "xoxb-installed-token")
+	vendor.grant("channels:read,channels:history,users:read,chat:write")
+	question, opened, final := make(chan string, 1), make(chan string, 1), make(chan struct{}, 1)
+	vendor.mu.Lock()
+	vendor.reply = func(writer http.ResponseWriter, request *http.Request) {
+		if err := request.ParseForm(); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.URL.Path == "/views.open" {
+			var view struct {
+				Metadata string `json:"private_metadata"`
+			}
+			if err := json.Unmarshal([]byte(request.PostFormValue("view")), &view); err != nil || view.Metadata == "" {
+				t.Errorf("Slack did not receive a correlated modal: %v", err)
+			}
+			opened <- view.Metadata
+			_, _ = io.WriteString(writer, `{"ok":true}`)
+			return
+		}
+		var blocks []struct {
+			Elements []struct {
+				Action string `json:"action_id"`
+				Value  string `json:"value"`
+			} `json:"elements"`
+		}
+		_ = json.Unmarshal([]byte(request.PostFormValue("blocks")), &blocks)
+		for _, block := range blocks {
+			for _, action := range block.Elements {
+				if action.Action == "opencluster_ask_user" {
+					question <- action.Value
+				}
+			}
+		}
+		if request.PostFormValue("text") == "Using West." {
+			final <- struct{}{}
+		}
+		_, _ = io.WriteString(writer, `{"ok":true,"ts":"2.1"}`)
+	}
+	vendor.mu.Unlock()
+	agent := &slackQuestionModel{}
+	plane := startSlackEventPlaneWithOptions(t, vendor, app.Options{Model: agent}, func(cfg *config.Config) {
+		cfg.SlackInteractivity = true
+	})
+	plane.connectWorkspace(t)
+	if status, body := plane.deliverEvent(t, mention("<@U0BOT> choose a region", "CASK", "1.1", "", "U9SRE")); status != http.StatusAccepted {
+		t.Fatalf("Slack admission = %d: %s", status, body)
+	}
+	var action string
+	select {
+	case action = <-question:
+	case <-time.After(9 * time.Second):
+		t.Fatal("Slack did not render the pending question")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	persisted, err := pgx.Connect(ctx, plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = persisted.Close(context.Background()) }()
+	for {
+		var delivered bool
+		err := persisted.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM slack_reply WHERE org_id = $1 AND stream_ts = '2.1')`, surfaceOrg).Scan(&delivered)
+		if err != nil || ctx.Err() != nil {
+			t.Fatalf("the Slack reply timestamp did not reach PostgreSQL: %v", err)
+		}
+		if delivered {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	interact := func(payload map[string]any) string {
+		t.Helper()
+		if payload["type"] == "block_actions" {
+			payload["api_app_id"] = "A0OPENCLUSTER"
+		}
+		if payload["team"] == nil {
+			payload["team"] = map[string]string{"id": "T0ACME"}
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := url.Values{"payload": {string(encoded)}}.Encode()
+		stamp := strconv.FormatInt(time.Now().Unix(), 10)
+		mac := hmac.New(sha256.New, []byte(slackSigningSecret))
+		_, _ = io.WriteString(mac, "v0:"+stamp+":"+body)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+			"http://"+plane.intake+intake.SlackEventsPath, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set(slack.SignatureHeader, "v0="+hexOf(mac.Sum(nil)))
+		request.Header.Set(slack.TimestampHeader, stamp)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("Slack interaction = %d", response.StatusCode)
+		}
+		reply, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(reply)
+	}
+	button := map[string]any{
+		"type": "block_actions", "trigger_id": "fixture-trigger", "user": map[string]string{"id": "U9SRE"},
+		"container": map[string]string{"type": "message", "channel_id": "CASK", "message_ts": "2.1"},
+		"message":   map[string]string{"ts": "2.1", "thread_ts": "9.9"},
+		"actions":   []map[string]string{{"action_id": "opencluster_ask_user", "value": action}},
+	}
+	interact(button)
+	select {
+	case <-opened:
+		t.Fatal("a different Slack thread opened the question")
+	default:
+	}
+	button["message"] = map[string]string{"ts": "2.1", "thread_ts": "1.1"}
+	interact(button)
+	var metadata string
+	select {
+	case metadata = <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the verified message button did not open a modal")
+	}
+	answerView := map[string]any{"callback_id": "opencluster_ask_user", "private_metadata": metadata}
+	validState := map[string]any{"values": map[string]any{
+		"question_0": map[string]any{"selected": map[string]any{"selected_option": map[string]string{"value": "0"}}},
+		"question_1": map[string]any{"selected": map[string]any{"selected_options": []map[string]string{{"value": "0"}, {"value": "1"}}}},
+		"other_1":    map[string]any{"other": map[string]string{"value": "After handoff"}},
+	}}
+	answerView["state"] = validState
+	answer := map[string]any{
+		"type": "view_submission", "user": map[string]string{"id": "UOTHER"},
+		"view": answerView,
+	}
+	interact(answer)
+	answer["user"] = map[string]string{"id": "U9SRE"}
+	answer["team"] = map[string]string{"id": "TOTHER"}
+	interact(answer)
+	delete(answer, "team")
+	delete(answerView, "state")
+	if response := interact(answer); !strings.Contains(response, `"response_action":"errors"`) {
+		t.Fatalf("the invalid form was not rejected with Slack validation feedback: %s", response)
+	}
+	var stillWaiting bool
+	if err := persisted.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM agent_execution WHERE org_id = $1 AND status = 'needs_input')`, surfaceOrg).Scan(&stillWaiting); err != nil || !stillWaiting {
+		t.Fatalf("invalid Slack interactions changed the waiting execution: %t %v", stillWaiting, err)
+	}
+	answerView["state"] = validState
+	interact(answer)
+	interact(answer)
+	select {
+	case <-final:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the designated answer did not reach the final Slack message")
+	}
+	if agent.calls.Load() != 2 {
+		t.Fatalf("model calls = %d, want a question and one resumed answer", agent.calls.Load())
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,11 +28,18 @@ const maxRetryWait = 30 * time.Second
 
 var ErrRateLimited = errors.New("slack is rate limiting this workspace's token")
 
+var errRequestNotSent = errors.New("the Slack request was not sent")
+
 type APIError struct {
 	Code string
 }
 
 func (e *APIError) Error() string { return "slack refused the call: " + e.Code }
+
+type rateLimitError struct{ wait time.Duration }
+
+func (e rateLimitError) Error() string { return ErrRateLimited.Error() }
+func (e rateLimitError) Unwrap() error { return ErrRateLimited }
 
 const maxCachedNames = 4096
 
@@ -55,9 +64,17 @@ func NewClient(baseURL string) *Client {
 	}
 	return &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
-		http:    &http.Client{Timeout: requestTimeout},
-		names:   map[string]string{},
-		urls:    map[string]string{},
+		http: &http.Client{Timeout: requestTimeout, CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if via[0].Method == http.MethodPost {
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		}},
+		names: map[string]string{},
+		urls:  map[string]string{},
 	}
 }
 
@@ -427,11 +444,14 @@ func (c *Client) exchange(
 	// Repeat the request only when Slack explicitly rejected it with 429.
 	for attempt := 0; ; attempt++ {
 		header, wait, err := c.once(ctx, token, method, parameters, form, out)
-		if wait == 0 || attempt == 1 {
-			if wait != 0 {
-				return nil, fmt.Errorf("%w: %s answered 429 twice", ErrRateLimited, method)
-			}
+		if wait == 0 {
 			return header, err
+		}
+		if form != nil {
+			return nil, rateLimitError{wait: wait}
+		}
+		if attempt == 1 {
+			return nil, fmt.Errorf("%w: %s answered 429 twice", ErrRateLimited, method)
 		}
 
 		if wait > maxRetryWait {
@@ -483,11 +503,19 @@ func (c *Client) once(
 ) (http.Header, time.Duration, error) {
 	request, err := c.request(ctx, token, method, parameters, form)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errors.Join(errRequestNotSent, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, errors.Join(errRequestNotSent, err)
 	}
 
 	response, err := c.http.Do(request)
 	if err != nil {
+		var dial *net.OpError
+		var lookup *net.DNSError
+		if form != nil && ((errors.As(err, &dial) && dial.Op == "dial") || errors.As(err, &lookup)) {
+			err = errors.Join(errRequestNotSent, err)
+		}
 		return nil, 0, fmt.Errorf("reaching slack for %s: %w", method, err)
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -530,11 +558,11 @@ func (c *Client) once(
 }
 
 func retryAfter(header http.Header) time.Duration {
-	seconds, err := strconv.Atoi(strings.TrimSpace(header.Get("Retry-After")))
+	seconds, err := strconv.ParseInt(strings.TrimSpace(header.Get("Retry-After")), 10, 64)
 	if err != nil || seconds < 1 {
 		return time.Second
 	}
-	return time.Duration(seconds) * time.Second
+	return time.Duration(min(seconds, int64(math.MaxInt64/time.Second))) * time.Second
 }
 
 func slackTimestamp(at time.Time) string {

@@ -124,7 +124,8 @@ const slackReplySnapshotQuery = `
 	       CASE WHEN ` + activeSnapshotLease + ` THEN e.draft_text END,
 	       CASE WHEN i.status = 2 THEN 0 ELSE m.sequence END,
 	       CASE WHEN i.status = 2 THEN i.conclusion->>'summary' ELSE m.text END,
-	       activity.tools, NULL::jsonb
+	       activity.tools,
+	       CASE WHEN e.status = 'needs_input' THEN jsonb_build_object('occurrenceId', e.pending_input -> 'occurrenceId') END
 	  FROM slack_reply r
 	  JOIN slack_conversation s USING (org_id, conversation_id)
 	  JOIN conversation c USING (org_id, conversation_id)
@@ -149,7 +150,7 @@ func (p *Database) SlackReplySnapshot(ctx context.Context, org uuid.UUID, reply 
 		return execution.Snapshot{}, err
 	}
 	return readExecutionSnapshot(pool.QueryRow(ctx, slackReplySnapshotQuery, org, reply.ID,
-		reply.ClaimToken, reply.Integration, reply.Stream.Channel, reply.Stream.Thread, SlackReplyDelivering), slack.ErrReplyClaimLost)
+		reply.ClaimToken, reply.Integration, reply.Stream.Channel, reply.Stream.Thread, SlackReplyDelivering), slack.ErrReplyClaimLost, true)
 }
 
 func (p *Database) RecordCollaborationWrite(

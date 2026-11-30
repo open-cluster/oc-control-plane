@@ -87,7 +87,7 @@ func newVendorFake(t *testing.T, accepts string) *vendorFake {
 					`"user":"opencluster-bot","url":"https://acme.slack.com/"}`))
 			case request.URL.Path == "/conversations.list" && channels != "":
 				_, _ = writer.Write([]byte(channels))
-			case reply != nil && strings.HasPrefix(request.URL.Path, "/chat."):
+			case reply != nil && (strings.HasPrefix(request.URL.Path, "/chat.") || request.URL.Path == "/views.open"):
 				reply(writer, request)
 			case request.URL.Path == "/chat.postMessage" || request.URL.Path == "/chat.update":
 				_, _ = io.WriteString(writer, `{"ok":true,"ts":"1700000123.1"}`)

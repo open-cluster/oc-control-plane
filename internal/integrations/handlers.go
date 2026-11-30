@@ -324,7 +324,7 @@ func (h Handlers) update(writer http.ResponseWriter, request *http.Request) {
 			integrationToVerify := integration
 			integrationToVerify.Configuration = configuration
 			verification := definition.Probe(ctx, ProbeInput{
-				Integration: integrationToVerify, Credential: credential,
+				Integration: integrationToVerify, Credential: credential, ReplacingCredential: true,
 			})
 			if verification.Status == StatusFailed {
 				writeJSON(writer, http.StatusBadRequest, errorView{Error: verification.Note})

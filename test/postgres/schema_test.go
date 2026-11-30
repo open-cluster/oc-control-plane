@@ -596,8 +596,14 @@ func TestSessionCreationMigrationInvalidatesOnlyLegacySessions(t *testing.T) {
 }
 
 func TestSlackChatCutoverBackfillsOnlyUnprocessedAcceptedMessages(t *testing.T) {
-	database, org, _ := twoOrganizationsInOneDatabase(t)
 	ctx := t.Context()
+	dsn := postgresDSN(t)
+	conn := baselineDatabase(t, ctx, dsn)
+	defer func() { _ = conn.Close(context.Background()) }()
+	applyMigrationsBefore(t, conn, "0018_")
+	database := openDatabaseForTest(t, dsn)
+	org := uuid.MustParse(testOrganization)
+	ensureTestOrganization(t, database, org)
 	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TMIGRATION"))
 	if err != nil {
 		t.Fatal(err)
@@ -646,9 +652,6 @@ INSERT INTO slack_message_work (org_id, integration_id, delivery_id, work_id, co
 	       CASE provider_identity WHEN '3' THEN 'legacy-terminal' ELSE '' END, now() FROM receipts`, org, integration.ID, conversationID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `DELETE FROM schema_migration WHERE version = '0018_slack_chat_cutover'`); err != nil {
-		t.Fatal(err)
-	}
 	for range 2 {
 		if _, err := database.Migrate(ctx); err != nil {
 			t.Fatal(err)
@@ -662,6 +665,17 @@ INSERT INTO slack_message_work (org_id, integration_id, delivery_id, work_id, co
 		}
 		if !reflect.DeepEqual(sequences, []int64{1, 2, 3, 5}) || !retained {
 			t.Fatalf("cutover Chat sequences = %v, preserved completed execution = %v", sequences, retained)
+		}
+		var owed []int64
+		var legacy int
+		if err := pool.QueryRow(ctx, `SELECT array_agg(e.message_sequence ORDER BY e.message_sequence),
+			(SELECT count(*) FROM slack_reply WHERE org_id = $1 AND investigation_id = $3 AND conversation_id = $2)
+			FROM slack_reply r JOIN agent_execution e USING (org_id, execution_id, conversation_id)
+			WHERE r.org_id = $1 AND r.conversation_id = $2`, org, conversationID, investigationID).Scan(&owed, &legacy); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(owed, sequences) || legacy != 1 {
+			t.Fatalf("cutover owed Slack Chat deliveries = %v, legacy Investigation deliveries = %d", owed, legacy)
 		}
 	}
 }

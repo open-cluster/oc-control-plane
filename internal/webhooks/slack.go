@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
+	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
@@ -24,9 +26,11 @@ const SlackEventsPath = "/webhooks/v1/slack/events"
 const slackEventsRoute = "POST " + SlackEventsPath
 
 type SlackAgent struct {
-	SigningSecret  string
-	AgentAvailable bool
-	WakeExecution  chan<- struct{}
+	SigningSecret     string
+	AgentAvailable    bool
+	WakeExecution     chan<- struct{}
+	InteractionClient *slack.Client
+	Sealer            seal.Sealer
 }
 
 func (s *SlackAgent) Serves() bool { return s != nil && s.SigningSecret != "" }
@@ -63,6 +67,11 @@ func (h *receiver) handleSlackEvents(writer http.ResponseWriter, request *http.R
 		return
 	}
 
+	contentType, _, _ := mime.ParseMediaType(request.Header.Get("Content-Type"))
+	if contentType == "application/x-www-form-urlencoded" {
+		h.handleSlackInteraction(writer, ctx, body, began)
+		return
+	}
 	envelope, err := slack.Parse(body)
 	if err != nil {
 		h.counters.countRequest(ctx, surfaceSlack, resultRejected)

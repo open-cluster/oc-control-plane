@@ -70,6 +70,43 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
+func TestLongReplyFitsOneSlackMessage(t *testing.T) {
+	text := strings.Repeat("<&>λ", 2048)
+	fake := newFakeSlack(t)
+	fake.answers["chat.postMessage"] = func(writer http.ResponseWriter, request *http.Request) {
+		if err := request.ParseForm(); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.PostForm.Has("text") || request.PostFormValue("mrkdwn") != "false" {
+			t.Error("the provider should build accessible text from the plain-text blocks")
+		}
+		var blocks []struct {
+			Text struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(request.PostFormValue("blocks")), &blocks); err != nil {
+			t.Errorf("read Slack blocks: %v", err)
+		}
+		var rendered strings.Builder
+		for _, block := range blocks {
+			if block.Text.Type != "plain_text" || len([]rune(block.Text.Text)) > 3000 {
+				t.Error("reply block exceeds Slack's plain text section contract")
+			}
+			rendered.WriteString(block.Text.Text)
+		}
+		if rendered.String() != text {
+			t.Error("Slack did not receive all of the committed reply")
+		}
+		_, _ = io.WriteString(writer, `{"ok":true,"ts":"2.1"}`)
+	}
+	if _, err := NewClient(fake.URL).PostReply(testContext(t), "fixture", Stream{Channel: "C1", Thread: "1.1"}, text, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAuthTestReturnsIdentityAndScopes(t *testing.T) {
 	t.Parallel()
 
