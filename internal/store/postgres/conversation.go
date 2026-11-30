@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -160,41 +159,6 @@ func (p *Database) QueryConversations(
 		return conversation.List{}, fmt.Errorf("listing conversations: %w", err)
 	}
 	return list, nil
-}
-
-func (p *Database) ConversationDetail(
-	ctx context.Context, organization uuid.UUID, id uuid.UUID, messages int,
-) (conversation.Detail, error) {
-	found, err := p.conversationByID(ctx, organization, id)
-	if err != nil {
-		return conversation.Detail{}, err
-	}
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
-		return conversation.Detail{}, err
-	}
-
-	said, err := conversationMessages(ctx, pool, organization, id, messages)
-	if err != nil {
-		return conversation.Detail{}, err
-	}
-
-	turns, err := readConversationTurns(ctx, pool, organization, id, defaultPageSize, "")
-	if err != nil {
-		return conversation.Detail{}, err
-	}
-	return conversation.Detail{Conversation: found, Messages: said, Turns: turns.Turns, TurnsNext: turns.Next}, nil
-}
-
-func conversationMessages(ctx context.Context, queries querier, org, id uuid.UUID, limit int) ([]conversation.Message, error) {
-	if limit <= 0 {
-		limit = defaultPageSize
-	}
-	messages, err := readConversationMessages(ctx, queries, limit,
-		`SELECT `+conversationMessageColumns+visibleConversationMessages+` ORDER BY m.sequence DESC LIMIT $3`,
-		org, id, limit)
-	slices.Reverse(messages)
-	return messages, err
 }
 
 func insertConversationMessage(

@@ -482,8 +482,8 @@ func TestAgentExecution(t *testing.T) {
 			t.Fatalf("identical retry produced %d message mutation audit events: %v", mutations, err)
 		}
 
-		detail, err := database.ConversationDetail(ctx, organization, chat.ID, 10)
-		if err != nil || len(detail.Messages) != 1 || detail.Messages[0].Sequence != first.execution.MessageSequence {
+		page, err := database.ConversationMessages(ctx, organization, chat.ID, 10, "")
+		if err != nil || len(page.Messages) != 1 || page.Messages[0].Sequence != first.execution.MessageSequence {
 			t.Fatalf("identical retries did not produce exactly one Message: %v", err)
 		}
 		if _, err := database.AdmitAgentChat(ctx, principal, organization, chat.ID, clientID,

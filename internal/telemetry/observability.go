@@ -13,7 +13,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	prometheusexporter "go.opentelemetry.io/otel/exporters/prometheus"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -135,8 +134,4 @@ func LoggerFor(ctx context.Context, logger *slog.Logger, requestID string) *slog
 			slog.String("span_id", span.SpanID().String()))
 	}
 	return logger.With(attributes...)
-}
-
-func OrganizationAttribute(organization string) attribute.KeyValue {
-	return attribute.String("opencluster.organization", organization)
 }

@@ -90,8 +90,6 @@ type Message struct {
 	CreatedAt               time.Time
 }
 
-func (m Message) Queued() bool { return m.InvestigationID == uuid.Nil }
-
 type Turn struct {
 	InvestigationID uuid.UUID
 	Ordinal         int
@@ -143,13 +141,6 @@ type Page struct {
 type List struct {
 	Conversations []Conversation
 	Next          string
-}
-
-type Detail struct {
-	Conversation Conversation
-	Messages     []Message
-	Turns        []Turn
-	TurnsNext    string
 }
 
 type TurnPage struct {

@@ -135,7 +135,7 @@ func Run(
 
 	var sealer seal.Sealer
 	if len(cfg.SealingKey) > 0 {
-		if sealer, err = configuredSealer(cfg); err != nil {
+		if sealer, err = seal.New(cfg.SealingKey); err != nil {
 			return fmt.Errorf("%s: %w", config.EnvSealingKeyFile, err)
 		}
 	}
@@ -168,10 +168,6 @@ func Run(
 		inventoryInterval: inventoryInterval(options.InventoryInterval),
 		slackClient:       slackClient,
 	})
-}
-
-func configuredSealer(cfg config.Config) (seal.Sealer, error) {
-	return seal.New(cfg.SealingKey)
 }
 
 func inventoryInterval(replacement time.Duration) time.Duration {
