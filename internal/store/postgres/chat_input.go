@@ -35,7 +35,7 @@ func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, execution 
 		if summary == "" {
 			return nil
 		}
-		return authorizeAgentActors(ctx, tx, org, authz.IncidentRead, []string{author})
+		return authorizeAgentActor(ctx, tx, org, authz.IncidentRead, author)
 	})
 	if err != nil {
 		return "", err

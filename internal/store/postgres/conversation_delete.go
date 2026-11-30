@@ -10,7 +10,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
 
 func (p *Database) DeleteConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID) error {
@@ -71,22 +70,6 @@ func cancelConversationWork(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) e
 	}
 	for _, executionID := range executions {
 		if _, _, err := revokeAgentExecution(ctx, tx, org, id, executionID, uuid.Nil); err != nil {
-			return err
-		}
-	}
-	rows, err = tx.Query(ctx, `UPDATE investigation
-		SET status = $3, concluded_at = now(), cancel_requested_at = now()
-		WHERE org_id = $1 AND conversation_id = $2 AND turn IS NOT NULL AND status = 1
-		RETURNING investigation_id`, org, id, int16(investigation.StatusCancelled))
-	if err != nil {
-		return err
-	}
-	legacy, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-	if err != nil {
-		return err
-	}
-	for _, investigationID := range legacy {
-		if err := cancelInvestigationWork(ctx, tx, org, investigationID); err != nil {
 			return err
 		}
 	}

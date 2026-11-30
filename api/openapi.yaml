@@ -1673,6 +1673,7 @@ components:
         kind:
           type: string
           enum: [cause, contributing_factor, observation, ruled_out]
+          description: The ruled_out Finding kind appears in historical reports. New reports record ruled-out hypotheses under hypotheses.
         mechanism: { type: string, maxLength: 4096 }
         runRefs: { type: array, items: { type: integer, minimum: 1 }, uniqueItems: true, readOnly: true, description: Historical references when present. }
         evidenceRefs:
@@ -1715,9 +1716,9 @@ components:
     Limitation:
       type: object
       additionalProperties: false
-      required: [type, statement]
+      required: [statement]
       properties:
-        type: { type: string, enum: [missing_telemetry, missing_access, contradiction, unresolved_assumption, essential_human_input] }
+        type: { type: string, readOnly: true, enum: [missing_telemetry, missing_access, contradiction, unresolved_assumption, essential_human_input], description: Classification from a historical report when present. }
         statement: { type: string, minLength: 1, maxLength: 4096 }
         runRefs: { type: array, items: { type: integer, minimum: 1 }, uniqueItems: true, readOnly: true, description: Historical references when present. }
         evidenceRefs: { type: array, items: { $ref: "#/components/schemas/EvidenceRef" }, uniqueItems: true }
@@ -1743,13 +1744,14 @@ components:
         incidentId: { $ref: "#/components/schemas/UUID" }
         windowFrom: { $ref: "#/components/schemas/Timestamp" }
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
-        conclusionStatus: { type: string, enum: [verified_cause, supported_explanation, inconclusive, answer_only], description: "Assessment outcome. Omitted for an unassessed factual Conversation reply. verified_cause and answer_only are historical values." }
+        conclusionStatus: { type: string, enum: [verified_cause, supported_explanation, inconclusive, answer_only], description: "Assessment outcome. Historical unassessed reports can omit it. verified_cause and answer_only are historical values." }
         summary: { type: string, minLength: 1, maxLength: 4096 }
         impact: { $ref: "#/components/schemas/Impact" }
         findings: { type: array, items: { $ref: "#/components/schemas/Finding" } }
         hypotheses: { type: array, items: { $ref: "#/components/schemas/Hypothesis" } }
         actions: { type: array, items: { $ref: "#/components/schemas/ActionProposal" } }
         limitations: { type: array, items: { $ref: "#/components/schemas/Limitation" } }
+        evidenceUnavailable: { type: boolean, readOnly: true, description: Present with value true on detail responses when a cited Tool Run is no longer available. }
         stoppedBy: { type: string, enum: [tool_runs, reasoner_turns, wall_clock, context] }
         error: { type: string, maxLength: 4096 }
         usage: { type: object, additionalProperties: false, required: [inputTokens, outputTokens], properties: { inputTokens: { type: integer, format: int64, minimum: 0 }, outputTokens: { type: integer, format: int64, minimum: 0 } } }

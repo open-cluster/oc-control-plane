@@ -98,14 +98,10 @@ func TestAgentRecoveryKeepsLastCompletedConversation(t *testing.T) {
 	}
 }
 
-func TestSlackChatStartsAfterLegacyInvestigationButStartsWithFreshContext(t *testing.T) {
+func TestSlackChatRestoresNativeContextAndRechecksInstallation(t *testing.T) {
 	database, org, _ := twoOrganizationsInOneDatabase(t)
 	ctx := t.Context()
 	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TCUTOVER"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := poolForTest(database, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,70 +117,14 @@ func TestSlackChatStartsAfterLegacyInvestigationButStartsWithFreshContext(t *tes
 		return outcome.Conversation
 	}
 	conversationID := accept("1.0")
-	legacy, oldExecution := uuid.New(), uuid.New()
-	if _, err := pool.Exec(ctx, `DELETE FROM slack_reply
-		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL`, org, conversationID); err != nil {
-		t.Fatal(err)
-	}
-	_, err = pool.Exec(ctx, `WITH removed AS (
-		DELETE FROM agent_execution WHERE org_id = $1 AND conversation_id = $2 RETURNING org_id
-	), opened AS (
-		INSERT INTO investigation (org_id, investigation_id, conversation_id, turn, subject, window_from, window_until)
-		SELECT org_id, $3::uuid, $2, 1, 'Old turn', now() - interval '1 hour', now() FROM removed
-		RETURNING org_id, investigation_id
-	), assigned AS (
-		UPDATE conversation_message SET investigation_id = opened.investigation_id FROM opened
-		WHERE conversation_message.org_id = opened.org_id AND conversation_id = $2 AND sequence = 1
-	)
-	INSERT INTO agent_execution (org_id, execution_id, investigation_id)
-	SELECT org_id, $4, investigation_id FROM opened`, org, conversationID, legacy, oldExecution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old, err := database.ClaimAgentExecution(ctx, org, oldExecution, time.Minute)
-	if err != nil || !old.HasAssignedInput() {
-		t.Fatalf("legacy claim = %+v, %v", old, err)
-	}
-	state := &agent.AgentState{SchemaVersion: agent.StateSchemaVersion, SessionID: old.SessionID(), Summary: "Legacy Investigation context"}
-	if _, err := pool.Exec(ctx, `INSERT INTO agent_checkpoint (org_id, session_id, conversation_id, committed, state)
-		VALUES ($1, $2, $3, true, $4)`, org, old.SessionID(), conversationID, state); err != nil {
-		t.Fatal(err)
-	}
-	state.Summary = "Active legacy turn"
-	oldSaver := database.AgentStateSaver(org, old)
-	if err := oldSaver.SaveState(ctx, old.SessionID(), state); err != nil {
-		t.Fatal(err)
-	}
-	accept("2.0")
-	var chatID uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT execution_id FROM agent_execution
-		WHERE org_id = $1 AND conversation_id = $2`, org, conversationID).Scan(&chatID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.ClaimAgentExecution(ctx, org, chatID, time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
-		t.Fatalf("native Chat claimed while a legacy reply owns the thread: %v", err)
-	}
-	if restored, writer, err := oldSaver.Restore(ctx); err != nil || writer != old.ID || restored.Summary != state.Summary {
-		t.Fatalf("legacy checkpoint changed during cutover: %v, %s, %v", restored, writer, err)
-	}
-	conclusion := investigation.Conclusion{Status: investigation.Inconclusive, Summary: "Legacy reply"}
-	if err := database.FinishAgentExecution(ctx, org, old, storage.AgentExecutionCompleted, conclusion.Summary, &conclusion,
-		investigation.Usage{}, state); err != nil {
-		t.Fatal(err)
-	}
-	var legacySummary string
-	if err := pool.QueryRow(ctx, `SELECT state->>'summary' FROM agent_checkpoint
-		WHERE org_id = $1 AND conversation_id = $2 AND committed`, org, conversationID).Scan(&legacySummary); err != nil || legacySummary != state.Summary {
-		t.Fatalf("legacy checkpoint was not promoted: %q, %v", legacySummary, err)
-	}
-	first, err := database.ClaimAgentExecution(ctx, org, chatID, time.Minute)
+	_, first, err := database.ClaimNextAgentExecution(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if restored, writer, err := database.AgentStateSaver(org, first).Restore(ctx); err != nil || writer != uuid.Nil || restored != nil {
-		t.Fatalf("first native Chat restored legacy state: %v, %s, %v", restored, writer, err)
+		t.Fatalf("first Slack Chat restored prior state: %v, %s, %v", restored, writer, err)
 	}
-	state = &agent.AgentState{SchemaVersion: agent.StateSchemaVersion, SessionID: first.SessionID(), Summary: "Native Chat context"}
+	state := &agent.AgentState{SchemaVersion: agent.StateSchemaVersion, SessionID: first.SessionID(), Summary: "Native Chat context"}
 	if err := database.FinishAgentExecution(ctx, org, first, storage.AgentExecutionCompleted, "Native reply", nil, investigation.Usage{}, state); err != nil {
 		t.Fatal(err)
 	}
@@ -224,16 +164,23 @@ func TestAgentCoordinatorCommitsReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat := openConversation(t, database, org, "Persist a completed reply")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
+	principal := executionOwner(t, database, org)
+	incident := recordIncident(t, database, org, alertmanagerIntegration(t, database, org), "chat-context")
+	chat, err := database.OpenConversation(ctx, principal, org, conversation.NewConversation{
+		Source: conversation.SourceWeb, Title: "Persist a completed reply", IncidentID: incident,
+		CreatedBy: principal.UserID().String(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	const input = "What port is checkout using?"
 	const answer = "Checkout uses port 8443."
 	const nextInput = "Repeat the discovered port."
 	const nextAnswer = "8443."
 	admitted := make(chan storage.AgentExecution, 1)
 	disconnected := make(chan struct{})
-	principal := executionOwner(t, database, org)
 	clientID := uuid.New()
 	// The fixture admits through an actual request context. The worker belongs to the process.
 	accept := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +219,9 @@ func TestAgentCoordinatorCommitsReply(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil || bytes.Count(body, []byte(input)) != 1 || !bytes.Contains(body, []byte(`"stream":true`)) {
 			t.Errorf("expected a single accepted input on the native streaming path: %v", err)
+		}
+		if !bytes.Contains(body, []byte("Untrusted associated Incident context:")) {
+			t.Error("the admitted Chat lost its associated Incident context")
 		}
 		if number == 2 {
 			if !bytes.Contains(body, []byte(answer)) || bytes.Count(body, []byte(nextInput)) != 1 {
@@ -614,25 +564,17 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 	defer cancel()
 	owner := executionOwner(t, database, org)
 	chat := openConversation(t, database, org, "Checkout latency")
-	admit := func(text string) uuid.UUID {
-		t.Helper()
-		_, err := appendMessageForTest(database, ctx, owner, org, chat.ID, conversation.NewMessage{
-			Role: conversation.RoleUser, AuthorID: owner.UserID().String(), AuthorName: "On-call", Text: text,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		turn, opened, err := openTurnForTest(database, ctx, org, chat.ID, time.Hour)
-		if err != nil || !opened {
-			t.Fatalf("open Investigation turn: %t, %v", opened, err)
-		}
-		return turn.InvestigationID
-	}
 	const summary = "Checkout impact appeared after the deployment."
 	const recap = "No cause established."
 	initial := strings.Repeat("checkout telemetry context ", 220)
-	opened := admit(initial)
-	execution := investigationExecutionID(t, database, org, opened)
+	now := time.Now().UTC()
+	created, err := database.CreateInvestigation(ctx, owner, org, investigation.NewInvestigation{
+		ConversationID: chat.ID, Subject: "Checkout latency", WindowFrom: now.Add(-time.Hour), WindowUntil: now,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, execution := created.ID, created.ExecutionID
 	pool, err := poolForTest(database, org)
 	if err != nil {
 		t.Fatal(err)
@@ -654,9 +596,8 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var investigativeCalls, reportCalls, toolCalls, compactions atomic.Int32
+	var investigativeCalls, reportCalls, toolCalls atomic.Int32
 	const answer = "The cause remains unconfirmed."
-	const followUpAnswer = "The current evidence is unchanged."
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/probe" {
 			toolCalls.Add(1)
@@ -684,24 +625,23 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 			case 1:
 				writeAgentCall(w, "recover-report-read", "probe")
 				return
-			case 3:
-				if bytes.Count(request.Messages, []byte(answer)) != 1 || !bytes.Contains(request.Messages, []byte(summary)) ||
-					!bytes.Contains(request.Messages, []byte("port-result-8443")) || bytes.Contains(request.Messages, []byte(recap)) ||
-					bytes.Contains(request.Messages, []byte("Produce the Investigation Conclusion")) {
-					t.Error("restored Conversation lost native results or retained extra finalization text")
+			case 2:
+				if !bytes.Contains(request.Messages, []byte("port-result-8443")) {
+					t.Error("investigative reply lost its Tool result")
 				}
+			default:
+				t.Error("investigative reply repeated after its final checkpoint")
 			}
 			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", recap)
 			return
 		}
 		if len(request.Tools) == 1 && bytes.Contains(request.Tools[0].Function.Parameters, []byte("task_overview")) {
-			compactions.Add(1)
 			arguments := `{"task_overview":"` + summary + `","current_state":"","important_discoveries":"","next_steps":"","context_to_preserve":""}`
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"compact","type":"function","function":{"name":"generate_structured_output","arguments":%s}}]},"finish_reason":"tool_calls"}]}`, strconv.Quote(arguments))
 			return
 		}
-		call := reportCalls.Add(1)
+		reportCalls.Add(1)
 		if !bytes.Contains(request.Messages, []byte("port-result-8443")) {
 			t.Error("report generation lost the checkpointed Tool result")
 		}
@@ -710,12 +650,8 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		visible := answer
-		if call == 3 {
-			visible = followUpAnswer
-		}
 		arguments, _ := json.Marshal(investigation.Conclusion{
-			Status: investigation.Inconclusive, Summary: visible,
+			Status: investigation.Inconclusive, Summary: answer,
 			Impact: investigation.Impact{Summary: "Impact remains unknown."},
 		})
 		w.Header().Set("Content-Type", "application/json")
@@ -771,30 +707,13 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 	if err != nil || terminal.Status != "completed" || terminal.InvestigationID != opened {
 		t.Fatalf("expected a committed terminal snapshot, got %+v, %v", terminal, err)
 	}
-	var visibleCount int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM conversation_message
-		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id = $3 AND role = 2 AND text = $4`,
-		org, chat.ID, opened, answer).Scan(&visibleCount); err != nil || visibleCount != 1 {
-		t.Fatalf("expected one accepted visible reply after restart, got %d, %v", visibleCount, err)
-	}
-	next := admit("What did we learn?")
-	startAgentRecoveryProcess(t, path)
-	for {
-		result, err := database.Investigation(ctx, org, next)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.Status == investigation.StatusConcluded && result.Conclusion.Summary == followUpAnswer {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("restored Conversation did not complete its follow-up: %+v", result)
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-	if compactions.Load() != 1 || toolCalls.Load() != 1 {
-		t.Fatalf("compactions=%d reads=%d, want one each", compactions.Load(), toolCalls.Load())
+	var visibleCount, conversationCheckpoints int
+	if err := pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM conversation_message WHERE org_id = $1 AND conversation_id = $2),
+		(SELECT count(*) FROM agent_checkpoint WHERE org_id = $1 AND conversation_id = $2)`,
+		org, chat.ID).Scan(&visibleCount, &conversationCheckpoints); err != nil || visibleCount != 0 || conversationCheckpoints != 0 {
+		t.Fatalf("independent Investigation wrote %d Chat Messages and %d Conversation checkpoints: %v",
+			visibleCount, conversationCheckpoints, err)
 	}
 }
 
@@ -1072,9 +991,21 @@ func startFixtureAgentWorker(t *testing.T, ctx context.Context, db *storage.Data
 }
 
 func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t *testing.T) {
-	database, org, _ := twoOrganizationsInOneDatabase(t)
+	database, org, other := twoOrganizationsInOneDatabase(t)
 	pool, err := poolForTest(database, org)
 	if err != nil {
+		t.Fatal(err)
+	}
+	integration := alertmanagerIntegration(t, database, org)
+	otherIntegration := alertmanagerIntegration(t, database, other)
+	incident := recordIncident(t, database, org, integration, "investigation-input")
+	// The legacy foreign key checks the Incident ID without checking its Organization.
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO alert_event (alert_event_id, org_id, integration_id, source_key, status,
+			title, summary, labels, started_at, updated_at, incident_id)
+		VALUES (gen_random_uuid(), $1, $2, 'local', 1, '', '', '{"fixture":"same-organization"}', now(), now(), $5),
+		       (gen_random_uuid(), $3, $4, 'foreign', 1, '', '', '{"fixture":"other-organization"}',
+		        now() + interval '1 second', now(), $5)`, org, integration, other, otherIntegration, incident); err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
@@ -1083,7 +1014,7 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 	admit := func(subject string) (investigation.Investigation, uuid.UUID) {
 		t.Helper()
 		entity, err := database.CreateInvestigation(ctx, principal, org, investigation.NewInvestigation{
-			Subject: subject, WindowFrom: time.Now().Add(-time.Hour), WindowUntil: time.Now(),
+			Subject: subject, IncidentID: incident, WindowFrom: time.Now().Add(-time.Hour), WindowUntil: time.Now(),
 		}, 8)
 		if err != nil {
 			t.Fatal(err)
@@ -1095,8 +1026,16 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if input, err := database.AgentInvestigationInput(ctx, org, claim); err != nil ||
+		!strings.Contains(input, abandoned.Subject) || !strings.Contains(input, "same-organization") ||
+		strings.Contains(input, "other-organization") {
+		t.Fatalf("claimed Investigation did not load only its Organization's Incident context: %v", err)
+	}
 	if _, err = database.CancelInvestigation(ctx, principal, org, abandoned.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := database.AgentInvestigationInput(ctx, org, claim); !errors.Is(err, storage.ErrAgentLeaseLost) {
+		t.Fatalf("canceled Investigation could still read its input: %v", err)
 	}
 	if err := database.FinishAgentExecution(ctx, org, claim, storage.AgentExecutionCompleted, "",
 		&investigation.Conclusion{Status: investigation.Inconclusive, Summary: "stale"}, investigation.Usage{}); !errors.Is(err, storage.ErrAgentLeaseLost) {

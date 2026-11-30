@@ -36,18 +36,17 @@ const (
 )
 
 type AgentExecution struct {
-	ID                          uuid.UUID
-	ConversationID              uuid.UUID
-	InvestigationID             uuid.UUID
-	MessageSequence             int64
-	ReplyMessageSequence        int64
-	Status                      AgentExecutionStatus
-	LeaseToken                  uuid.UUID
-	LeaseExpiresAt              *time.Time
-	StartedAt                   *time.Time
-	investigationConversationID uuid.UUID
-	acceptedMessage             conversation.Message
-	pendingInput                *agentInput
+	ID                   uuid.UUID
+	ConversationID       uuid.UUID
+	InvestigationID      uuid.UUID
+	MessageSequence      int64
+	ReplyMessageSequence int64
+	Status               AgentExecutionStatus
+	LeaseToken           uuid.UUID
+	LeaseExpiresAt       *time.Time
+	StartedAt            *time.Time
+	acceptedMessage      conversation.Message
+	pendingInput         *agentInput
 }
 
 func (execution AgentExecution) ParkedDuration() time.Duration {
@@ -58,43 +57,24 @@ func (execution AgentExecution) ParkedDuration() time.Duration {
 }
 
 func (execution AgentExecution) SessionID() string {
-	if id := execution.checkpointConversation(); id != uuid.Nil {
+	if id := execution.ConversationID; id != uuid.Nil {
 		return "conversation/" + id.String()
 	}
 	return "execution/" + execution.ID.String()
 }
 
-func (execution AgentExecution) checkpointConversation() uuid.UUID {
-	if execution.ConversationID != uuid.Nil {
-		return execution.ConversationID
-	}
-	return execution.investigationConversationID
-}
-
-func (execution AgentExecution) HasAssignedInput() bool {
-	return execution.investigationConversationID != uuid.Nil
-}
-
-const legacyInvestigationConversation = `CASE WHEN i.turn IS NOT NULL AND EXISTS (
-	SELECT 1 FROM conversation_message m
-	 WHERE m.org_id = i.org_id AND m.conversation_id = i.conversation_id
-	   AND m.investigation_id = i.investigation_id AND m.role = 1
-	   AND m.client_message_id IS NULL AND btrim(m.author_id) <> ''
-) THEN i.conversation_id END`
-
 const agentExecutionColumns = "e.execution_id, e.conversation_id, e.investigation_id, " +
 	"coalesce(e.message_sequence, 0), e.status, e.lease_token, e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0), " +
-	"(SELECT " + legacyInvestigationConversation + " FROM investigation i WHERE i.org_id = e.org_id AND i.investigation_id = e.investigation_id), e.pending_input"
+	"e.pending_input"
 
 func scanAgentExecution(row pgx.Row, extra ...any) (AgentExecution, error) {
 	var execution AgentExecution
-	var conversationID, investigationID, investigationConversation, leaseToken uuid.NullUUID
+	var conversationID, investigationID, leaseToken uuid.NullUUID
 	fields := []any{&execution.ID, &conversationID, &investigationID,
 		&execution.MessageSequence, &execution.Status, &leaseToken, &execution.LeaseExpiresAt, &execution.StartedAt,
-		&execution.ReplyMessageSequence, &investigationConversation, &execution.pendingInput}
+		&execution.ReplyMessageSequence, &execution.pendingInput}
 	err := row.Scan(append(fields, extra...)...)
 	execution.ConversationID, execution.InvestigationID, execution.LeaseToken = conversationID.UUID, investigationID.UUID, leaseToken.UUID
-	execution.investigationConversationID = investigationConversation.UUID
 	return execution, err
 }
 
@@ -262,11 +242,7 @@ const agentExecutionEligible = `
 	AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
 	AND (e.investigation_id IS NULL OR EXISTS (SELECT 1 FROM investigation owner
 	      WHERE owner.org_id = e.org_id AND owner.investigation_id = e.investigation_id
-	        AND owner.status = 1))
-	AND NOT EXISTS (
-	    SELECT 1 FROM investigation legacy JOIN agent_execution owner USING (org_id, investigation_id)
-	     WHERE legacy.org_id = e.org_id AND legacy.conversation_id = e.conversation_id
-	       AND legacy.turn IS NOT NULL AND legacy.status = 1 AND owner.status IN ('queued', 'running'))
+	        AND owner.status = 1 AND owner.turn IS NULL))
 	AND NOT EXISTS (
 	    SELECT 1 FROM agent_execution head
 	     WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
@@ -388,9 +364,6 @@ func claimEligibleAgentExecution(
 		if err != nil {
 			return AgentExecution{}, err
 		}
-		if err := discardLegacySlackCheckpoint(ctx, tx, organization, execution.ConversationID); err != nil {
-			return AgentExecution{}, err
-		}
 	}
 	return execution, err
 }
@@ -429,7 +402,7 @@ func (p *Database) withAgentLease(ctx context.Context, organization uuid.UUID, e
 func useAgentLease(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, action func(pgx.Tx) error) error {
 	return useExecutionLease(ctx, tx, org, execution.ID, execution.LeaseToken, func(owned AgentExecution) error {
 		if owned.ConversationID != execution.ConversationID || owned.InvestigationID != execution.InvestigationID ||
-			owned.MessageSequence != execution.MessageSequence || owned.investigationConversationID != execution.investigationConversationID {
+			owned.MessageSequence != execution.MessageSequence {
 			return ErrAgentLeaseLost
 		}
 		return action(tx)
@@ -445,17 +418,17 @@ func useExecutionLease(
 	// Lock before checking time so a transaction that waited cannot use an expired lease.
 	var expires time.Time
 	var owned AgentExecution
-	var conversationID, investigationID, investigationConversation uuid.NullUUID
+	var conversationID, investigationID uuid.NullUUID
 	err := tx.QueryRow(ctx, `
 		WITH owned AS MATERIALIZED (
 		    SELECT lease_expires_at, conversation_id, investigation_id, coalesce(message_sequence, 0) AS message_sequence
 		     FROM agent_execution
 		     WHERE org_id = $1 AND execution_id = $2 AND status = 'running' AND lease_token = $3
 		     FOR UPDATE)
-	SELECT owned.lease_expires_at, owned.conversation_id, owned.investigation_id, owned.message_sequence, `+legacyInvestigationConversation+`
-		  FROM owned LEFT JOIN investigation i ON i.org_id = $1 AND i.investigation_id = owned.investigation_id
-		 WHERE owned.lease_expires_at > clock_timestamp()`,
-		org, id, token).Scan(&expires, &conversationID, &investigationID, &owned.MessageSequence, &investigationConversation)
+		SELECT lease_expires_at, conversation_id, investigation_id, message_sequence
+		  FROM owned
+		 WHERE lease_expires_at > clock_timestamp()`,
+		org, id, token).Scan(&expires, &conversationID, &investigationID, &owned.MessageSequence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAgentLeaseLost
 	}
@@ -463,7 +436,6 @@ func useExecutionLease(
 		return err
 	}
 	owned.ConversationID, owned.InvestigationID = conversationID.UUID, investigationID.UUID
-	owned.investigationConversationID = investigationConversation.UUID
 	if err := action(owned); err != nil {
 		return err
 	}
@@ -485,32 +457,12 @@ func (p *Database) RenewAgentExecution(ctx context.Context, org uuid.UUID, execu
 	})
 }
 
-func (p *Database) AgentExecutionInput(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
-	var text string
-	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		if execution.ConversationID != uuid.Nil {
-			return tx.QueryRow(ctx, `SELECT text FROM conversation_message
-				WHERE org_id = $1 AND conversation_id = $2 AND sequence = $3`,
-				org, execution.ConversationID, execution.MessageSequence).Scan(&text)
-		}
-		return tx.QueryRow(ctx, `SELECT subject FROM investigation WHERE org_id = $1 AND investigation_id = $2`,
-			org, execution.InvestigationID).Scan(&text)
-	})
-	return text, err
-}
-
-// AuthorizeInvestigationReport checks current authority and identifies legacy assigned input.
-func (p *Database) AuthorizeInvestigationReport(ctx context.Context, org uuid.UUID, execution AgentExecution) (bool, error) {
-	var assigned bool
-	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		if _, _, err := agentToolScope(ctx, tx, org, execution); err != nil {
-			return err
-		}
-		var err error
-		assigned, err = investigationHasAssignedMessage(ctx, tx, org, execution)
+// AuthorizeInvestigationReport checks current authority before generating a Conclusion.
+func (p *Database) AuthorizeInvestigationReport(ctx context.Context, org uuid.UUID, execution AgentExecution) error {
+	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+		_, _, err := agentToolScope(ctx, tx, org, execution)
 		return err
 	})
-	return assigned, err
 }
 
 // FinishAgentExecution commits the product result and any final native checkpoint in one fenced transaction.
@@ -544,7 +496,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 		if len(checkpoint) != 1 || status != AgentExecutionCompleted {
 			return ErrAgentCheckpoint
 		}
-		if execution.checkpointConversation() != uuid.Nil {
+		if execution.ConversationID != uuid.Nil {
 			var err error
 			state, err = encodeAgentCheckpoint(execution.SessionID(), checkpoint[0])
 			if err != nil {
@@ -557,7 +509,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 		return err
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		conversationID := execution.checkpointConversation()
+		conversationID := execution.ConversationID
 		var err error
 		if conversationID != uuid.Nil {
 			err = lockConversation(ctx, tx, org, conversationID)
@@ -616,11 +568,6 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 				if err := finishAgentInvestigation(ctx, tx, org, execution, status, conclusion, usage); err != nil {
 					return err
 				}
-				if conversationID != uuid.Nil && status == AgentExecutionCompleted {
-					if err := insertInvestigationReply(ctx, tx, org, conversationID, execution.InvestigationID, reply); err != nil {
-						return err
-					}
-				}
 			}
 			return endAgentLease(ctx, tx, org, execution, status, sequence)
 		})
@@ -659,37 +606,11 @@ func finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org uuid.UUID, exe
 		if err := validateAgentConclusionEvidence(ctx, tx, org, execution, *conclusion); err != nil {
 			return err
 		}
-		var assigned bool
-		if conclusion.Status == "" {
-			var err error
-			assigned, err = investigationHasAssignedMessage(ctx, tx, org, execution)
-			if err != nil {
-				return err
-			}
-		}
-		if err := investigation.ValidateConclusionStatus(*conclusion, assigned); err != nil {
+		if err := investigation.ValidateConclusionStatus(*conclusion); err != nil {
 			return fmt.Errorf("%w: %s", investigation.ErrInvalidConclusion, err)
 		}
-		_, origin, err := agentToolScope(ctx, tx, org, execution)
-		if err != nil {
+		if _, _, err := agentToolScope(ctx, tx, org, execution); err != nil {
 			return err
-		}
-		if origin != nil {
-			err := lockActiveIntegration(ctx, tx, org, origin.IntegrationID)
-			if errors.Is(err, integrations.ErrDisconnected) || errors.Is(err, integrations.ErrUnknown) {
-				return ErrAgentToolRunUnavailable
-			}
-			if err != nil {
-				return err
-			}
-			// Recheck the verified Installation after locking its Integration.
-			_, current, err := agentToolScope(ctx, tx, org, execution)
-			if err != nil {
-				return err
-			}
-			if current == nil || *current != *origin {
-				return ErrAgentToolRunUnavailable
-			}
 		}
 		encoded, err := json.Marshal(conclusion)
 		if err != nil {

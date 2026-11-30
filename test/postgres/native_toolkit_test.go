@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -121,7 +122,7 @@ func TestNativeToolkitCommitsFastReadBeforeTheBatchCompletes(t *testing.T) {
 	}
 	startFixtureAgentWorker(t, ctx, database, nil, func(ctx context.Context, org uuid.UUID, claim storage.AgentExecution) (app.ExecutionProfile, error) {
 		profile := app.ExecutionProfile{Config: ai.Config{Name: "fixture", Model: client}}
-		err := profile.UseIntegrationTools(ctx, database, catalog, sealer, org, claim)
+		err := profile.UseIntegrationTools(ctx, database, catalog, sealer, slog.Default(), org, claim)
 		return profile, err
 	})
 	for range 2 {
@@ -279,7 +280,7 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	var profile app.ExecutionProfile
-	if err := profile.UseIntegrationTools(ctx, database, catalog, sealer, org, claim); err != nil {
+	if err := profile.UseIntegrationTools(ctx, database, catalog, sealer, slog.Default(), org, claim); err != nil {
 		t.Fatal(err)
 	}
 	type toolReply struct {
@@ -446,7 +447,7 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 		t.Fatalf("checkpoint could not be restored: %v", err)
 	}
 	var resumed app.ExecutionProfile
-	if err := resumed.UseIntegrationTools(ctx, database, catalog, sealer, org, reclaimed); err == nil {
+	if err := resumed.UseIntegrationTools(ctx, database, catalog, sealer, slog.Default(), org, reclaimed); err == nil {
 		t.Fatal("restored execution prepared Tools for a revoked Membership")
 	}
 	assertNoDispatch()
