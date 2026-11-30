@@ -212,6 +212,7 @@ func connectSlack(
 			Name:          name,
 			Configuration: map[string]any{"teamId": installed.Key[len(installed.Key)-1]},
 			Installation:  installed,
+			Verification:  &integrations.Verification{Status: integrations.StatusVerified},
 		})
 }
 

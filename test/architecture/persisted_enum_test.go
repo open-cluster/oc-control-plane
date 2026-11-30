@@ -33,12 +33,6 @@ func TestPersistedEnumValuesAreFrozen(t *testing.T) {
 		{"JobSucceeded", int(storage.JobSucceeded), 2},
 		{"JobFailed", int(storage.JobFailed), 3},
 		{"JobCancelled", int(storage.JobCancelled), 4},
-		{"SlackMessageReady", int(storage.SlackMessageReady), 1},
-		{"SlackMessageLeased", int(storage.SlackMessageLeased), 2},
-		{"SlackMessageRetry", int(storage.SlackMessageRetry), 3},
-		{"SlackMessageTerminal", int(storage.SlackMessageTerminal), 4},
-		{"SlackMessageComplete", int(storage.SlackMessageComplete), 5},
-		{"MaxSlackMessageAttempts", storage.MaxSlackMessageAttempts, 12},
 
 		{"AlertEventFiring", int(alertevent.AlertEventFiring), 1},
 		{"AlertEventResolved", int(alertevent.AlertEventResolved), 2},
@@ -119,12 +113,9 @@ var (
 		int(storage.JobPending), int(storage.JobLeased), int(storage.JobSucceeded),
 		int(storage.JobFailed), int(storage.JobCancelled),
 	}
-	slackMessageStatusValues = []int{
-		int(storage.SlackMessageReady), int(storage.SlackMessageLeased),
-		int(storage.SlackMessageRetry), int(storage.SlackMessageTerminal),
-		int(storage.SlackMessageComplete),
-	}
-	alertEventStatusValues = []int{
+	// Retained Slack intake rows still use the historical statuses.
+	slackMessageStatusValues = []int{1, 2, 3, 4, 5}
+	alertEventStatusValues   = []int{
 		int(alertevent.AlertEventFiring), int(alertevent.AlertEventResolved),
 	}
 	incidentStatusValues = []int{int(incident.StatusOpen), int(incident.StatusResolved)}
@@ -153,17 +144,15 @@ var enumColumns = map[string]map[string][]int{
 	"job.go": {"status": append(append([]int(nil), jobStatusValues...),
 		investigationStatusValues...)},
 	"relays.go":             {"status": jobStatusValues},
-	"slack_message_work.go": {"status": slackMessageStatusValues},
+	"slack_message_work.go": {"status": slackMessageStatusValues, "role": conversationRoleValues},
 	"webhook_delivery.go": {
 		"status": slackMessageStatusValues,
 	},
 	"alert_event.go": {"status": alertEventStatusValues},
 	"incident.go": {"status": append(append([]int(nil), incidentStatusValues...),
 		alertEventStatusValues...)},
-	"slack_conversation.go": {
-		"status": slackMessageStatusValues,
-	},
-	"slack_reply.go": {"status": slackReplyValues},
+	"slack_conversation.go": {"role": conversationRoleValues},
+	"slack_reply.go":        {"status": slackReplyValues},
 	"investigation.go": {"status": append(append(append([]int(nil), investigationStatusValues...),
 		incidentStatusValues...), jobStatusValues...)},
 	"conversation_context.go": {

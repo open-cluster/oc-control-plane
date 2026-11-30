@@ -216,16 +216,13 @@ func admitAgentChat(
 	input.Role = conversation.RoleUser
 	input.AuthorID = authorID
 	input.AuthorName = conversation.Bounded(principal.DisplayName(), conversation.MaxAuthorNameLength)
-	message, err := insertConversationMessage(ctx, tx, organization, conversationID, input, window, &clientMessageID)
+	message, err := insertConversationMessage(ctx, tx, organization, conversationID, input, window, &clientMessageID, "")
 	if err != nil {
 		return AgentExecution{}, err
 	}
-	execution, err := scanAgentExecution(tx.QueryRow(ctx, `
-		INSERT INTO agent_execution AS e (org_id, execution_id, conversation_id, message_sequence)
-		VALUES ($1, $2, $3, $4) RETURNING `+agentExecutionColumns,
-		organization, uuid.New(), conversationID, message.Sequence))
+	execution, err := queueAgentChat(ctx, tx, organization, conversationID, message.Sequence)
 	if err != nil {
-		return AgentExecution{}, fmt.Errorf("creating Chat execution: %w", err)
+		return AgentExecution{}, err
 	}
 	if err := writeEvent(ctx, tx, audit.Event{
 		Organization:  organization.String(),
@@ -243,6 +240,17 @@ func admitAgentChat(
 	return execution, nil
 }
 
+func queueAgentChat(ctx context.Context, tx pgx.Tx, org, conversationID uuid.UUID, sequence int64) (AgentExecution, error) {
+	execution, err := scanAgentExecution(tx.QueryRow(ctx, `
+		INSERT INTO agent_execution AS e (org_id, execution_id, conversation_id, message_sequence)
+		VALUES ($1, $2, $3, $4) RETURNING `+agentExecutionColumns,
+		org, uuid.New(), conversationID, sequence))
+	if err != nil {
+		return AgentExecution{}, fmt.Errorf("creating Chat execution: %w", err)
+	}
+	return execution, nil
+}
+
 func queueInvestigation(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) (uuid.UUID, error) {
 	var executionID uuid.UUID
 	err := tx.QueryRow(ctx, `INSERT INTO agent_execution (org_id, execution_id, investigation_id)
@@ -255,6 +263,10 @@ const agentExecutionEligible = `
 	AND (e.investigation_id IS NULL OR EXISTS (SELECT 1 FROM investigation owner
 	      WHERE owner.org_id = e.org_id AND owner.investigation_id = e.investigation_id
 	        AND owner.status = 1))
+	AND NOT EXISTS (
+	    SELECT 1 FROM investigation legacy JOIN agent_execution owner USING (org_id, investigation_id)
+	     WHERE legacy.org_id = e.org_id AND legacy.conversation_id = e.conversation_id
+	       AND legacy.turn IS NOT NULL AND legacy.status = 1 AND owner.status IN ('queued', 'running'))
 	AND NOT EXISTS (
 	    SELECT 1 FROM agent_execution head
 	     WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
@@ -296,6 +308,9 @@ func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Du
 	if err != nil {
 		return uuid.Nil, AgentExecution{}, fmt.Errorf("claiming the next agent execution: %w", err)
 	}
+	if execution.Status == AgentExecutionFailed {
+		return uuid.Nil, AgentExecution{}, ErrAgentExecutionUnavailable
+	}
 	return organization, execution, nil
 }
 
@@ -333,19 +348,25 @@ func (p *Database) ClaimAgentExecution(
 	if err != nil {
 		return AgentExecution{}, fmt.Errorf("claiming an agent execution: %w", err)
 	}
+	if execution.Status == AgentExecutionFailed {
+		return AgentExecution{}, ErrAgentExecutionUnavailable
+	}
 	return execution, nil
 }
 
 func claimEligibleAgentExecution(
 	ctx context.Context, tx pgx.Tx, organization, id uuid.UUID, leaseFor time.Duration,
 ) (AgentExecution, error) {
+	var slackChat bool
 	execution, err := scanAgentExecution(tx.QueryRow(ctx, `
 		UPDATE agent_execution AS e
 		   SET status = 'running', lease_token = $3, lease_expires_at = clock_timestamp() + $4::interval, draft_text = NULL,
 		       started_at = coalesce(e.started_at, clock_timestamp())
 		 WHERE e.org_id = $1 AND e.execution_id = $2
 		   `+agentExecutionEligible+`
-		RETURNING `+agentExecutionColumns, organization, id, uuid.New(), leaseFor.String()))
+		RETURNING `+agentExecutionColumns+`, EXISTS (SELECT 1 FROM conversation c
+		    WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack')`,
+		organization, id, uuid.New(), leaseFor.String()), &slackChat)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentExecution{}, ErrAgentExecutionUnavailable
 	}
@@ -354,6 +375,22 @@ func claimEligibleAgentExecution(
 	}
 	if err := interruptAgentToolRuns(ctx, tx, organization, id); err != nil {
 		return AgentExecution{}, err
+	}
+	if slackChat {
+		_, origin, err := agentToolScope(ctx, tx, organization, execution)
+		if err == nil {
+			err = lockSlackInstallation(ctx, tx, organization, origin.IntegrationID, nil)
+		}
+		if errors.Is(err, ErrAgentToolRunUnavailable) || errors.Is(err, integrations.ErrUnknown) || errors.Is(err, integrations.ErrDisconnected) {
+			execution.Status = AgentExecutionFailed
+			return execution, endAgentLease(ctx, tx, organization, execution, execution.Status, 0)
+		}
+		if err != nil {
+			return AgentExecution{}, err
+		}
+		if err := discardLegacySlackCheckpoint(ctx, tx, organization, execution.ConversationID); err != nil {
+			return AgentExecution{}, err
+		}
 	}
 	if execution.HasAssignedInput() {
 		_, err = tx.Exec(ctx, `INSERT INTO investigation_event (org_id, investigation_id, sequence, type, payload)
@@ -544,8 +581,18 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 		}
 		return useAgentLease(ctx, tx, org, execution, func(tx pgx.Tx) error {
 			if execution.ConversationID != uuid.Nil && status == AgentExecutionCompleted {
-				if _, _, err := agentToolScope(ctx, tx, org, execution); err != nil {
+				_, origin, err := agentToolScope(ctx, tx, org, execution)
+				if err != nil {
 					return err
+				}
+				if origin != nil {
+					err := lockSlackInstallation(ctx, tx, org, origin.IntegrationID, nil)
+					if errors.Is(err, integrations.ErrUnknown) || errors.Is(err, integrations.ErrDisconnected) {
+						return ErrAgentToolRunUnavailable
+					}
+					if err != nil {
+						return err
+					}
 				}
 			}
 			if state != nil {
@@ -603,7 +650,7 @@ func insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution A
 		return 0, err
 	}
 	written, err := insertConversationMessage(ctx, tx, org, execution.ConversationID,
-		conversation.NewMessage{Role: conversation.RoleAssistant, Text: text}, window, nil)
+		conversation.NewMessage{Role: conversation.RoleAssistant, Text: text}, window, nil, "")
 	return written.Sequence, err
 }
 

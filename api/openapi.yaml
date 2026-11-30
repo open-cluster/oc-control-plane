@@ -984,6 +984,7 @@ paths:
       <<: *privileged-write
       operationId: recoverSlackMessage
       summary: Recover terminal Slack message processing
+      description: Admits an eligible Slack Message left by the previous intake worker into Chat. Messages that already have an execution or belong to an Investigation are ineligible.
       tags: [Slack]
       responses:
         "204": { $ref: "#/components/responses/NoContent" }

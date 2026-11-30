@@ -491,11 +491,6 @@ func TestAgentExecution(t *testing.T) {
 			t.Fatalf("different input reused the client ID: %v", err)
 		}
 
-		opened, err := database.OpenQueuedSlackTurn(ctx, time.Hour, 8)
-		if err != nil || opened {
-			t.Fatalf("legacy worker admitted a Message owned by AgentScope: opened=%v, error=%v", opened, err)
-		}
-
 		later, err := database.AdmitAgentChat(ctx, principal, organization, chat.ID, uuid.New(),
 			conversation.NewMessage{Text: "What should we check next?"})
 		if err != nil {

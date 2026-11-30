@@ -29,10 +29,11 @@ func conversationOrigin(ctx context.Context, on querier, organization, id uuid.U
 		COALESCE(s.channel_id, ''), COALESCE(s.thread_ts, '')
 		FROM conversation c
 		LEFT JOIN slack_conversation s ON s.org_id = c.org_id AND s.conversation_id = c.conversation_id
-		LEFT JOIN integration i ON i.org_id = c.org_id AND i.integration_id = s.integration_id
+		LEFT JOIN integration i ON i.org_id = c.org_id AND i.integration_id = s.integration_id AND i.provider = 'slack'
 		    AND (NOT $3 OR (NOT i.disconnected AND i.verification_status = 'verified' AND i.verified_at IS NOT NULL
 		        AND EXISTS (SELECT 1 FROM integration_installation installed
-		                     WHERE installed.org_id = i.org_id AND installed.integration_id = i.integration_id)))
+		                     WHERE installed.org_id = i.org_id AND installed.integration_id = i.integration_id
+		                       AND installed.provider = i.provider)))
 		WHERE c.org_id = $1 AND c.conversation_id = $2 AND c.deleted_at IS NULL`, organization, id, requireVerified).
 		Scan(&source, &integration, &channel, &thread)
 	if errors.Is(err, pgx.ErrNoRows) {

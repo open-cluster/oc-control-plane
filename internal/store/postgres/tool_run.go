@@ -70,20 +70,23 @@ func agentToolScope(
 		}
 		return window, nil, authorizeAgentActors(ctx, tx, org, authz.ConversationWrite, authors)
 	}
-	var author string
+	var author, providerMessage string
 	if err := tx.QueryRow(ctx, `
-		SELECT m.author_id, m.window_from, m.window_until FROM conversation_message m
+		SELECT m.author_id, m.provider_message_id, m.window_from, m.window_until FROM conversation_message m
 		  JOIN conversation c USING (org_id, conversation_id)
 		 WHERE m.org_id = $1 AND m.conversation_id = $2 AND m.sequence = $3 AND m.role = $4
 		   AND c.deleted_at IS NULL AND NOT c.legacy_history`,
 		org, execution.ConversationID, execution.MessageSequence, int16(conversation.RoleUser)).
-		Scan(&author, &window.From, &window.Until); err != nil {
+		Scan(&author, &providerMessage, &window.From, &window.Until); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return window, nil, ErrAgentToolRunUnavailable
 		}
 		return window, nil, err
 	}
 	origin, err := conversationOrigin(ctx, tx, org, execution.ConversationID, true)
+	if errors.Is(err, errConversationOrigin) || (origin != nil && (author == "" || providerMessage == "")) {
+		return window, nil, ErrAgentToolRunUnavailable
+	}
 	if err != nil || origin != nil {
 		return window, origin, err
 	}

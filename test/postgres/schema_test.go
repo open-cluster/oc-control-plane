@@ -108,6 +108,7 @@ func TestIssue150MigrationConvertsSupportedRetainedData(t *testing.T) {
 		"0015_web_chat",
 		"0016_agent_execution_draft",
 		"0017_agent_execution_input",
+		"0018_slack_chat_cutover",
 	}) {
 		t.Fatalf("applied migrations = %v", applied)
 	}
@@ -424,6 +425,7 @@ func TestCleanupMigrationValidatesAndConvertsPostmortemReviewers(t *testing.T) {
 		"0015_web_chat",
 		"0016_agent_execution_draft",
 		"0017_agent_execution_input",
+		"0018_slack_chat_cutover",
 	}) {
 		t.Fatalf("repaired reviewer migration applied %v: %v", applied, err)
 	}
@@ -591,6 +593,77 @@ func TestSessionCreationMigrationInvalidatesOnlyLegacySessions(t *testing.T) {
 	}
 }
 
+func TestSlackChatCutoverBackfillsOnlyUnprocessedAcceptedMessages(t *testing.T) {
+	database, org, _ := twoOrganizationsInOneDatabase(t)
+	ctx := t.Context()
+	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TMIGRATION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationID, investigationID := uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, `WITH fresh AS (
+		INSERT INTO conversation (org_id, conversation_id, source, title) VALUES ($1, $2, 'slack', 'Existing thread')
+		RETURNING org_id, conversation_id
+	)
+	INSERT INTO slack_conversation (org_id, conversation_id, integration_id, channel_id, thread_ts)
+	SELECT org_id, conversation_id, $3, 'CMIGRATION', '1.0' FROM fresh`, org, conversationID, integration.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO investigation
+		(org_id, investigation_id, conversation_id, turn, subject, window_from, window_until, status, conclusion, concluded_at)
+		VALUES ($1, $2, $3, 1, 'Completed legacy turn', now() - interval '1 hour', now(), 2,
+		        '{"status":"answer_only","summary":"Historical answer"}', now())`, org, investigationID, conversationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO conversation_message
+		(org_id, conversation_id, sequence, role, author_id, text, provider_message_id, investigation_id, window_from, window_until)
+		SELECT $1, $2, n, 1, 'UOWNER', 'Question',
+		       CASE n WHEN 6 THEN '4.0' WHEN 8 THEN '1.0' ELSE n::text || '.0' END,
+		       CASE n WHEN 4 THEN $3::uuid ELSE NULL END, now() - interval '1 hour', now()
+		FROM generate_series(1, 8) AS n`, org, conversationID, investigationID); err != nil {
+		t.Fatal(err)
+	}
+	previousExecution := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence, status)
+		VALUES ($1, $2, $3, 5, 'completed')`, org, previousExecution, conversationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `WITH receipts AS (
+		INSERT INTO webhook_delivery (org_id, integration_id, delivery_id, content_digest, provider_identity)
+		SELECT $1, $2, gen_random_uuid(), decode(lpad(n::text, 64, '0'), 'hex'), n::text
+		FROM generate_series(1, 8) AS n WHERE n <> 7
+		RETURNING org_id, integration_id, delivery_id, provider_identity
+	)
+INSERT INTO slack_message_work (org_id, integration_id, delivery_id, work_id, conversation_id, message_sequence, status, failure_class, updated_at)
+	SELECT org_id, integration_id, delivery_id, gen_random_uuid(), $3, provider_identity::bigint,
+	       CASE provider_identity WHEN '2' THEN 5 WHEN '3' THEN 4 ELSE 1 END,
+	       CASE provider_identity WHEN '3' THEN 'legacy-terminal' ELSE '' END, now() FROM receipts`, org, integration.ID, conversationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM schema_migration WHERE version = '0018_slack_chat_cutover'`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := database.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var sequences []int64
+		var retained bool
+		if err := pool.QueryRow(ctx, `SELECT array_agg(message_sequence ORDER BY message_sequence),
+			bool_or(execution_id = $3 AND status = 'completed') FROM agent_execution
+			WHERE org_id = $1 AND conversation_id = $2`, org, conversationID, previousExecution).Scan(&sequences, &retained); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(sequences, []int64{1, 2, 3, 5}) || !retained {
+			t.Fatalf("cutover Chat sequences = %v, preserved completed execution = %v", sequences, retained)
+		}
+	}
+}
+
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
@@ -616,6 +689,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		"0015_web_chat",
 		"0016_agent_execution_draft",
 		"0017_agent_execution_input",
+		"0018_slack_chat_cutover",
 	}) {
 		t.Fatalf("fresh migration applied %v, want every schema migration", applied)
 	}

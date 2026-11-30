@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
@@ -53,7 +54,9 @@ func (h RecoveryHandlers) recover(writer http.ResponseWriter, request *http.Requ
 	err = h.Database.RecoverSlackMessage(ctx, principal, organization, conversationID, sequence)
 	switch {
 	case errors.Is(err, storage.ErrSlackMessageRecoveryUnavailable):
-		writeRecoveryJSON(writer, http.StatusConflict, "only terminal Slack Messages can be recovered")
+		writeRecoveryJSON(writer, http.StatusConflict, "no recoverable Slack Message")
+	case errors.Is(err, conversation.ErrQueueFull):
+		writeRecoveryJSON(writer, http.StatusServiceUnavailable, "the Chat queue is full")
 	case err != nil:
 		if h.Logger != nil {
 			h.Logger.ErrorContext(ctx, "Slack Message recovery failed",

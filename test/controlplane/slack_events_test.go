@@ -292,6 +292,23 @@ func TestSlackEvents_AMentionOpensAConversationInItsThread(t *testing.T) {
 	if err != nil || role != int16(conversation.RoleUser) || author != "U9SRE" {
 		t.Fatalf("stored Slack Message role = %d, author = %q, err = %v", role, author, err)
 	}
+	var chats, investigations int
+	var executionID string
+	err = database.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM agent_execution e
+		 JOIN conversation_message m ON (m.org_id, m.conversation_id, m.sequence) =
+		     (e.org_id, e.conversation_id, e.message_sequence)
+		 WHERE e.org_id = $1 AND e.conversation_id = $2 AND m.role = 1),
+		(SELECT count(*) FROM investigation WHERE org_id = $1),
+		coalesce((SELECT execution_id::text FROM agent_execution WHERE org_id = $1 AND conversation_id = $2 LIMIT 1), '')`,
+		surfaceOrg, found[0].ID).Scan(&chats, &investigations, &executionID)
+	if err != nil || chats != 1 || investigations != 0 {
+		t.Fatalf("signed mention produced %d Chat executions and %d Investigations: %v", chats, investigations, err)
+	}
+	path := plane.base(surfaceOrg) + "/conversations/" + found[0].ID + "/executions/" + executionID
+	if status, body := plane.call(t, http.MethodGet, path, nil); status != http.StatusNotFound {
+		t.Fatalf("web execution snapshot of a private Slack Conversation = %d: %s", status, body)
+	}
 }
 
 func TestSlackEvents_ADirectMessageDoesNotOpenAConversation(t *testing.T) {
@@ -314,98 +331,33 @@ func TestSlackEvents_ADirectMessageDoesNotOpenAConversation(t *testing.T) {
 
 func TestSlackEvents_AcceptedMentionRecordsAuditedSourceProvenance(t *testing.T) {
 	vendor := newVendorFake(t, "xoxb-installed-token")
-	vendor.grant("channels:read,channels:history,users:read")
 	plane := startSlackEventPlane(t, vendor)
 	plane.connectWorkspace(t)
 
 	if status, answer := plane.deliverEvent(t,
-		mention("<@U0BOT> investigate checkout", "C0INCIDENTS", "1700000007.123", "", "U9SRE")); status != http.StatusAccepted {
+		mention("<@U0BOT> check the rollout", "C0INCIDENTS", "1700000007.123", "", "U9SRE")); status != http.StatusAccepted {
 		t.Fatalf("a mention answered %d: %s", status, answer)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	database, err := pgx.Connect(ctx, plane.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = database.Close(context.Background()) }()
-	for {
-		var reference string
-		err = database.QueryRow(ctx, `
-			SELECT message.source_reference
-			  FROM conversation_message message
-			  JOIN slack_conversation slack
-			    ON slack.org_id = message.org_id
-			   AND slack.conversation_id = message.conversation_id
-			 WHERE message.org_id = $1 AND slack.channel_id = 'C0INCIDENTS'`,
-			surfaceOrg).Scan(&reference)
-		if err == nil && reference != "" {
-			const want = "https://acme.slack.com/archives/C0INCIDENTS/p1700000007123"
-			if reference != want {
-				t.Fatalf("source reference = %q, want %q", reference, want)
-			}
-			var audits int
-			if err = database.QueryRow(ctx, `
-				SELECT count(*)
-				  FROM audit_event
-				 WHERE org_id = $1 AND action = 'integration.credential.unsealed'`,
-				surfaceOrg).Scan(&audits); err != nil || audits == 0 {
-				t.Fatalf("credential unseal audit count = %d, error = %v", audits, err)
-			}
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("the accepted mention never gained provider provenance: %v", err)
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-}
-
-func TestSlackEvents_AFailedPermalinkLookupDoesNotBlockTheAcceptedQuestion(t *testing.T) {
-	vendor := newVendorFake(t, "xoxb-installed-token")
-	vendor.grant("channels:read,channels:history,users:read")
-	plane := startSlackEventPlane(t, vendor)
-	plane.connectWorkspace(t)
-	vendor.accept("xoxb-a-token-the-installation-does-not-hold")
-
-	if status, answer := plane.deliverEvent(t,
-		mention("<@U0BOT> investigate without a permalink", "C0INCIDENTS",
-			"1700000008.456", "", "U9SRE")); status != http.StatusAccepted {
-		t.Fatalf("a mention answered %d: %s", status, answer)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	database, err := pgx.Connect(ctx, plane.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close(context.Background()) }()
-	for {
-		var status int16
-		var reference string
-		err = database.QueryRow(ctx, `
-			SELECT work.status, message.source_reference
-			  FROM slack_message_work AS work
-			  JOIN conversation_message AS message
-			    ON message.org_id = work.org_id
-			   AND message.conversation_id = work.conversation_id
-			   AND message.sequence = work.message_sequence
-			 WHERE work.org_id = $1`, surfaceOrg).Scan(&status, &reference)
-		if err == nil && status == 5 {
-			if reference != "" {
-				t.Fatalf("an unavailable permalink produced source reference %q", reference)
-			}
-			if conversations := plane.conversationsIn(t); len(conversations) != 1 {
-				t.Fatalf("the accepted question did not retain its conversation: %+v", conversations)
-			}
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("permalink lookup failure blocked accepted webhook job: status=%d error=%v", status, err)
-		case <-time.After(25 * time.Millisecond):
-		}
+	var channel, thread, messageID, actor string
+	var observed, work int
+	err = database.QueryRow(ctx, `
+		SELECT s.channel_id, s.thread_ts, m.provider_message_id, m.author_id,
+			(SELECT count(*) FROM audit_event a WHERE a.org_id = s.org_id
+			 AND a.target_id = s.conversation_id::text AND a.action = 'conversation.message-sent'
+			 AND a.detail->>'integrationId' = s.integration_id::text),
+			(SELECT count(*) FROM slack_message_work w WHERE w.org_id = s.org_id AND w.conversation_id = s.conversation_id)
+		FROM slack_conversation s JOIN conversation_message m USING (org_id, conversation_id)
+		WHERE s.org_id = $1 AND m.role = 1`, surfaceOrg).Scan(&channel, &thread, &messageID, &actor, &observed, &work)
+	if err != nil || channel != "C0INCIDENTS" || thread != "1700000007.123" ||
+		messageID != thread || actor != "U9SRE" || observed != 1 || work != 0 {
+		t.Fatalf("bad Slack provenance: channel=%q thread=%q message=%q author=%q audits=%d work=%d: %v",
+			channel, thread, messageID, actor, observed, work, err)
 	}
 }
 
@@ -425,10 +377,13 @@ func TestSlackEvents_AThreadIsOneConversationHoweverManyPeopleSpeak(t *testing.T
 	)); status != http.StatusAccepted {
 		t.Fatalf("a follow-up answered %d: %s", status, answer)
 	}
-	if status, answer := plane.deliverEvent(t, mention(
-		"<@U0BOT> I see it too", "C0INCIDENTS", "1700000003.3", "1700000001.1", "U8LEAD",
-	)); status != http.StatusAccepted {
+	followUp := strings.Replace(mention("I see it too", "C0INCIDENTS", "1700000003.3", "1700000001.1", "U8LEAD"),
+		`"type":"app_mention"`, `"type":"message","channel_type":"channel"`, 1)
+	if status, answer := plane.deliverEvent(t, followUp); status != http.StatusAccepted {
 		t.Fatalf("a colleague answered %d: %s", status, answer)
+	}
+	if status, answer := plane.deliverEvent(t, strings.Replace(followUp, "C0INCIDENTS", "C0OTHER", 1)); status != http.StatusOK {
+		t.Fatalf("an unbound thread answered %d: %s", status, answer)
 	}
 
 	found := plane.conversationsIn(t)
@@ -452,6 +407,9 @@ func TestSlackEvents_TheSameDeliveryTwiceIsOneQuestion(t *testing.T) {
 	second, answer := plane.deliverEvent(t, body)
 	if first != http.StatusAccepted || second != http.StatusOK {
 		t.Fatalf("a retried delivery answered %d then %d: %s", first, second, answer)
+	}
+	if status, answer := plane.deliverEvent(t, " "+body); status != http.StatusOK {
+		t.Fatalf("the same provider Message in a different envelope answered %d: %s", status, answer)
 	}
 
 	found := plane.conversationsIn(t)
