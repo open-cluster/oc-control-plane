@@ -32,7 +32,7 @@ type offeredOperation struct {
 // UseIntegrationTools configures the native Toolkit for the current claim.
 func (profile *ExecutionProfile) UseIntegrationTools(
 	ctx context.Context, database *storage.Database, catalog integrations.Catalog, sealer seal.Sealer,
-	org uuid.UUID, execution storage.AgentExecution,
+	logger *slog.Logger, org uuid.UUID, execution storage.AgentExecution,
 ) error {
 	_, origin, err := database.AgentToolScope(ctx, org, execution)
 	if err != nil {
@@ -85,7 +85,7 @@ func (profile *ExecutionProfile) UseIntegrationTools(
 			if id == uuid.Nil {
 				return nil, errors.New("select an Integration offered for this Tool")
 			}
-			return runIntegrationTool(ctx, database, catalog, sealer, org, execution, id, name, input)
+			return runIntegrationTool(ctx, database, catalog, sealer, logger, org, execution, id, name, input)
 		})
 		registered.ReadOnly = true
 		registered.ConcurrencySafe = operation.definition.ConcurrencySafe
@@ -133,7 +133,7 @@ func loadToolOrigin(
 
 func runIntegrationTool(
 	ctx context.Context, database *storage.Database, catalog integrations.Catalog, sealer seal.Sealer,
-	org uuid.UUID, execution storage.AgentExecution, integrationID uuid.UUID, name string, input map[string]any,
+	logger *slog.Logger, org uuid.UUID, execution storage.AgentExecution, integrationID uuid.UUID, name string, input map[string]any,
 ) (any, error) {
 	arguments, ok := input["input"].(map[string]any)
 	if !ok || arguments == nil {
@@ -216,7 +216,7 @@ func runIntegrationTool(
 	if origin != nil && origin.IntegrationID == integration.ID {
 		request.OriginChannel, request.OriginThread = origin.Channel, origin.Thread
 	}
-	logger := observability.LoggerFor(ctx, slog.Default(), "").With(
+	logger = observability.LoggerFor(ctx, logger, "").With(
 		slog.String("org_id", org.String()),
 		slog.String("execution_id", execution.ID.String()),
 		slog.String("tool_run_id", run.ID.String()),

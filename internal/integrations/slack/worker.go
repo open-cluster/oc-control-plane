@@ -31,8 +31,9 @@ type Reply struct {
 	LeaseExpiresAt  time.Time
 	Organization    uuid.UUID
 	Integration     uuid.UUID
-	Conversation    uuid.UUID
-	Stream          Stream
+	Channel         string
+	Thread          string
+	MessageTS       string
 	DeliveredDigest []byte
 	PostingStarted  bool
 	Attempts        int
@@ -147,9 +148,6 @@ func replyText(snapshot execution.Snapshot) string {
 		}
 		return ""
 	case "running":
-		if snapshot.InvestigationID != uuid.Nil {
-			return ""
-		}
 		if snapshot.DraftText != "" {
 			return "Working on this reply…\n\n" + snapshot.DraftText
 		}
@@ -171,8 +169,8 @@ func (w Worker) deliver(ctx context.Context, reply Reply, text, action string, d
 		w.retry(ctx, reply, "the Slack integration is unavailable", false, nil)
 		return false
 	}
-	stream := reply.Stream
-	first := !stream.Held()
+	messageTS := reply.MessageTS
+	first := messageTS == ""
 	request, cancel := context.WithDeadline(ctx, minTime(time.Now().Add(requestTimeout), reply.LeaseExpiresAt.Add(-settleTimeout)))
 	defer cancel()
 	if first {
@@ -180,17 +178,9 @@ func (w Worker) deliver(ctx context.Context, reply Reply, text, action string, d
 			w.logError(ctx, "fencing the first Slack post", err)
 			return false
 		}
-		stream.TS, err = w.Client.PostReply(request, token, stream, text, action)
+		messageTS, err = w.Client.PostReply(request, token, reply.Channel, reply.Thread, text, action)
 	} else {
-		// Existing streams are closed once, then use the same update path as Chat.
-		if stream.Native {
-			if err = w.Client.StopStream(request, token, stream); err == nil {
-				token, err = w.credential(ctx, reply)
-			}
-		}
-		if err == nil {
-			err = w.Client.UpdateReply(request, token, stream, text, action)
-		}
+		err = w.Client.UpdateReply(request, token, reply.Channel, messageTS, text, action)
 	}
 	settle, cancelSettlement := context.WithDeadline(context.WithoutCancel(ctx),
 		minTime(time.Now().Add(settleTimeout), reply.LeaseExpiresAt))
@@ -208,13 +198,13 @@ func (w Worker) deliver(ctx context.Context, reply Reply, text, action string, d
 		}
 		return false
 	}
-	if err := w.Replies.AdvanceSlackReply(settle, reply.Organization, reply.ID, reply.ClaimToken, stream.TS, digest); err != nil {
+	if err := w.Replies.AdvanceSlackReply(settle, reply.Organization, reply.ID, reply.ClaimToken, messageTS, digest); err != nil {
 		w.logError(ctx, "recording Slack reply delivery", err)
 		return false
 	}
 	if first {
 		w.logError(settle, "auditing Slack collaboration write",
-			w.Replies.RecordCollaborationWrite(settle, reply.Organization, reply.Integration, stream.Channel))
+			w.Replies.RecordCollaborationWrite(settle, reply.Organization, reply.Integration, reply.Channel))
 	}
 	return true
 }

@@ -1744,7 +1744,7 @@ components:
         incidentId: { $ref: "#/components/schemas/UUID" }
         windowFrom: { $ref: "#/components/schemas/Timestamp" }
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
-        conclusionStatus: { type: string, enum: [verified_cause, supported_explanation, inconclusive, answer_only], description: "Assessment outcome. Omitted for an unassessed factual Conversation reply. verified_cause and answer_only are historical values." }
+        conclusionStatus: { type: string, enum: [verified_cause, supported_explanation, inconclusive, answer_only], description: "Assessment outcome. Historical unassessed reports can omit it. verified_cause and answer_only are historical values." }
         summary: { type: string, minLength: 1, maxLength: 4096 }
         impact: { $ref: "#/components/schemas/Impact" }
         findings: { type: array, items: { $ref: "#/components/schemas/Finding" } }

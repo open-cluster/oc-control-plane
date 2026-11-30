@@ -44,6 +44,7 @@ func (p *Database) ClaimSlackReplies(
 			       SELECT org_id, reply_id
 			         FROM slack_reply
 			        WHERE status IN ($3, $1)
+			          AND execution_id IS NOT NULL
 			          AND next_attempt_at <= now()
 			          AND EXISTS (SELECT 1 FROM slack_conversation conversation JOIN integration
 			                       ON integration.org_id = conversation.org_id
@@ -56,18 +57,15 @@ func (p *Database) ClaimSlackReplies(
 			                            WHERE installed.org_id = integration.org_id
 			                              AND installed.integration_id = integration.integration_id
 			                              AND installed.provider = 'slack'))
-			          AND (investigation_id IS NULL OR EXISTS (SELECT 1 FROM investigation legacy
-			                   WHERE legacy.org_id = slack_reply.org_id AND legacy.investigation_id = slack_reply.investigation_id
-			                     AND legacy.status <> 1))
 			          AND (leased_until IS NULL OR leased_until < now())
 			        ORDER BY next_attempt_at, reply_id
 			        LIMIT $4
 			          FOR UPDATE SKIP LOCKED)
 			RETURNING reply_id, org_id, conversation_id,
-			          stream_ts, native, attempts, lease_owner, leased_until, delivered_digest, posting_started
+			          stream_ts, attempts, lease_owner, leased_until, delivered_digest, posting_started
 		)
-		SELECT c.reply_id, c.org_id, s.integration_id, c.conversation_id,
-		       s.channel_id, s.thread_ts, c.stream_ts, c.native,
+		SELECT c.reply_id, c.org_id, s.integration_id,
+		       s.channel_id, s.thread_ts, c.stream_ts,
 		       c.attempts, c.lease_owner, c.leased_until, c.delivered_digest, c.posting_started
 		FROM claimed c JOIN slack_conversation s
 		  ON s.org_id = c.org_id AND s.conversation_id = c.conversation_id`,
@@ -80,8 +78,7 @@ func (p *Database) ClaimSlackReplies(
 	for rows.Next() {
 		var one slack.Reply
 		if err := rows.Scan(&one.ID, &one.Organization, &one.Integration,
-			&one.Conversation, &one.Stream.Channel, &one.Stream.Thread,
-			&one.Stream.TS, &one.Stream.Native,
+			&one.Channel, &one.Thread, &one.MessageTS,
 			&one.Attempts, &one.ClaimToken, &one.LeaseExpiresAt, &one.DeliveredDigest, &one.PostingStarted); err != nil {
 			return nil, fmt.Errorf("scanning a slack reply: %w", err)
 		}
@@ -106,7 +103,7 @@ func (p *Database) BeginSlackReplyPost(ctx context.Context, org, id, owner uuid.
 
 func (p *Database) AdvanceSlackReply(ctx context.Context, org, id, owner uuid.UUID, messageTS string, digest []byte) error {
 	return p.withSlackReplyClaim(ctx, org, id, owner, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE slack_reply SET stream_ts = $3, native = false, delivered_digest = $4,
+		tag, err := tx.Exec(ctx, `UPDATE slack_reply SET stream_ts = $3, delivered_digest = $4,
 			posting_started = false, attempts = 0, note = '', updated_at = now()
 			WHERE org_id = $1 AND reply_id = $2 AND $3 <> ''
 			  AND (stream_ts = $3 OR (stream_ts = '' AND posting_started))`, org, id, messageTS, digest)
@@ -118,12 +115,10 @@ func (p *Database) AdvanceSlackReply(ctx context.Context, org, id, owner uuid.UU
 }
 
 const slackReplySnapshotQuery = `
-	SELECT e.execution_id, r.conversation_id, r.investigation_id,
-	       CASE i.status WHEN 1 THEN 'running' WHEN 2 THEN 'completed' WHEN 3 THEN 'failed' WHEN 4 THEN 'cancelled'
-	            ELSE ` + snapshotExecutionStatus + ` END,
+	SELECT e.execution_id, r.conversation_id, e.investigation_id,
+	       ` + snapshotExecutionStatus + `,
 	       CASE WHEN ` + activeSnapshotLease + ` THEN e.draft_text END,
-	       CASE WHEN i.status = 2 THEN 0 ELSE m.sequence END,
-	       CASE WHEN i.status = 2 THEN i.conclusion->>'summary' ELSE m.text END,
+	       m.sequence, m.text,
 	       activity.tools,
 	       CASE WHEN e.status = 'needs_input' THEN jsonb_build_object('occurrenceId', e.pending_input -> 'occurrenceId') END
 	  FROM slack_reply r
@@ -132,10 +127,8 @@ const slackReplySnapshotQuery = `
 	  JOIN integration provider ON provider.org_id = s.org_id AND provider.integration_id = s.integration_id
 	  JOIN integration_installation installed ON installed.org_id = provider.org_id
 	       AND installed.integration_id = provider.integration_id AND installed.provider = 'slack'
-	  LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.conversation_id = r.conversation_id
+	  JOIN agent_execution e ON e.org_id = r.org_id AND e.conversation_id = r.conversation_id
 	       AND e.execution_id = r.execution_id
-	  LEFT JOIN investigation i ON i.org_id = r.org_id AND i.conversation_id = r.conversation_id
-	       AND i.investigation_id = r.investigation_id
 	  LEFT JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
 	       AND m.sequence = e.reply_message_sequence AND m.role = 2 AND e.status = 'completed'` + snapshotTools + `
 	       WHERE r.org_id = e.org_id AND r.execution_id = e.execution_id` + snapshotToolLimit + `
@@ -150,7 +143,7 @@ func (p *Database) SlackReplySnapshot(ctx context.Context, org uuid.UUID, reply 
 		return execution.Snapshot{}, err
 	}
 	return readExecutionSnapshot(pool.QueryRow(ctx, slackReplySnapshotQuery, org, reply.ID,
-		reply.ClaimToken, reply.Integration, reply.Stream.Channel, reply.Stream.Thread, SlackReplyDelivering), slack.ErrReplyClaimLost, true)
+		reply.ClaimToken, reply.Integration, reply.Channel, reply.Thread, SlackReplyDelivering), slack.ErrReplyClaimLost, true)
 }
 
 func (p *Database) RecordCollaborationWrite(

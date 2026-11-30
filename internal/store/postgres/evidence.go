@@ -151,16 +151,9 @@ func validateAgentConclusionEvidence(ctx context.Context, tx querier, org uuid.U
 		SELECT 1 FROM unnest($3::uuid[], $4::boolean[]) ref(tool_run_id, require_success)
 		WHERE NOT EXISTS (SELECT 1 FROM investigation_tool_run r
 			WHERE r.org_id = $1 AND r.tool_run_id = ref.tool_run_id
-			  AND (r.execution_id = $2 OR EXISTS (
-			      SELECT 1 FROM agent_execution previous
-			      JOIN investigation prior ON prior.org_id = previous.org_id AND prior.investigation_id = previous.investigation_id
-			      JOIN investigation current ON current.org_id = prior.org_id AND current.investigation_id = $6
-			      WHERE previous.org_id = r.org_id AND previous.execution_id = r.execution_id
-			        AND previous.status = 'completed' AND prior.status = $7
-			        AND prior.conversation_id = current.conversation_id AND prior.turn < current.turn))
+			  AND r.execution_id = $2
 			  AND r.outcome IS NOT NULL AND (NOT ref.require_success OR r.outcome = $5)))`,
-		org, execution.ID, ids, requireSuccess, int16(investigation.RunSucceeded), execution.InvestigationID,
-		int16(investigation.StatusConcluded)).Scan(&missing)
+		org, execution.ID, ids, requireSuccess, int16(investigation.RunSucceeded)).Scan(&missing)
 	if err == nil && missing {
 		return ErrAgentEvidenceUnavailable
 	}

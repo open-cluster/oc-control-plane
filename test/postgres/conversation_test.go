@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -190,7 +189,16 @@ func TestProviderConversationRequiresAnIntactOriginBinding(t *testing.T) {
 	database, org, other := twoOrganizationsInOneDatabase(t)
 	ctx := context.Background()
 	browser := openConversation(t, database, org, "browser question")
-	if origin, err := database.ConversationOrigin(ctx, org, browser.ID); err != nil || origin != nil {
+	web, err := database.AdmitAgentChat(ctx, executionOwner(t, database, org), org, browser.ID, uuid.New(),
+		conversation.NewMessage{Text: "browser question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	webClaim, err := database.ClaimAgentExecution(ctx, org, web.ID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, origin, err := database.AgentToolScope(ctx, org, webClaim); err != nil || origin != nil {
 		t.Fatalf("browser origin=%+v err=%v", origin, err)
 	}
 	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TORIGIN"))
@@ -198,42 +206,44 @@ func TestProviderConversationRequiresAnIntactOriginBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	chat, err := database.RecordSlackMessage(ctx, org, storage.SlackMessage{
-		Integration: integration.ID, ContentDigest: randomDigest(t), Channel: "CORIGIN", Thread: "1.0",
+		Integration: integration.ID, ContentDigest: randomDigest(t), Channel: "CORIGIN", Thread: "1.0", MessageID: "1.0",
 		Subject: "origin", AuthorID: "UORIGIN", Text: "question",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin, err := database.ConversationOrigin(ctx, org, chat.Conversation)
+	_, claim, err := database.ClaimNextAgentExecution(ctx, time.Minute)
+	if err != nil || claim.ConversationID != chat.Conversation {
+		t.Fatalf("claiming Slack Chat for its Conversation: %v", err)
+	}
+	_, origin, err := database.AgentToolScope(ctx, org, claim)
 	if err != nil || origin == nil || origin.IntegrationID != integration.ID || origin.Channel != "CORIGIN" || origin.Thread != "1.0" {
 		t.Fatalf("verified origin=%+v err=%v", origin, err)
 	}
-	if _, err := database.ConversationOrigin(ctx, other, chat.Conversation); err == nil {
+	if _, _, err := database.AgentToolScope(ctx, other, claim); !errors.Is(err, storage.ErrAgentLeaseLost) {
 		t.Fatal("another Organization could resolve the origin")
 	}
 	pool, err := poolForTest(database, org)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, took, err := openTurnForTest(database, ctx, org, chat.Conversation, turnWindowLead)
-	if err != nil || !took {
-		t.Fatalf("opening Slack turn: took=%v error=%v", took, err)
-	}
 	if _, err := pool.Exec(ctx, `ALTER TABLE conversation_message RENAME TO unavailable_history`); err != nil {
 		t.Fatal(err)
 	}
-	independent, err := database.ConversationOrigin(ctx, org, chat.Conversation)
-	if err != nil || independent == nil || *independent != *origin {
-		t.Fatalf("history failure changed origin: %+v err=%v", independent, err)
+	if _, _, err := database.AgentToolScope(ctx, org, claim); err == nil {
+		t.Fatal("Tool scope resolved without the admitted Message")
 	}
 	if _, err := pool.Exec(ctx, `ALTER TABLE unavailable_history RENAME TO conversation_message`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM slack_reply WHERE org_id = $1 AND execution_id = $2`, org, claim.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM slack_conversation WHERE org_id = $1 AND conversation_id = $2`,
 		org, chat.Conversation); err != nil {
 		t.Fatal(err)
 	}
-	if origin, err := database.ConversationOrigin(ctx, org, chat.Conversation); err == nil {
+	if _, origin, err := database.AgentToolScope(ctx, org, claim); !errors.Is(err, storage.ErrAgentToolRunUnavailable) {
 		t.Fatalf("missing provider binding became unrestricted origin: %+v", origin)
 	}
 }
@@ -493,39 +503,5 @@ func TestConversationDetailBoundsTurns(t *testing.T) {
 		if _, err = database.ConversationTurns(ctx, otherOrg, id, 50, ""); !errors.Is(err, conversation.ErrUnknown) {
 			t.Fatalf("foreign or missing Conversation: %v", err)
 		}
-	}
-}
-
-func TestInvestigationMessagesPreserveOnlyTheirAssignedBatch(t *testing.T) {
-	database, org, other := twoOrganizationsInOneDatabase(t)
-	chat := openConversation(t, database, org, "assigned input")
-	ctx := context.Background()
-	var want []investigation.AssignedMessage
-	for n := range 15 {
-		message := say(t, database, org, chat.ID, strings.Repeat("界", 1100)+fmt.Sprintf(" correction-%d", n))
-		want = append(want, investigation.AssignedMessage{Sequence: message.Sequence, Author: message.AuthorName,
-			CreatedAt: message.CreatedAt, Text: message.Text})
-	}
-	turn, started, err := openTurnForTest(database, ctx, org, chat.ID, turnWindowLead)
-	if err != nil || !started {
-		t.Fatalf("opening turn: %v %v", started, err)
-	}
-	say(t, database, org, chat.ID, "later queued request must not become current input")
-	got, err := database.InvestigationMessages(ctx, org, chat.ID, turn.InvestigationID)
-	if err != nil || len(got) != len(want) {
-		t.Fatalf("assigned Messages: count=%d err=%v", len(got), err)
-	}
-	for n := range want {
-		if got[n].Sequence != want[n].Sequence || got[n].Author != want[n].Author ||
-			!got[n].CreatedAt.Equal(want[n].CreatedAt) || got[n].Text != want[n].Text {
-			t.Fatalf("assigned Message %d lost ordering, attribution, time or text", n)
-		}
-	}
-	if _, err := database.InvestigationMessages(ctx, other, chat.ID, turn.InvestigationID); err == nil {
-		t.Fatal("another Organization read assigned input")
-	}
-	sibling := openConversation(t, database, org, "other Conversation")
-	if _, err := database.InvestigationMessages(ctx, org, sibling.ID, turn.InvestigationID); err == nil {
-		t.Fatal("another Conversation read assigned input")
 	}
 }

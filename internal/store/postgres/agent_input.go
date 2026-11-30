@@ -244,7 +244,7 @@ func (p *Database) AnswerChatInput(
 		if err != nil {
 			return err
 		}
-		if err := authorizeAgentActors(ctx, tx, org, authz.ConversationWrite, []string{principal.UserID().String()}); err != nil {
+		if err := authorizeAgentActor(ctx, tx, org, authz.ConversationWrite, principal.UserID().String()); err != nil {
 			return err
 		}
 		var now time.Time
@@ -356,7 +356,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 			  ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id AND m.sequence = e.message_sequence
 			JOIN slack_reply r ON r.org_id = e.org_id AND r.execution_id = e.execution_id AND r.conversation_id = e.conversation_id
 			WHERE e.org_id = $1 AND e.conversation_id = $2 AND e.execution_id = $3
-			  AND m.role = $6 AND m.author_id = $4 AND r.stream_ts = $5 AND NOT r.native
+			  AND m.role = $6 AND m.author_id = $4 AND r.stream_ts = $5
 			FOR UPDATE OF e`, org, conversationID, target.Execution, interaction.Author, target.Message,
 			int16(conversation.RoleUser)).Scan(&status, &input, &now)
 		if errors.Is(err, pgx.ErrNoRows) {

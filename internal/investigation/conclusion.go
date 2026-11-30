@@ -19,20 +19,6 @@ func ConclusionSchema() json.RawMessage {
 	return json.RawMessage(conclusionSchema)
 }
 
-// AssignedMessageConclusionSchema allows a factual reply without an assessment.
-func AssignedMessageConclusionSchema() json.RawMessage {
-	var schema map[string]json.RawMessage
-	if err := json.Unmarshal(ConclusionSchema(), &schema); err != nil {
-		return ConclusionSchema()
-	}
-	schema["required"] = json.RawMessage(`["summary"]`)
-	assigned, err := json.Marshal(schema)
-	if err != nil {
-		return ConclusionSchema()
-	}
-	return assigned
-}
-
 // ParseConclusion decodes an untrusted report into the canonical Conclusion.
 func ParseConclusion(raw []byte) (Conclusion, error) {
 	var conclusion Conclusion
@@ -44,13 +30,8 @@ func ParseConclusion(raw []byte) (Conclusion, error) {
 	if err := decoder.Decode(&conclusion); err != nil {
 		return Conclusion{}, errors.New("the Conclusion does not match the report schema")
 	}
-	if conclusion.Status == "" {
-		var fields struct {
-			Status json.RawMessage `json:"status"`
-		}
-		if err := json.Unmarshal(raw, &fields); err != nil || fields.Status != nil {
-			return Conclusion{}, errors.New("the Conclusion assessment must be valid or omitted")
-		}
+	if conclusion.Status != SupportedExplanation && conclusion.Status != Inconclusive {
+		return Conclusion{}, errors.New("the Conclusion needs a valid assessment")
 	}
 	if !boundedText(conclusion.Summary, MaxSummaryLength) {
 		return Conclusion{}, errors.New("the Conclusion needs a bounded summary")
@@ -106,7 +87,7 @@ func boundedText(text string, limit int) bool {
 
 // ValidateConclusionStatus checks that the findings support the report's status.
 // Durable evidence must also be validated by the store that commits the report.
-func ValidateConclusionStatus(conclusion Conclusion, assignedMessage bool) error {
+func ValidateConclusionStatus(conclusion Conclusion) error {
 	var hasCause, hasExplanation bool
 	for _, finding := range conclusion.Findings {
 		causal := finding.Kind == FindingCause || finding.Kind == FindingContributingFactor
@@ -124,10 +105,6 @@ func ValidateConclusionStatus(conclusion Conclusion, assignedMessage bool) error
 	case Inconclusive:
 		if hasCause {
 			return errors.New("inconclusive cannot carry a cause")
-		}
-	case "":
-		if !assignedMessage || hasExplanation {
-			return errors.New("only a factual reply to an assigned Message can omit an assessment")
 		}
 	default:
 		return errors.New("unknown Conclusion status")
