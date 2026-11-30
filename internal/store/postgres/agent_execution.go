@@ -312,7 +312,7 @@ func (p *Database) ClaimAgentExecution(
 			return err
 		}
 		if conversationID != nil {
-			if err := lockConversation(ctx, tx, organization, *conversationID); err != nil {
+			if err := p.lockConversation(ctx, tx, organization, *conversationID); err != nil {
 				return err
 			}
 		} else if err := lockInvestigation(ctx, tx, organization, *investigationID); err != nil {
@@ -512,7 +512,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 		conversationID := execution.ConversationID
 		var err error
 		if conversationID != uuid.Nil {
-			err = lockConversation(ctx, tx, org, conversationID)
+			err = p.lockConversation(ctx, tx, org, conversationID)
 		}
 		if err == nil && execution.InvestigationID != uuid.Nil {
 			err = lockInvestigation(ctx, tx, org, execution.InvestigationID)
@@ -556,7 +556,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 						var fallback string
 						err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
 							var err error
-							fallback, err = setChatFallbackTitle(ctx, savepoint, org, execution.ConversationID, execution.MessageSequence)
+							fallback, err = p.setChatFallbackTitle(ctx, savepoint, org, execution.ConversationID, execution.MessageSequence)
 							return err
 						})
 						if err == nil {
