@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 
 	"github.com/open-cluster/oc-control-plane/internal/app"
@@ -86,6 +88,7 @@ func TestLiveToolCompletionMatchesSerializedSchema(t *testing.T) {
 	running := startControlPlaneRunning(t, func(cfg *config.Config) {
 		cfg.HTTPListenAddress = address
 		cfg.ModelProvider, cfg.ModelName, cfg.ModelAPIKey = "openrouter", "z-ai/glm-4.7", "scripted-model-key"
+		cfg.LogLevel = slog.LevelDebug
 	}, app.Options{Model: model, SlackAPIURL: provider.URL})
 	plane := &integrationPlane{controlPlane: running, api: address, intake: address}
 	if status, body := plane.createSlack(t, "Operator testimony", "xoxb-good-token-1234"); status != http.StatusCreated {
@@ -170,6 +173,9 @@ func TestLiveToolCompletionMatchesSerializedSchema(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the model did not receive the second Tool result")
 	}
+	if got := strings.Count(plane.logs.String(), `"msg":"Tool execution finished"`); got != 2 {
+		t.Fatalf("configured structured log contains %d Tool completions, want 2", got)
+	}
 	status, body := plane.call(t, http.MethodPost,
 		plane.base(surfaceOrg)+"/investigations/"+turn+"/cancel", nil)
 	if status != http.StatusOK {
@@ -178,6 +184,12 @@ func TestLiveToolCompletionMatchesSerializedSchema(t *testing.T) {
 }
 
 func TestFailedEventMatchesSerializedSchema(t *testing.T) {
+	sdkLogger := logrus.StandardLogger()
+	originalOutput := sdkLogger.Out
+	var sdkLogs syncBuffer
+	sdkLogger.SetOutput(&sdkLogs)
+	t.Cleanup(func() { sdkLogger.SetOutput(originalOutput) })
+
 	address := freeAddress(t)
 	running := startControlPlaneRunning(t, func(cfg *config.Config) {
 		cfg.HTTPListenAddress = address
@@ -193,6 +205,9 @@ func TestFailedEventMatchesSerializedSchema(t *testing.T) {
 	events := assertSerializedSnapshots(t, body)
 	if events[len(events)-1]["status"] != "failed" {
 		t.Fatal("no failed ending validated")
+	}
+	if sdkLogs.String() != "" {
+		t.Fatal("AgentScope bypassed the structured process log on model failure")
 	}
 }
 

@@ -113,8 +113,8 @@ func TestSlackChatExecutionOwesOneDeliveryWithoutAnInvestigation(t *testing.T) {
 		t.Fatalf("accepted Chat owns %d delivery records before polling: %v", owed, err)
 	}
 	reply := claimSlackReply(t, database)
-	if reply.ID != chat.ID || reply.Conversation != chat.ConversationID || reply.Integration != integration ||
-		reply.Stream.Channel != "CNATIVE" || reply.Stream.Thread != "1.0" {
+	if reply.ID != chat.ID || reply.Integration != integration ||
+		reply.Channel != "CNATIVE" || reply.Thread != "1.0" {
 		t.Fatalf("Chat delivery = %+v", reply)
 	}
 	snapshot, err := database.SlackReplySnapshot(ctx, org, reply)
@@ -124,7 +124,7 @@ func TestSlackChatExecutionOwesOneDeliveryWithoutAnInvestigation(t *testing.T) {
 	crossOrg := reply
 	crossOrg.Organization = other
 	otherThread := reply
-	otherThread.Stream.Thread = "9.9"
+	otherThread.Thread = "9.9"
 	for _, invalid := range []slack.Reply{crossOrg, otherThread} {
 		if _, err := database.SlackReplySnapshot(ctx, invalid.Organization, invalid); !errors.Is(err, slack.ErrReplyClaimLost) {
 			t.Fatalf("incorrect source could read Slack content: %v", err)
@@ -143,10 +143,9 @@ func TestSlackRetryKeepsMessageAndRejectsSupersededClaims(t *testing.T) {
 	if err := database.BeginSlackReplyPost(ctx, org, chat.ID, first.ClaimToken); err != nil {
 		t.Fatal(err)
 	}
-	stream := first.Stream
-	stream.TS = "2.0"
+	const messageTS = "2.0"
 	digest := []byte{9, 7, 6}
-	if err := database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, stream.TS, digest); err != nil {
+	if err := database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, messageTS, digest); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := poolForTest(database, org)
@@ -157,17 +156,18 @@ func TestSlackRetryKeepsMessageAndRejectsSupersededClaims(t *testing.T) {
 		WHERE org_id = $1 AND reply_id = $2`, org, chat.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, stream.TS, digest); !errors.Is(err, slack.ErrReplyClaimLost) {
+	if err := database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, messageTS, digest); !errors.Is(err, slack.ErrReplyClaimLost) {
 		t.Fatalf("expired claim could write before reassignment: %v", err)
 	}
 	current := claimSlackReply(t, database)
-	if current.Stream != stream || string(current.DeliveredDigest) != string(digest) || current.PostingStarted {
+	if current.Channel != first.Channel || current.Thread != first.Thread || current.MessageTS != messageTS ||
+		string(current.DeliveredDigest) != string(digest) || current.PostingStarted {
 		t.Fatalf("reclaimed delivery lost provider identity or acknowledged output: %+v", current)
 	}
 	for _, mutation := range []func() error{
 		func() error { return database.BeginSlackReplyPost(ctx, org, chat.ID, first.ClaimToken) },
 		func() error {
-			return database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, stream.TS, digest)
+			return database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, messageTS, digest)
 		},
 		func() error { return database.CompleteSlackReply(ctx, org, chat.ID, first.ClaimToken) },
 		func() error { return database.ReleaseSlackReply(ctx, org, chat.ID, first.ClaimToken, time.Now()) },
@@ -220,10 +220,13 @@ func TestSlackConversationRetainsItsExactOriginatingThread(t *testing.T) {
 		t.Fatalf("recording the originating app mention: %v", err)
 	}
 
-	origin, err := database.ConversationOrigin(context.Background(), organization,
-		outcome.Conversation)
+	_, claim, err := database.ClaimNextAgentExecution(t.Context(), time.Minute)
+	if err != nil || claim.ConversationID != outcome.Conversation {
+		t.Fatalf("claiming the originating Slack Chat: %v", err)
+	}
+	_, origin, err := database.AgentToolScope(t.Context(), organization, claim)
 	if err != nil {
-		t.Fatalf("reading the Conversation orientation: %v", err)
+		t.Fatalf("reading the Conversation origin: %v", err)
 	}
 	if origin == nil || origin.IntegrationID != integration.ID ||
 		origin.Channel != "C-INCIDENT" || origin.Thread != "1710000000.1" {

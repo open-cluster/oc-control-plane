@@ -102,7 +102,7 @@ func TestLongReplyFitsOneSlackMessage(t *testing.T) {
 		}
 		_, _ = io.WriteString(writer, `{"ok":true,"ts":"2.1"}`)
 	}
-	if _, err := NewClient(fake.URL).PostReply(testContext(t), "fixture", Stream{Channel: "C1", Thread: "1.1"}, text, ""); err != nil {
+	if _, err := NewClient(fake.URL).PostReply(testContext(t), "fixture", "C1", "1.1", text, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -506,18 +506,5 @@ func TestFakeSpeaksJSON(t *testing.T) {
 	var decoded map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&decoded); err != nil {
 		t.Fatalf("the fake's answer is not JSON: %v", err)
-	}
-}
-
-func TestStoppingAnAlreadyClosedStreamSucceeds(t *testing.T) {
-	t.Parallel()
-	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"ok":false,"error":"message_not_in_streaming_state"}`)
-	}))
-	defer vendor.Close()
-	err := NewClient(vendor.URL).StopStream(context.Background(), "fixture", Stream{Channel: "C1", TS: "1700000100.1", Native: true})
-	if err != nil {
-		t.Fatalf("already closed stream was treated as a delivery failure: %v", err)
 	}
 }

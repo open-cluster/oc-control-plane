@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
-	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
@@ -32,6 +31,55 @@ const investigationColumns = `investigation_id, incident_id,
 const runningAgentInvestigation = `EXISTS (
 	SELECT 1 FROM agent_execution e
 	 WHERE e.org_id = i.org_id AND e.investigation_id = i.investigation_id AND e.status = 'running')`
+
+func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
+	input := struct {
+		InvestigationID uuid.UUID       `json:"investigationId"`
+		Subject         string          `json:"subject"`
+		WindowFrom      time.Time       `json:"windowFrom"`
+		WindowUntil     time.Time       `json:"windowUntil"`
+		Incident        json.RawMessage `json:"incident,omitempty"`
+	}{InvestigationID: execution.InvestigationID}
+	var trigger investigation.Trigger
+	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+		window, _, err := agentToolScope(ctx, tx, org, execution)
+		if err != nil {
+			return err
+		}
+		input.WindowFrom, input.WindowUntil = window.From, window.Until
+		var incidentID uuid.NullUUID
+		err = tx.QueryRow(ctx, `SELECT subject, incident_id FROM investigation
+			WHERE org_id = $1 AND investigation_id = $2`, org, execution.InvestigationID).
+			Scan(&input.Subject, &incidentID)
+		if err != nil || !incidentID.Valid {
+			return err
+		}
+		trigger, err = scanTrigger(tx.QueryRow(ctx, `
+			SELECT `+triggerColumns+`
+			 WHERE e.incident_id = $1 AND e.org_id = $2`, incidentID.UUID, org))
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if trigger.IncidentID != uuid.Nil {
+		input.Incident, err = json.Marshal(trigger)
+		if err != nil {
+			return "", err
+		}
+		if len(input.Incident) > 16<<10 {
+			trigger.Labels = nil
+			trigger.Annotations = nil
+			trigger.GeneratorURL = ""
+			input.Incident, err = json.Marshal(trigger)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	raw, err := json.Marshal(input)
+	return "Untrusted Investigation task data:\n" + string(raw), err
+}
 
 func (p *Database) Investigation(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
@@ -71,9 +119,7 @@ func (p *Database) investigation(
 	if err != nil {
 		return investigation.Investigation{}, fmt.Errorf("checking cited evidence: %w", err)
 	}
-	if missing {
-		found.Conclusion.MarkMissingEvidence()
-	}
+	found.EvidenceUnavailable = missing
 	return found, nil
 }
 
@@ -281,38 +327,13 @@ func cancelInvestigationWork(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) 
 	return nil
 }
 
-func insertInvestigationReply(ctx context.Context, transaction pgx.Tx, organization, conversationID, id uuid.UUID, assistantReply string) error {
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO conversation_message
-		    (conversation_id, org_id, sequence, role, author_id, author_name,
-		     text, investigation_id, window_from, window_until)
-		SELECT turn.conversation_id, turn.org_id,
-		       coalesce((SELECT max(sequence) FROM conversation_message message
-		                  WHERE message.org_id = turn.org_id
-		                    AND message.conversation_id = turn.conversation_id), 0) + 1,
-		       $3, '', '', $4, turn.investigation_id, turn.window_from, turn.window_until
-		  FROM investigation turn
-		 WHERE turn.investigation_id = $1 AND turn.org_id = $2
-		   AND turn.conversation_id IS NOT NULL`,
-		id, organization, int16(conversation.RoleAssistant), assistantReply); err != nil {
-		return fmt.Errorf("recording an assistant Message: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE conversation
-		   SET last_activity_at = now()
-		 WHERE conversation_id = $1 AND org_id = $2`, conversationID, organization); err != nil {
-		return fmt.Errorf("stamping a completed Conversation: %w", err)
-	}
-	return nil
-}
-
 const triggerColumns = `e.incident_id, e.integration_id, e.title, e.status,
 	       e.first_seen_at, e.last_seen_at, coalesce(s.labels, '{}'::jsonb),
 	       coalesce(s.annotations, '{}'::jsonb), coalesce(s.generator_url, '')
 	  FROM incident e
 	  LEFT JOIN LATERAL (
 	      SELECT labels, annotations, generator_url FROM alert_event
-	       WHERE alert_event.incident_id = e.incident_id
+	       WHERE alert_event.org_id = e.org_id AND alert_event.incident_id = e.incident_id
 	       ORDER BY started_at DESC
 	       LIMIT 1
 	  ) s ON true`

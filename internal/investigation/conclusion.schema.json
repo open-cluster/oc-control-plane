@@ -35,7 +35,7 @@
         "required": ["statement", "kind", "evidenceRefs"],
         "properties": {
           "statement": { "type": "string", "minLength": 1, "maxLength": 4096 },
-          "kind": { "enum": ["cause", "contributing_factor", "ruled_out", "observation"], "type": "string" },
+          "kind": { "enum": ["cause", "contributing_factor", "observation"], "type": "string" },
           "mechanism": { "type": "string", "maxLength": 4096 },
           "evidenceRefs": { "$ref": "#/$defs/evidenceRefs", "minItems": 1 }
         }
@@ -75,12 +75,8 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["type", "statement"],
+        "required": ["statement"],
         "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["missing_telemetry", "missing_access", "contradiction", "unresolved_assumption", "essential_human_input"]
-          },
           "statement": { "type": "string", "minLength": 1, "maxLength": 4096 },
           "evidenceRefs": { "$ref": "#/$defs/evidenceRefs" }
         }
