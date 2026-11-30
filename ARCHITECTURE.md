@@ -38,20 +38,22 @@ The following path is the primary product walkthrough.
    purpose, stripped provider input, applied window, outcome, truncation, summary, and
    source identifiers. Agent execution work links Relay Jobs through their Tool Runs.
    The execution lease fences completion of those observations and scopes cancellation.
-8. **Operational events** expose durable startup, Tool activity, and terminal outcomes.
-   Tool completion activity follows the commit of its Tool Run. Incremental public model
-   output is tracked in #234.
+8. **Execution snapshots** expose authorized startup, Tool activity, and terminal outcomes.
+   Tool completion activity follows the commit of its Tool Run. Chat snapshots also expose
+   authorized incremental reply text.
 9. **Conclusion** generation uses a buffered structured request after the native reply
    and its checkpoint complete. An assigned Conversation turn needs its matching native
    assistant Message to publish an accepted reply. The transaction commits the Conclusion,
    terminal event, and any linked reply and promoted checkpoint under the execution lease.
 10. **Cited Findings** refer to successful Tool Runs. Causal Findings state a mechanism.
     New citations use Tool Run UUIDs. Historical ordinal links continue to resolve while
-    their evidence is retained.
+    their evidence is retained. Investigation details report unavailable evidence separately
+    from the limitations recorded in the Conclusion.
 11. **Action Proposals** contain a title, rationale, verification step, and optional
     evidence citations. They are recommendations for the operator.
-12. **Delivery** exposes the structured Conclusion through the Investigation API.
-    Slack presents the accepted summary and activity in its thread.
+12. **Delivery** exposes the structured Conclusion through the Investigation API. Slack uses
+    Chat for new replies and finishes outstanding deliveries for previously accepted
+    assigned Investigations.
 
 ## Postmortem workflow
 
