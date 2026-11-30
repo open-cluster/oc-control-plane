@@ -102,11 +102,16 @@ OpenCluster validates the Conclusion and commits it with the Investigation execu
 Chat commits the assistant Message and Conversation checkpoint together.
 A crash before commit can regenerate the report from the completed checkpoint without resuming
 the investigative reply.
-Upgrade Slack Chat admission and delivery together. When upgrading from a release that still
-processes assigned Investigations, drain those Investigations and their Slack deliveries before
-stopping the old instances. Resolve any failed legacy Slack stream with a recorded message
-identifier. The retirement migration refuses to proceed while that work remains outstanding.
-It removes dormant legacy Slack context and preserves historical Messages and reports.
+If your deployment predates Slack Chat, first upgrade Slack Chat admission and delivery
+together. To retire assigned Investigations, pause Slack intake and let accepted Investigations
+and Slack deliveries finish on that release. If a failed legacy delivery still owns a Slack
+stream, verify its closure at Slack and record the disposition before clearing the legacy
+stream flag. The delivery worker processes pending deliveries, so failed deliveries need
+operator review.
+
+Stop every instance of the old release before starting the retirement migration. The migration
+refuses outstanding legacy work and removes dormant legacy Slack context. Historical Messages
+and reports remain readable.
 Slack delivery has its own lease and retries updates to the same provider message. When Slack
 Interactivity is enabled, the person who asked can answer a clarification or cancel the reply.
 An initial post with an unknown outcome is recorded for review.

@@ -67,7 +67,7 @@ func agentToolScope(
 		}
 		return window, nil, err
 	}
-	origin, err := conversationOrigin(ctx, tx, org, execution.ConversationID, true)
+	origin, err := conversationOrigin(ctx, tx, org, execution.ConversationID)
 	if errors.Is(err, errConversationOrigin) || (origin != nil && (author == "" || providerMessage == "")) {
 		return window, nil, ErrAgentToolRunUnavailable
 	}

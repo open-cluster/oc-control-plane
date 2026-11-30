@@ -153,7 +153,7 @@ func Run(
 	}
 	if prepare == nil && chatModel != nil {
 		interactivity := cfg.SlackInteractivity && slackInstaller != nil && cfg.SlackSigningSecret != "" && sealer.Configured()
-		prepare = prepareAgentExecution(database, catalog, sealer, chatModel, interactivity)
+		prepare = prepareAgentExecution(database, catalog, sealer, logger, chatModel, interactivity)
 	}
 
 	return serve(ctx, assembled{

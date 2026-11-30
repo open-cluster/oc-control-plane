@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
@@ -17,7 +18,8 @@ import (
 const ollamaContextSize = 32_768
 
 func prepareAgentExecution(
-	db *storage.Database, catalog integrations.Catalog, sealer seal.Sealer, chatModel model.ChatModel, slackInteractivity bool,
+	db *storage.Database, catalog integrations.Catalog, sealer seal.Sealer, logger *slog.Logger,
+	chatModel model.ChatModel, slackInteractivity bool,
 ) PrepareExecution {
 	return func(ctx context.Context, org uuid.UUID, execution storage.AgentExecution) (ExecutionProfile, error) {
 		profile := ExecutionProfile{Config: ai.Config{
@@ -35,7 +37,7 @@ func prepareAgentExecution(
 				return investigationInput(ctx, db, org, execution)
 			}
 		}
-		if err := profile.UseIntegrationTools(ctx, db, catalog, sealer, org, execution); err != nil {
+		if err := profile.UseIntegrationTools(ctx, db, catalog, sealer, logger, org, execution); err != nil {
 			return ExecutionProfile{}, err
 		}
 		return profile, nil

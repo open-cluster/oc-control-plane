@@ -126,6 +126,12 @@ without changing the old schema. Repair the data with the old version or restore
 before retrying. Unknown or unledgered pre-release schemas still
 require a fresh application database and complete setup.
 
+Before installing a release that retires assigned Investigations, pause Slack intake and
+finish accepted Investigations and Slack replies on the preceding Slack Chat release.
+Confirm and record the closure of any failed delivery that still holds a Slack stream.
+Once the old Pods are stopped, start the upgrade. To return to the preceding binary after
+the migration succeeds, restore its database backup.
+
 Update API clients before the new Pods start. Conversations now expose `source` (`web` or
 `slack`) instead of `surface` and have no lifecycle `state`. Message roles are `user` and
 `assistant`, attribution uses `authorId` and `authorName`, and replies are assistant Messages

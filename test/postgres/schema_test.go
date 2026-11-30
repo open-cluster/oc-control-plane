@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
@@ -752,6 +753,23 @@ func TestAssignedInvestigationCutoverRequiresDrainAndPreservesNativeCheckpoints(
 		VALUES ($1, 'conversation/' || $2::uuid::text, $2, $3, '{}'::jsonb)`, org, current, active); err != nil {
 		t.Fatal(err)
 	}
+	nativeState := agent.AgentState{
+		SchemaVersion: agent.StateSchemaVersion,
+		SessionID:     "conversation/" + legacy.String(),
+		Summary:       "Interrupted first native reply",
+	}
+	if _, err = conn.Exec(ctx, `
+		WITH interrupted AS (
+		  UPDATE agent_execution SET status = 'running', lease_token = gen_random_uuid(),
+		         lease_expires_at = now() - interval '1 minute'
+		   WHERE org_id = $1 AND execution_id = $3 AND conversation_id = $2
+		   RETURNING org_id, execution_id, conversation_id
+		)
+		INSERT INTO agent_checkpoint (org_id, session_id, conversation_id, writer_execution_id, state)
+		SELECT org_id, 'conversation/' || conversation_id::text, conversation_id, execution_id, $4::jsonb
+		  FROM interrupted`, org, legacy, firstNative, &nativeState); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err = database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "legacy assigned Investigations must drain") {
 		t.Fatalf("migration with a live assigned Investigation = %v", err)
@@ -782,7 +800,7 @@ func TestAssignedInvestigationCutoverRequiresDrainAndPreservesNativeCheckpoints(
 		t.Fatalf("migration with an unresolved legacy Slack stream = %v", err)
 	}
 	var snapshots int
-	if err = conn.QueryRow(ctx, "SELECT count(*) FROM agent_checkpoint WHERE org_id = $1", org).Scan(&snapshots); err != nil || snapshots != 4 {
+	if err = conn.QueryRow(ctx, "SELECT count(*) FROM agent_checkpoint WHERE org_id = $1", org).Scan(&snapshots); err != nil || snapshots != 5 {
 		t.Fatalf("refused migrations left %d checkpoints: %v", snapshots, err)
 	}
 	if _, err = conn.Exec(ctx, "UPDATE slack_reply SET status = 3 WHERE org_id = $1 AND reply_id = $2", org, assigned); err != nil {
@@ -810,8 +828,9 @@ func TestAssignedInvestigationCutoverRequiresDrainAndPreservesNativeCheckpoints(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state, writer, err := database.AgentStateSaver(org, claim).Restore(ctx); err != nil || state != nil || writer != uuid.Nil {
-		t.Fatalf("first native Chat restored a legacy checkpoint: state present = %t, writer = %s: %v", state != nil, writer, err)
+	if state, writer, err := database.AgentStateSaver(org, claim).Restore(ctx); err != nil ||
+		state == nil || state.Summary != nativeState.Summary || writer != firstNative {
+		t.Fatalf("first native Chat lost its own checkpoint: state present = %t, writer = %s: %v", state != nil, writer, err)
 	}
 }
 

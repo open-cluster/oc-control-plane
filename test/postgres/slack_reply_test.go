@@ -220,10 +220,13 @@ func TestSlackConversationRetainsItsExactOriginatingThread(t *testing.T) {
 		t.Fatalf("recording the originating app mention: %v", err)
 	}
 
-	origin, err := database.ConversationOrigin(context.Background(), organization,
-		outcome.Conversation)
+	_, claim, err := database.ClaimNextAgentExecution(t.Context(), time.Minute)
+	if err != nil || claim.ConversationID != outcome.Conversation {
+		t.Fatalf("claiming the originating Slack Chat: %v", err)
+	}
+	_, origin, err := database.AgentToolScope(t.Context(), organization, claim)
 	if err != nil {
-		t.Fatalf("reading the Conversation orientation: %v", err)
+		t.Fatalf("reading the Conversation origin: %v", err)
 	}
 	if origin == nil || origin.IntegrationID != integration.ID ||
 		origin.Channel != "C-INCIDENT" || origin.Thread != "1710000000.1" {
