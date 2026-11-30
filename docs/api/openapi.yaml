@@ -1484,7 +1484,7 @@ paths:
                   description: JSON-encoded Slack interaction payload.
       responses:
         '200':
-          description: Slack challenge, duplicate accepted, interaction acknowledgement, or modal validation feedback.
+          description: Slack challenge or acknowledgement. Modal submissions may include validation feedback.
         '202':
           $ref: '#/components/responses/WebhookAccepted'
         '400':

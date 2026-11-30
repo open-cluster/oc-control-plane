@@ -976,7 +976,8 @@ paths:
               properties:
                 payload: { type: string, description: JSON-encoded Slack interaction payload. }
       responses:
-        "200": { description: Slack challenge, duplicate accepted, interaction acknowledgement, or modal validation feedback. }
+        "200":
+          description: Slack challenge or acknowledgement. Modal submissions may include validation feedback.
         "202": { $ref: "#/components/responses/WebhookAccepted" }
         "400": { $ref: "#/components/responses/WebhookRejected" }
         "401": { $ref: "#/components/responses/WebhookUnauthorized" }
