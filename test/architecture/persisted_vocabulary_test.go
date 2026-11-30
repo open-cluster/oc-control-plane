@@ -9,24 +9,32 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
 
 func TestInvestigationVocabulariesAreFrozen(t *testing.T) {
 	t.Parallel()
 
-	assertVocabulary(t, "investigation.FindingKinds", investigation.FindingKinds, []string{
+	contents, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document openAPIDocument
+	if err := yaml.Unmarshal(contents, &document); err != nil {
+		t.Fatal(err)
+	}
+	schemas := document.Components.Schemas
+	assertVocabulary(t, "Finding kinds", schemas["Finding"].Properties["kind"].Enum, []string{
 		"cause",
 		"contributing_factor",
 		"observation",
 		"ruled_out",
 	})
 
-	assertVocabulary(t, "investigation.ConclusionStatuses", investigation.ConclusionStatuses,
+	assertVocabulary(t, "Conclusion statuses", schemas["Investigation"].Properties["conclusionStatus"].Enum,
 		[]string{"verified_cause", "supported_explanation", "inconclusive", "answer_only"})
-	assertVocabulary(t, "investigation.HypothesisStatuses", investigation.HypothesisStatuses,
+	assertVocabulary(t, "hypothesis statuses", schemas["Hypothesis"].Properties["status"].Enum,
 		[]string{"supported", "ruled_out", "unresolved"})
-	assertVocabulary(t, "investigation.LimitationTypes", investigation.LimitationTypes,
+	assertVocabulary(t, "historical limitation types", schemas["Limitation"].Properties["type"].Enum,
 		[]string{"missing_telemetry", "missing_access", "contradiction",
 			"unresolved_assumption", "essential_human_input"})
 }

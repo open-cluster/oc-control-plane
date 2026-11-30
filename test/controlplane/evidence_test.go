@@ -156,9 +156,15 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	historicalLimitation := investigation.Limitation{Type: "missing_access", Statement: "Service logs were inaccessible."}
+	encodedLimitations, err := json.Marshal([]investigation.Limitation{historicalLimitation})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.Exec(ctx, `UPDATE investigation
 		SET conclusion = jsonb_set(conclusion, '{findings,0,evidenceRefs}', $3::jsonb)
-		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[2], encodedRefs); err != nil {
+		  || jsonb_build_object('limitations', $4::jsonb)
+		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[2], encodedRefs, encodedLimitations); err != nil {
 		t.Fatal(err)
 	}
 	for _, prune := range []bool{false, true} {
@@ -172,14 +178,15 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 			Findings []struct {
 				EvidenceRefs []investigation.HistoricalEvidenceRef
 			}
-			Limitations []investigation.Limitation
+			EvidenceUnavailable bool
+			Limitations         []investigation.Limitation
 		}
 		decodeInto(t, body, &result)
 		if status != http.StatusOK || len(result.Findings) != 1 || !slices.Equal(result.Findings[0].EvidenceRefs, refs) {
 			t.Fatalf("lost evidence origins: %d %s", status, body)
 		}
-		missing := slices.ContainsFunc(result.Limitations, func(item investigation.Limitation) bool { return item.Type == investigation.LimitationMissingTelemetry })
-		if missing != prune {
+		if result.EvidenceUnavailable != prune || len(result.Limitations) != 1 ||
+			result.Limitations[0].Type != historicalLimitation.Type || result.Limitations[0].Statement != historicalLimitation.Statement {
 			t.Fatalf("wrong evidence availability: %s", body)
 		}
 	}

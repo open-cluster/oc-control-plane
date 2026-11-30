@@ -49,14 +49,6 @@ func TestPersistedEnumValuesAreFrozen(t *testing.T) {
 		{"RunSucceeded", int(investigation.RunSucceeded), 1},
 		{"RunFailed", int(investigation.RunFailed), 2},
 
-		{"EventStarted", int(investigation.EventStarted), 1},
-		{"EventProgress", int(investigation.EventProgress), 2},
-		{"EventToolStarted", int(investigation.EventToolStarted), 3},
-		{"EventToolCompleted", int(investigation.EventToolCompleted), 4},
-		{"EventConcluded", int(investigation.EventConcluded), 6},
-		{"EventFailed", int(investigation.EventFailed), 7},
-		{"EventCancelled", int(investigation.EventCancelled), 9},
-
 		{"KindDeployment", int(changes.KindDeployment), 1},
 		{"KindStatefulSet", int(changes.KindStatefulSet), 2},
 		{"KindDaemonSet", int(changes.KindDaemonSet), 3},
@@ -89,22 +81,6 @@ func TestPersistedIntegrationStatusValuesAreFrozen(t *testing.T) {
 	}
 	if integrations.StatusFailed != "failed" {
 		t.Errorf("StatusFailed = %q, want failed", integrations.StatusFailed)
-	}
-}
-
-func TestRetiredInvestigationEventNumbersAreNeverReused(t *testing.T) {
-	t.Parallel()
-
-	active := []int{
-		int(investigation.EventStarted), int(investigation.EventProgress),
-		int(investigation.EventToolStarted), int(investigation.EventToolCompleted),
-		int(investigation.EventConcluded), int(investigation.EventFailed),
-		int(investigation.EventCancelled),
-	}
-	for _, retired := range []int{5, 8, 10} {
-		if containsValue(active, retired) {
-			t.Errorf("retired Investigation event number %d was reused", retired)
-		}
 	}
 }
 
@@ -163,7 +139,6 @@ var enumColumns = map[string]map[string][]int{
 	"conversation_delete.go":   {"status": investigationStatusValues},
 	"conversation_messages.go": {"role": conversationRoleValues},
 	"investigation_lease.go":   {"status": investigationStatusValues},
-	"investigation_event.go":   {"status": investigationStatusValues},
 	"conversation.go": {
 		"status": append(append([]int(nil), investigationStatusValues...),
 			incidentStatusValues...),

@@ -123,7 +123,7 @@ func DraftFrom(input GenerationInput) Postmortem {
 		}
 	}
 	if missingCausalEvidence {
-		draft.OpenQuestions = append(draft.OpenQuestions, investigation.MissingEvidenceStatement)
+		draft.OpenQuestions = append(draft.OpenQuestions, "Some cited Tool Runs are no longer available. Retained Findings have not been reverified.")
 	}
 	if summariesDiffer {
 		draft.OpenQuestions = append(draft.OpenQuestions, "Reconcile the differing Investigation summaries before finalizing the executive summary.")

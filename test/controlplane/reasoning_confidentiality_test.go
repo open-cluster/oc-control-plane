@@ -34,7 +34,7 @@ func TestPrivateModelReasoningNeverCrossesTheProviderBoundary(t *testing.T) {
 			"impact":   map[string]any{"summary": "Impact is not established."},
 			"findings": []any{}, "hypotheses": []any{}, "actions": []any{},
 			"limitations": []map[string]any{{
-				"type": "essential_human_input", "statement": "Operator context is required.",
+				"statement": "Operator context is required.",
 			}},
 		}
 		arguments, err := json.Marshal(document)
