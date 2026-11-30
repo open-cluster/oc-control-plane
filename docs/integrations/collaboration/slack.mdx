@@ -45,6 +45,10 @@ For these questions, Slack evidence reads are restricted to that installation an
 
 Slack participation is separate from OpenCluster API roles. Questions arrive through the authorized app installation, and channel participants can see the replies. Consider who can participate in the channel and what information other connected sources may return. A delivery failure leaves the stored Chat result intact.
 
+OpenCluster updates the same Slack reply as it works and replaces progress with the final answer. A failed update can be retried using the stored answer. If Slack may have accepted the first post but its confirmation was lost, OpenCluster records the uncertain outcome for review.
+
+If your deployment has [enabled Slack Interactivity](/self-hosting/configuration#slack-app-setup), OpenCluster can ask for more information in the thread. The person who started the reply can select **Answer question** or **Cancel reply**. An answer supplies context for that reply. It grants no permissions. A normal thread message queues as a follow-up while the question is pending.
+
 ## Read Slack as evidence
 
 For questions started through the Conversation API, Slack can list public channels and read permitted channel history and known threads. Access depends on the token's scopes, channel membership, and Slack retention. Private-channel discovery is not supported.
@@ -55,5 +59,5 @@ An existing user token with `search:read` can search discussions visible to that
 
 - **No messages.** Invite the app and verify the channel's history scope.
 - **No reply.** Check the installed app, signing secret, event subscription, channel membership and connection state. Use [Verify integration](/api-reference/integrations/verify-integration) for diagnosis.
-- **Token revoked.** Reconnect the app or replace a pasted token with a valid one. OpenCluster checks replacement credentials before saving them.
+- **Token revoked.** Reconnect an installed app from the same Slack workspace. For a manual read-only Integration, paste a valid replacement token.
 - **Legacy question never processed.** An Admin can recover eligible terminal Slack intake created before the Chat upgrade through the [Slack recovery operation](/api-reference/slack/recover-terminal-slack-message-processing).

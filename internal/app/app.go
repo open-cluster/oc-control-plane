@@ -109,6 +109,7 @@ func Run(
 	}
 
 	var slackInstaller *slack.Installer
+	slackClient := slack.NewClient(options.SlackAPIURL)
 	if cfg.SlackClientID != "" {
 		slackInstaller, err = slack.NewInstaller(
 			cfg.SlackClientID, cfg.SlackClientSecret, options.SlackAPIURL)
@@ -121,7 +122,7 @@ func Run(
 	catalog, err := integrations.NewCatalog(
 		alertmanager.Definition(),
 		kubernetes.Definition(kubernetes.RelayExecutor{Database: database}),
-		slack.Definition(slack.NewClient(options.SlackAPIURL), slackInstaller),
+		slack.Definition(slackClient, slackInstaller),
 		github.Definition(gitHubApp, gitHubClient, cfg.GitHubClientID, cfg.GitHubClientSecret),
 		genericwebhook.Definition(),
 		prometheus.Definition(),
@@ -148,7 +149,8 @@ func Run(
 		}
 	}
 	if prepare == nil && chatModel != nil {
-		prepare = prepareAgentExecution(database, catalog, sealer, chatModel)
+		interactivity := cfg.SlackInteractivity && slackInstaller != nil && cfg.SlackSigningSecret != "" && sealer.Configured()
+		prepare = prepareAgentExecution(database, catalog, sealer, chatModel, interactivity)
 	}
 
 	return serve(ctx, assembled{
@@ -164,7 +166,7 @@ func Run(
 		slackWake:         make(chan struct{}, 1),
 		onListen:          options.OnListen,
 		inventoryInterval: inventoryInterval(options.InventoryInterval),
-		slackAPIURL:       options.SlackAPIURL,
+		slackClient:       slackClient,
 	})
 }
 
@@ -193,7 +195,7 @@ type assembled struct {
 	slackWake         chan struct{}
 	onListen          func(net.Addr)
 	inventoryInterval time.Duration
-	slackAPIURL       string
+	slackClient       *slack.Client
 }
 
 func (p assembled) agentAvailable() bool {

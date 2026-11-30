@@ -47,6 +47,7 @@ type fileConfiguration struct {
 		ClientID          *string `yaml:"clientID"`
 		ClientSecretFile  *string `yaml:"clientSecretFile"`
 		SigningSecretFile *string `yaml:"signingSecretFile"`
+		Interactivity     *bool   `yaml:"interactivity"`
 	} `yaml:"slack"`
 	GitHub struct {
 		ClientID         *string `yaml:"clientID"`
@@ -149,6 +150,9 @@ func (document fileConfiguration) environment(directory string) map[string]strin
 	secretFile(EnvOIDCClientSecretFile, document.OIDC.ClientSecretFile)
 	secretFile(EnvSlackClientSecretFile, document.Slack.ClientSecretFile)
 	secretFile(EnvSlackSigningSecretFile, document.Slack.SigningSecretFile)
+	if document.Slack.Interactivity != nil {
+		values[EnvSlackInteractivity] = strconv.FormatBool(*document.Slack.Interactivity)
+	}
 	secretFile(EnvDatabaseDSNFile, document.Database.DSNFile)
 	secretFile(EnvGitHubAppKeyFile, document.GitHub.PrivateKeyFile)
 	secretFile(EnvSealingKeyFile, document.Security.EncryptionKeyFile)

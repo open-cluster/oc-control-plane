@@ -1,82 +1,66 @@
 package slack
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"log/slog"
 	"math/rand/v2"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 )
 
 const (
-	flushBytes    = 400
 	flushInterval = 900 * time.Millisecond
-)
-
-const (
 	retryBase     = 2 * time.Second
 	retryCeiling  = 2 * time.Minute
 	maxAttempts   = 8
 	leaseDuration = 2 * time.Minute
+	settleTimeout = 2 * time.Second
 )
 
 type Reply struct {
-	Investigation  uuid.UUID
-	ClaimToken     uuid.UUID
-	LeaseExpiresAt time.Time
-	Organization   uuid.UUID
-	Integration    uuid.UUID
-	Conversation   uuid.UUID
-	Stream         Stream
-	LastSequence   int64
-	Attempts       int
-}
-
-type Progress struct {
-	Stream   Stream
-	Sequence int64
+	ID              uuid.UUID
+	ClaimToken      uuid.UUID
+	LeaseExpiresAt  time.Time
+	Organization    uuid.UUID
+	Integration     uuid.UUID
+	Conversation    uuid.UUID
+	Stream          Stream
+	DeliveredDigest []byte
+	PostingStarted  bool
+	Attempts        int
 }
 
 var ErrReplyClaimLost = errors.New("slack reply claim lost")
 
 type Replies interface {
-	ClaimSlackReplies(ctx context.Context, limit int, lease time.Duration) ([]Reply, error)
-	AdvanceSlackReply(ctx context.Context, org uuid.UUID, investigation, owner uuid.UUID,
-		made Progress) error
-	CompleteSlackReply(ctx context.Context, org uuid.UUID,
-		investigation, owner uuid.UUID) error
-	RetrySlackReply(ctx context.Context, org uuid.UUID, investigation, owner uuid.UUID,
-		at time.Time, note string, giveUp bool) error
-	ReleaseSlackReply(ctx context.Context, org uuid.UUID, investigation, owner uuid.UUID, at time.Time) error
-	RecordCollaborationWrite(ctx context.Context, org uuid.UUID,
-		integration uuid.UUID, where string) error
-	Integration(ctx context.Context, org uuid.UUID,
-		id uuid.UUID) (integrations.Integration, error)
-	RecordCredentialUnseal(ctx context.Context, org uuid.UUID, id uuid.UUID, purpose string) error
-	UnnamedSlackAuthors(ctx context.Context, org uuid.UUID,
-		conversation uuid.UUID) ([]string, error)
-	NameSlackAuthor(ctx context.Context, org uuid.UUID, conversation uuid.UUID,
-		actor, display string) error
-	Events(ctx context.Context, org uuid.UUID, investigation uuid.UUID,
-		after int64, limit int) ([]investigation.Event, error)
+	ClaimSlackReplies(context.Context, int, time.Duration) ([]Reply, error)
+	SlackReplySnapshot(context.Context, uuid.UUID, Reply) (execution.Snapshot, error)
+	BeginSlackReplyPost(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error
+	AdvanceSlackReply(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, []byte) error
+	CompleteSlackReply(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error
+	RetrySlackReply(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, time.Time, string, bool) error
+	ReleaseSlackReply(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, time.Time) error
+	RecordCollaborationWrite(context.Context, uuid.UUID, uuid.UUID, string) error
+	Integration(context.Context, uuid.UUID, uuid.UUID) (integrations.Integration, error)
+	RecordCredentialUnseal(context.Context, uuid.UUID, uuid.UUID, string) error
 }
 
 type Worker struct {
-	Replies   Replies
-	Client    *Client
-	Sealer    seal.Sealer
-	Logger    *slog.Logger
-	Counters  Instruments
-	PublicURL string
-	Interval  time.Duration
-	Batch     int
+	Replies  Replies
+	Client   *Client
+	Sealer   seal.Sealer
+	Logger   *slog.Logger
+	Counters Instruments
+	Interval time.Duration
+	Batch    int
 }
 
 func (w Worker) Run(ctx context.Context) {
@@ -88,213 +72,158 @@ func (w Worker) Run(ctx context.Context) {
 	if batch <= 0 {
 		batch = 8
 	}
-
-	for {
-		worked := w.pass(ctx, batch)
-		if ctx.Err() != nil {
-			return
-		}
-		wait := interval
-		if worked {
-			wait = flushInterval
+	for ctx.Err() == nil {
+		for range batch {
+			claimed, err := w.Replies.ClaimSlackReplies(ctx, 1, leaseDuration)
+			if err != nil {
+				w.logError(ctx, "claiming Slack replies", err)
+				break
+			}
+			if len(claimed) == 0 {
+				break
+			}
+			reply := claimed[0]
+			attempt, cancel := context.WithDeadline(ctx, reply.LeaseExpiresAt)
+			w.answer(attempt, reply)
+			cancel()
 		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(wait):
+		case <-time.After(interval):
 		}
 	}
 }
 
-func (w Worker) pass(ctx context.Context, batch int) bool {
-	worked := false
-	for range batch {
-		claimed, err := w.Replies.ClaimSlackReplies(ctx, 1, leaseDuration)
-		if err != nil {
-			if ctx.Err() == nil {
-				w.Logger.ErrorContext(ctx, "claiming slack replies failed",
-					slog.String("error", err.Error()))
-			}
-			return worked
-		}
-		if len(claimed) == 0 {
-			return worked
-		}
-		reply := claimed[0]
-		if ctx.Err() != nil {
-			return worked
-		}
-		attempt, cancel := context.WithDeadline(ctx, reply.LeaseExpiresAt.Add(-time.Second))
-		if w.answer(attempt, reply) {
-			worked = true
-		}
-		if errors.Is(attempt.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-			settlement, stop := context.WithDeadline(ctx, reply.LeaseExpiresAt)
-			w.retry(settlement, reply, "slack delivery exceeded its attempt deadline")
-			stop()
-		}
-		cancel()
+func (w Worker) answer(ctx context.Context, reply Reply) {
+	if reply.PostingStarted {
+		w.retry(ctx, reply, "Slack post outcome unknown", true, nil)
+		return
 	}
-	return worked
-}
-
-func (w Worker) answer(ctx context.Context, reply Reply) bool {
-	events, err := w.Replies.Events(ctx, reply.Organization, reply.Investigation,
-		reply.LastSequence, 200)
+	snapshot, err := w.Replies.SlackReplySnapshot(ctx, reply.Organization, reply)
 	if err != nil {
-		w.retry(ctx, reply, "the investigation's events could not be read")
-		return false
-	}
-	if len(events) == 0 {
-		if reply.LastSequence > 0 && reply.Stream.Held() {
-			last, readErr := w.Replies.Events(ctx, reply.Organization, reply.Investigation, reply.LastSequence-1, 1)
-			if readErr != nil {
-				w.retry(ctx, reply, "the investigation's final event could not be read")
-				return false
-			}
-			if len(last) == 1 && last[0].Sequence == reply.LastSequence && Render(last).Done {
-				w.finish(ctx, reply)
-				return true
-			}
+		if !errors.Is(err, ErrReplyClaimLost) {
+			w.retry(ctx, reply, "could not read the Slack reply", false, nil)
 		}
-		w.release(ctx, reply)
-		return false
+		return
 	}
 
-	rendered := Render(events)
-	if rendered.Done {
-		rendered.Footer = w.navigation(ctx, reply)
+	text := replyText(snapshot)
+	var action string
+	visible := text
+	if snapshot.PendingInput != nil {
+		action = snapshot.ExecutionID.String() + "/" + snapshot.PendingInput.OccurrenceID.String()
+		visible += "\x00" + action
 	}
-	if held(rendered) {
-		w.release(ctx, reply)
-		return false
+	digest := sha256.Sum256([]byte(visible))
+	if text != "" && !bytes.Equal(digest[:], reply.DeliveredDigest) && !w.deliver(ctx, reply, text, action, digest[:]) {
+		return
 	}
-
-	if !reply.Stream.Held() {
-		token, err := w.credential(ctx, reply)
+	if snapshot.Terminal() {
+		err := w.Replies.CompleteSlackReply(ctx, reply.Organization, reply.ID, reply.ClaimToken)
 		if err != nil {
-			w.retry(ctx, reply, "the integration is unavailable")
-			return false
+			w.logError(ctx, "completing Slack reply", err)
+			return
 		}
-		stream, startErr := w.Client.StartStream(ctx, token,
-			reply.Stream.Channel, reply.Stream.Thread)
-		if startErr != nil {
-			w.retry(ctx, reply, "slack would not open the reply")
-			return false
-		}
-		reply.Stream = stream
-		if err := w.Replies.AdvanceSlackReply(ctx, reply.Organization, reply.Investigation, reply.ClaimToken,
-			Progress{Stream: stream, Sequence: reply.LastSequence}); err != nil {
-			w.Logger.ErrorContext(ctx, "recording a slack reply's message failed",
-				slog.String("error", err.Error()))
-			return false
-		}
-		w.audit(ctx, reply)
-		w.name(ctx, reply)
+		w.Counters.countReply(ctx, replyAnswered)
+		return
 	}
+	w.logError(ctx, "releasing Slack reply", w.Replies.ReleaseSlackReply(ctx,
+		reply.Organization, reply.ID, reply.ClaimToken, time.Now().Add(flushInterval)))
+}
 
-	if err := w.send(ctx, reply, rendered); err != nil {
-		w.retry(ctx, reply, "slack would not take the reply")
+func replyText(snapshot execution.Snapshot) string {
+	switch snapshot.Status {
+	case "completed":
+		if snapshot.Message != nil && snapshot.Message.Text != "" {
+			return snapshot.Message.Text
+		}
+	case "failed":
+		return "OpenCluster could not complete this reply."
+	case "cancelled":
+		return "This reply was cancelled."
+	case "needs_input":
+		if snapshot.PendingInput != nil {
+			return "OpenCluster has a question for the person who asked."
+		}
+		return ""
+	case "running":
+		if snapshot.InvestigationID != uuid.Nil {
+			return ""
+		}
+		if snapshot.DraftText != "" {
+			return "Working on this reply…\n\n" + snapshot.DraftText
+		}
+		for _, activity := range snapshot.Tools {
+			if activity.Status == "running" {
+				return "Reading " + activity.Tool + "…"
+			}
+		}
+		return "Working on this reply…"
+	default:
+		return ""
+	}
+	return "OpenCluster could not complete this reply."
+}
+
+func (w Worker) deliver(ctx context.Context, reply Reply, text, action string, digest []byte) bool {
+	token, err := w.credential(ctx, reply)
+	if err != nil {
+		w.retry(ctx, reply, "the Slack integration is unavailable", false, nil)
 		return false
 	}
-	if err := w.Replies.AdvanceSlackReply(ctx, reply.Organization, reply.Investigation, reply.ClaimToken,
-		Progress{Stream: reply.Stream, Sequence: events[len(events)-1].Sequence}); err != nil {
-		w.Logger.ErrorContext(ctx, "recording slack reply progress failed",
-			slog.String("error", err.Error()))
-		return false
-	}
-
-	if rendered.Done {
-		w.finish(ctx, reply)
+	stream := reply.Stream
+	first := !stream.Held()
+	request, cancel := context.WithDeadline(ctx, minTime(time.Now().Add(requestTimeout), reply.LeaseExpiresAt.Add(-settleTimeout)))
+	defer cancel()
+	if first {
+		if err := w.Replies.BeginSlackReplyPost(ctx, reply.Organization, reply.ID, reply.ClaimToken); err != nil {
+			w.logError(ctx, "fencing the first Slack post", err)
+			return false
+		}
+		stream.TS, err = w.Client.PostReply(request, token, stream, text, action)
 	} else {
-		w.release(ctx, reply)
+		// Existing streams are closed once, then use the same update path as Chat.
+		if stream.Native {
+			if err = w.Client.StopStream(request, token, stream); err == nil {
+				token, err = w.credential(ctx, reply)
+			}
+		}
+		if err == nil {
+			err = w.Client.UpdateReply(request, token, stream, text, action)
+		}
+	}
+	settle, cancelSettlement := context.WithDeadline(context.WithoutCancel(ctx),
+		minTime(time.Now().Add(settleTimeout), reply.LeaseExpiresAt))
+	defer cancelSettlement()
+	if err != nil {
+		switch {
+		case !first:
+			w.retry(settle, reply, "Slack could not update the reply", false, err)
+		case errors.Is(err, errRequestNotSent):
+			w.retry(settle, reply, "Slack reply was not sent", false, err)
+		case postDefinitelyRejected(err):
+			w.retry(settle, reply, "Slack refused the reply", false, err)
+		default:
+			w.retry(settle, reply, "Slack post outcome unknown", true, err)
+		}
+		return false
+	}
+	if err := w.Replies.AdvanceSlackReply(settle, reply.Organization, reply.ID, reply.ClaimToken, stream.TS, digest); err != nil {
+		w.logError(ctx, "recording Slack reply delivery", err)
+		return false
+	}
+	if first {
+		w.logError(settle, "auditing Slack collaboration write",
+			w.Replies.RecordCollaborationWrite(settle, reply.Organization, reply.Integration, stream.Channel))
 	}
 	return true
 }
 
-func (w Worker) finish(ctx context.Context, reply Reply) {
-	token, err := w.credential(ctx, reply)
-	if err != nil {
-		w.retry(ctx, reply, "the integration is unavailable")
-		return
+func minTime(first, second time.Time) time.Time {
+	if first.Before(second) {
+		return first
 	}
-	if err := w.Client.StopStream(ctx, token, reply.Stream); err != nil {
-		w.retry(ctx, reply, "slack would not close the reply")
-		return
-	}
-	if err := w.Replies.CompleteSlackReply(ctx, reply.Organization, reply.Investigation, reply.ClaimToken); err != nil {
-		w.Logger.ErrorContext(ctx, "completing a slack reply failed", slog.String("error", err.Error()))
-		return
-	}
-	w.Counters.countReply(ctx, replyAnswered)
-}
-
-func (w Worker) release(ctx context.Context, reply Reply) {
-	if err := w.Replies.ReleaseSlackReply(ctx, reply.Organization, reply.Investigation, reply.ClaimToken, time.Now().Add(flushInterval)); err != nil && ctx.Err() == nil {
-		w.Logger.ErrorContext(ctx, "releasing a slack reply failed", slog.String("error", err.Error()))
-	}
-}
-
-func (w Worker) send(
-	ctx context.Context, reply Reply, rendered Rendered,
-) error {
-	if reply.Stream.Native {
-		token, err := w.credential(ctx, reply)
-		if err != nil {
-			return err
-		}
-		return w.Client.AppendStream(ctx, token, reply.Stream, visible(rendered, false))
-	}
-
-	all, err := w.Replies.Events(ctx, reply.Organization, reply.Investigation, 0, 500)
-	if err != nil {
-		return err
-	}
-	allRendered := Render(all)
-	allRendered.Footer = rendered.Footer
-	token, err := w.credential(ctx, reply)
-	if err != nil {
-		return err
-	}
-	return w.Client.ReplaceStream(ctx, token, reply.Stream, visible(allRendered, true))
-}
-
-func held(rendered Rendered) bool {
-	return !rendered.Done && len(rendered.Progress) == 0 && len(rendered.Text) < flushBytes
-}
-
-func visible(rendered Rendered, withStatus bool) string {
-	var text strings.Builder
-	for _, line := range rendered.Progress {
-		text.WriteString("• " + line + "\n")
-	}
-	if withStatus && !rendered.Done && rendered.Status != "" {
-		text.WriteString("_" + rendered.Status + "…_\n")
-	}
-	if rendered.Text != "" {
-		if text.Len() > 0 {
-			text.WriteString("\n")
-		}
-		text.WriteString(rendered.Text)
-	}
-	if rendered.Failed && rendered.Text == "" {
-		text.WriteString("\n" + FailureNotice)
-	}
-	if rendered.Footer != "" {
-		text.WriteString("\n\n" + rendered.Footer)
-	}
-	return text.String()
-}
-
-func (w Worker) navigation(_ context.Context, reply Reply) string {
-	base := strings.TrimSuffix(w.PublicURL, "/")
-	if base == "" {
-		return ""
-	}
-	organization := url.PathEscape(reply.Organization.String())
-	investigationURL := base + "/organizations/" + organization + "/investigations/" +
-		reply.Investigation.String()
-	return "<" + investigationURL + "|Open Investigation>"
+	return second
 }
 
 func (w Worker) credential(ctx context.Context, reply Reply) (string, error) {
@@ -302,62 +231,27 @@ func (w Worker) credential(ctx context.Context, reply Reply) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if integration.Disconnected {
-		return "", errors.New("slack: this integration is disconnected")
-	}
-	if len(integration.CredentialSealed) == 0 {
-		return "", errors.New("slack: this integration holds no credential")
+	if integration.Disconnected || integration.Status != integrations.StatusVerified || integration.Installation == nil ||
+		!integration.Installation.Key.Complete() || len(integration.CredentialSealed) == 0 {
+		return "", errors.New("the Slack installation is unavailable")
 	}
 	if err := w.Replies.RecordCredentialUnseal(ctx, reply.Organization, integration.ID, "slack reply"); err != nil {
-		return "", errors.New("slack: credential access could not be audited")
+		return "", errors.New("slack credential access could not be audited")
 	}
-	return w.Sealer.Open(integration.CredentialSealed,
-		integrations.CredentialBinding(integration.ID))
+	return w.Sealer.Open(integration.CredentialSealed, integrations.CredentialBinding(integration.ID))
 }
 
-func (w Worker) name(ctx context.Context, reply Reply) {
-	if reply.Conversation == uuid.Nil {
-		return
+func (w Worker) retry(ctx context.Context, reply Reply, note string, terminal bool, cause error) {
+	giveUp := terminal || reply.Attempts+1 >= maxAttempts
+	wait := min(retryBase<<min(reply.Attempts, 6), retryCeiling)
+	wait += time.Duration(rand.Int64N(int64(wait/2) + 1))
+	var limited rateLimitError
+	if errors.As(cause, &limited) {
+		wait = max(wait, limited.wait)
 	}
-	unnamed, err := w.Replies.UnnamedSlackAuthors(ctx, reply.Organization, reply.Conversation)
-	if err != nil {
-		w.Logger.WarnContext(ctx, "reading a conversation's unnamed authors failed",
-			slog.String("error", err.Error()))
-		return
-	}
-	for _, actor := range unnamed {
-		token, err := w.credential(ctx, reply)
-		if err != nil {
-			return
-		}
-		display := w.Client.UserName(ctx, token, actor)
-		if display == "" || display == actor {
-			continue
-		}
-		if err := w.Replies.NameSlackAuthor(ctx, reply.Organization, reply.Conversation,
-			actor, display); err != nil {
-			w.Logger.WarnContext(ctx, "naming a slack author failed",
-				slog.String("error", err.Error()))
-			return
-		}
-	}
-}
-
-func (w Worker) audit(ctx context.Context, reply Reply) {
-	if err := w.Replies.RecordCollaborationWrite(ctx, reply.Organization, reply.Integration,
-		reply.Stream.Channel); err != nil {
-		w.Logger.ErrorContext(ctx, "recording a collaboration write failed",
-			slog.String("error", err.Error()))
-	}
-}
-
-func (w Worker) retry(ctx context.Context, reply Reply, note string) {
-	giveUp := reply.Attempts+1 >= maxAttempts
-	at := time.Now().Add(backoff(reply.Attempts))
-	if err := w.Replies.RetrySlackReply(ctx, reply.Organization, reply.Investigation, reply.ClaimToken,
-		at, note, giveUp); err != nil {
-		w.Logger.ErrorContext(ctx, "rescheduling a slack reply failed",
-			slog.String("error", err.Error()))
+	at := time.Now().Add(wait)
+	if err := w.Replies.RetrySlackReply(ctx, reply.Organization, reply.ID, reply.ClaimToken, at, note, giveUp); err != nil {
+		w.logError(ctx, "rescheduling Slack reply", err)
 		return
 	}
 	outcome, level := replyRetried, slog.LevelWarn
@@ -365,15 +259,13 @@ func (w Worker) retry(ctx context.Context, reply Reply, note string) {
 		outcome, level = replyAbandoned, slog.LevelError
 	}
 	w.Counters.countReply(ctx, outcome)
-	w.Logger.Log(ctx, level, "a slack reply did not complete",
-		slog.String("org_id", reply.Organization.String()),
-		slog.String("investigation_id", reply.Investigation.String()),
-		slog.Int("attempts", reply.Attempts+1),
-		slog.Bool("gave_up", giveUp),
-		slog.String("note", note))
+	w.Logger.Log(ctx, level, "Slack reply delivery interrupted",
+		slog.String("org_id", reply.Organization.String()), slog.String("reply_id", reply.ID.String()),
+		slog.Int("attempts", reply.Attempts+1), slog.Bool("terminal", giveUp), slog.String("note", note))
 }
 
-func backoff(attempts int) time.Duration {
-	wait := min(retryBase<<min(attempts, 6), retryCeiling)
-	return wait + time.Duration(rand.Int64N(int64(wait/2)+1))
+func (w Worker) logError(ctx context.Context, action string, err error) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrReplyClaimLost) {
+		w.Logger.ErrorContext(ctx, action, slog.String("error", err.Error()))
+	}
 }

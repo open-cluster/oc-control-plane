@@ -55,8 +55,9 @@ type RelayStatus struct {
 }
 
 type ProbeInput struct {
-	Integration Integration
-	Credential  string
+	Integration         Integration
+	Credential          string
+	ReplacingCredential bool
 }
 
 type Definition struct {

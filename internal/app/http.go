@@ -186,13 +186,18 @@ func apiRouter(process assembled) (http.Handler, error) {
 func webhookRouter(process assembled) http.Handler {
 	cfg := process.config
 	agentAvailable := process.agentAvailable()
+	slackAgent := &webhooks.SlackAgent{
+		SigningSecret: cfg.SlackSigningSecret, AgentAvailable: agentAvailable, WakeExecution: process.slackWake,
+	}
+	if cfg.SlackInteractivity {
+		slackAgent.InteractionClient = process.slackClient
+		slackAgent.Sealer = process.sealer
+	}
 	return webhooks.Handlers{
 		Database: process.database,
 		Logger:   process.logger,
 		Adapters: webhookAdapters(),
-		Slack: &webhooks.SlackAgent{
-			SigningSecret: cfg.SlackSigningSecret, AgentAvailable: agentAvailable, WakeExecution: process.slackWake,
-		},
+		Slack:    slackAgent,
 		AlertAdmission: storage.AlertAdmissionPolicy{
 			AgentAvailable: agentAvailable,
 			WindowLead:     defaultInvestigationWindowLead,

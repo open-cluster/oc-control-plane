@@ -64,12 +64,11 @@ func startSlackReplyWorker(
 	process assembled,
 ) {
 	worker := slack.Worker{
-		Replies:   process.database,
-		Client:    slack.NewClient(process.slackAPIURL),
-		Sealer:    process.sealer,
-		Logger:    process.logger,
-		Counters:  slack.NewInstruments(process.logger),
-		PublicURL: process.config.PublicURL,
+		Replies:  process.database,
+		Client:   process.slackClient,
+		Sealer:   process.sealer,
+		Logger:   process.logger,
+		Counters: slack.NewInstruments(process.logger),
 	}
 
 	group.Go(func() error {

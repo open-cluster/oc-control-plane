@@ -9,124 +9,194 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
+	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func aSlackTurn(
-	t *testing.T, database *storage.Database, organization uuid.UUID,
-	workspace, channel, thread string,
-) (uuid.UUID, uuid.UUID) {
+func completeSlackChat(t *testing.T, database *storage.Database, org uuid.UUID) (storage.AgentExecution, uuid.UUID) {
 	t.Helper()
-	ctx := context.Background()
-
-	integration, err := connectSlack(t, database, organization,
-		"Slack — "+workspace, slackInstallation(workspace))
+	ctx := t.Context()
+	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TNATIVE"))
 	if err != nil {
-		t.Fatalf("connecting slack: %v", err)
+		t.Fatal(err)
 	}
-
-	outcome, err := database.RecordSlackMessage(ctx, organization, storage.SlackMessage{
-		Integration:   integration.ID,
-		ContentDigest: randomDigest(t),
-		Channel:       channel,
-		Thread:        thread,
-		Subject:       "why is checkout failing?",
-		AuthorID:      "U9SRE",
-		AuthorName:    "U9SRE",
-		Text:          "why is checkout failing?",
+	accepted, err := database.RecordSlackMessage(ctx, org, storage.SlackMessage{
+		Integration: integration.ID, ContentDigest: randomDigest(t), Channel: "CNATIVE", Thread: "1.0",
+		MessageID: "1.0", Subject: "Native Chat", AuthorID: "UOWNER", Text: "What changed?",
 	})
 	if err != nil {
-		t.Fatalf("recording a slack message: %v", err)
+		t.Fatal(err)
 	}
-
-	turn, opened, err := openTurnForTest(database, ctx, organization, outcome.Conversation, time.Hour)
-	if err != nil {
-		t.Fatalf("opening a turn: %v", err)
+	_, claimed, err := database.ClaimNextAgentExecution(ctx, time.Minute)
+	if err != nil || claimed.ConversationID != accepted.Conversation || claimed.InvestigationID != uuid.Nil {
+		t.Fatalf("native Chat claim = %+v: %v", claimed, err)
 	}
-	if !opened {
-		t.Fatal("the first message of a conversation opened no turn")
+	if err := database.FinishAgentExecution(ctx, org, claimed, storage.AgentExecutionCompleted, "Committed reply", nil,
+		investigation.Usage{}); err != nil {
+		t.Fatal(err)
 	}
-	return turn.InvestigationID, integration.ID
+	return claimed, integration.ID
 }
 
-func claimed(
-	t *testing.T, database *storage.Database, investigation uuid.UUID, lease time.Duration,
-) slack.Reply {
+func claimSlackReply(t *testing.T, database *storage.Database) slack.Reply {
 	t.Helper()
-
-	held, err := database.ClaimSlackReplies(context.Background(), 10, lease)
-	if err != nil {
-		t.Fatalf("claiming: %v", err)
+	replies, err := database.ClaimSlackReplies(t.Context(), 10, time.Minute)
+	if err != nil || len(replies) != 1 {
+		t.Fatalf("Slack replies = %+v: %v", replies, err)
 	}
-	for _, one := range held {
-		if one.Investigation == investigation {
-			return one
+	return replies[0]
+}
+
+func TestSlackQuestionRemainsPendingAfterDeliveryFailureAndElapsedTime(t *testing.T) {
+	database, org := migratedDatabase(t)
+	ctx := t.Context()
+	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TEXPIRY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := storage.SlackMessage{Integration: integration.ID, ContentDigest: randomDigest(t), Channel: "CEXPIRY",
+		Thread: "1.0", MessageID: "1.0", Subject: "First question", AuthorID: "UOWNER", Text: "What changed?"}
+	if _, err := database.RecordSlackMessage(ctx, org, message); err != nil {
+		t.Fatal(err)
+	}
+	reply := claimSlackReply(t, database)
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_execution SET status = 'needs_input',
+		pending_input = jsonb_build_object('occurrenceId', gen_random_uuid(), 'waitingSince', clock_timestamp())
+		WHERE org_id = $1 AND execution_id = $2`, org, reply.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.RetrySlackReply(ctx, org, reply.ID, reply.ClaimToken, time.Now(), "delivery expired", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := database.ClaimNextAgentExecution(ctx, time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
+		t.Fatalf("a failed delivery should leave the active question pending: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_execution SET created_at = clock_timestamp() - interval '25 hours', pending_input = pending_input ||
+		jsonb_build_object('waitingSince', clock_timestamp() - interval '25 hours')
+		WHERE org_id = $1 AND execution_id = $2`, org, reply.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = database.ClaimNextAgentExecution(ctx, time.Minute)
+	var status string
+	var delivery int
+	if err := pool.QueryRow(ctx, `SELECT e.status, r.status FROM agent_execution e JOIN slack_reply r USING (org_id, execution_id)
+		WHERE e.org_id = $1 AND e.execution_id = $2`, org, reply.ID).Scan(&status, &delivery); err != nil {
+		t.Fatal(err)
+	}
+	if status != "needs_input" || delivery != storage.SlackReplyFailed {
+		t.Fatalf("the question must remain pending after a delivery failure, got execution=%s delivery=%d", status, delivery)
+	}
+	message.ContentDigest, message.MessageID, message.Text = randomDigest(t), "2.0", "A follow-up"
+	if _, err := database.RecordSlackMessage(ctx, org, message); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := database.ClaimNextAgentExecution(ctx, time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
+		t.Fatalf("unanswered input must keep later Messages queued: %v", err)
+	}
+}
+
+func TestSlackChatExecutionOwesOneDeliveryWithoutAnInvestigation(t *testing.T) {
+	database, org, other := twoOrganizationsInOneDatabase(t)
+	ctx := t.Context()
+	chat, integration := completeSlackChat(t, database, org)
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owed int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM slack_reply
+		WHERE org_id = $1 AND execution_id = $2`, org, chat.ID).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("accepted Chat owns %d delivery records before polling: %v", owed, err)
+	}
+	reply := claimSlackReply(t, database)
+	if reply.ID != chat.ID || reply.Conversation != chat.ConversationID || reply.Integration != integration ||
+		reply.Stream.Channel != "CNATIVE" || reply.Stream.Thread != "1.0" {
+		t.Fatalf("Chat delivery = %+v", reply)
+	}
+	snapshot, err := database.SlackReplySnapshot(ctx, org, reply)
+	if err != nil || snapshot.Status != "completed" || snapshot.Message == nil || snapshot.Message.Text != "Committed reply" {
+		t.Fatalf("Slack snapshot = %+v: %v", snapshot, err)
+	}
+	crossOrg := reply
+	crossOrg.Organization = other
+	otherThread := reply
+	otherThread.Stream.Thread = "9.9"
+	for _, invalid := range []slack.Reply{crossOrg, otherThread} {
+		if _, err := database.SlackReplySnapshot(ctx, invalid.Organization, invalid); !errors.Is(err, slack.ErrReplyClaimLost) {
+			t.Fatalf("incorrect source could read Slack content: %v", err)
 		}
 	}
-	t.Fatalf("the delivery for %s was not claimed: %+v", investigation, held)
-	return slack.Reply{}
-}
-
-func TestEveryTurnOfASlackConversationOwesAnAnswer(t *testing.T) {
-	t.Parallel()
-
-	database, organization := migratedDatabase(t)
-	investigation, integration := aSlackTurn(t, database, organization,
-		"T0ACME", "C0INCIDENTS", "1700000001.1")
-
-	claimed, err := database.ClaimSlackReplies(context.Background(), 10, time.Minute)
-	if err != nil {
-		t.Fatalf("claiming: %v", err)
-	}
-	if len(claimed) != 1 {
-		t.Fatalf("%d deliveries are owed, want one: %+v", len(claimed), claimed)
-	}
-	one := claimed[0]
-	if one.Investigation != investigation || one.Integration != integration {
-		t.Errorf("the delivery names %s through %s, want %s through %s",
-			one.Investigation, one.Integration, investigation, integration)
-	}
-	if one.Stream.Channel != "C0INCIDENTS" || one.Stream.Thread != "1700000001.1" {
-		t.Errorf("the delivery answers into %s/%s, want the thread the question was asked in",
-			one.Stream.Channel, one.Stream.Thread)
-	}
-	if one.Stream.TS != "" || one.LastSequence != 0 {
-		t.Errorf("a fresh delivery already claims progress: %+v", one)
+	if more, err := database.ClaimSlackReplies(ctx, 10, time.Minute); err != nil || len(more) != 0 {
+		t.Fatalf("concurrent Slack claims = %+v: %v", more, err)
 	}
 }
 
-func TestSlackReplyCannotBeRetargetedBetweenAttempts(t *testing.T) {
-	database, organization := migratedDatabase(t)
-	ctx := context.Background()
-	investigation, integration := aSlackTurn(t, database, organization, "T-ORIGINAL", "C-ORIGINAL", "1700000001.1")
-	reply := claimed(t, database, investigation, time.Minute)
-	pool, err := poolForTest(database, organization)
+func TestSlackRetryKeepsMessageAndRejectsSupersededClaims(t *testing.T) {
+	database, org := migratedDatabase(t)
+	ctx := t.Context()
+	chat, integration := completeSlackChat(t, database, org)
+	first := claimSlackReply(t, database)
+	if err := database.BeginSlackReplyPost(ctx, org, chat.ID, first.ClaimToken); err != nil {
+		t.Fatal(err)
+	}
+	stream := first.Stream
+	stream.TS = "2.0"
+	digest := []byte{9, 7, 6}
+	if err := database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, stream.TS, digest); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := poolForTest(database, org)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE slack_conversation SET channel_id='C-OTHER'
-WHERE org_id=$1 AND conversation_id=$2`, organization, reply.Conversation); err == nil {
-		t.Fatal("pending reply destination was retargeted")
-	}
-	if err := database.RetrySlackReply(ctx, organization, investigation, reply.ClaimToken,
-		time.Now().Add(-time.Second), "retry", false); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE slack_reply SET leased_until = now() - interval '1 second'
+		WHERE org_id = $1 AND reply_id = $2`, org, chat.ID); err != nil {
 		t.Fatal(err)
 	}
-	retried := claimed(t, database, investigation, time.Minute)
-	if retried.Integration != integration || retried.Stream.Channel != "C-ORIGINAL" || retried.Stream.Thread != "1700000001.1" {
-		t.Fatalf("retry changed destination: %+v", retried)
+	if err := database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, stream.TS, digest); !errors.Is(err, slack.ErrReplyClaimLost) {
+		t.Fatalf("expired claim could write before reassignment: %v", err)
 	}
-	if err := database.DisconnectIntegration(ctx, ownerOf(t, organization), organization, integration); err != nil {
-		t.Fatalf("disconnect with historical Slack work failed: %v", err)
+	current := claimSlackReply(t, database)
+	if current.Stream != stream || string(current.DeliveredDigest) != string(digest) || current.PostingStarted {
+		t.Fatalf("reclaimed delivery lost provider identity or acknowledged output: %+v", current)
 	}
-	if err := database.CompleteSlackReply(ctx, organization, investigation, retried.ClaimToken); !errors.Is(err, slack.ErrReplyClaimLost) {
-		t.Fatalf("retired reply claim completed: %v", err)
+	for _, mutation := range []func() error{
+		func() error { return database.BeginSlackReplyPost(ctx, org, chat.ID, first.ClaimToken) },
+		func() error {
+			return database.AdvanceSlackReply(ctx, org, chat.ID, first.ClaimToken, stream.TS, digest)
+		},
+		func() error { return database.CompleteSlackReply(ctx, org, chat.ID, first.ClaimToken) },
+		func() error { return database.ReleaseSlackReply(ctx, org, chat.ID, first.ClaimToken, time.Now()) },
+		func() error {
+			return database.RetrySlackReply(ctx, org, chat.ID, first.ClaimToken, time.Now(), "stale", true)
+		},
+	} {
+		if err := mutation(); !errors.Is(err, slack.ErrReplyClaimLost) {
+			t.Fatalf("superseded claim could write: %v", err)
+		}
 	}
-	if replies, err := database.ClaimSlackReplies(ctx, 10, time.Minute); err != nil || len(replies) != 0 {
-		t.Fatalf("disconnected replies reclaimed: %v %v", replies, err)
+	if err := database.AdvanceSlackReply(ctx, org, chat.ID, current.ClaimToken, "9.9", digest); !errors.Is(err, slack.ErrReplyClaimLost) {
+		t.Fatalf("could replace provider message identity: %v", err)
 	}
-	if _, _, _, _, found, err := slackReplyStateForTest(database, ctx, organization, investigation); err != nil || !found {
-		t.Fatalf("disconnect removed historical reply state: found=%v, %v", found, err)
+	if _, err := pool.Exec(ctx, `UPDATE slack_conversation SET channel_id = 'COTHER'
+		WHERE org_id = $1 AND conversation_id = $2`, org, chat.ConversationID); err == nil {
+		t.Fatal("could replace provider thread during delivery")
+	}
+	if err := database.DisconnectIntegration(ctx, ownerOf(t, org), org, integration); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.SlackReplySnapshot(ctx, org, current); !errors.Is(err, slack.ErrReplyClaimLost) {
+		t.Fatalf("disconnected Integration could read Slack output: %v", err)
+	}
+	if err := database.CompleteSlackReply(ctx, org, chat.ID, current.ClaimToken); !errors.Is(err, slack.ErrReplyClaimLost) {
+		t.Fatalf("revoked claim completed: %v", err)
+	}
+	if more, err := database.ClaimSlackReplies(ctx, 10, time.Minute); err != nil || len(more) != 0 {
+		t.Fatalf("disconnected Integration still claims Slack deliveries: %+v: %v", more, err)
 	}
 }
 
@@ -228,186 +298,5 @@ func TestAConversationOutsideSlackOwesNothing(t *testing.T) {
 	}
 	if len(claimed) != 0 {
 		t.Errorf("a console conversation owes a slack answer: %+v", claimed)
-	}
-}
-
-func TestAClaimedDeliveryIsNotClaimedTwice(t *testing.T) {
-	t.Parallel()
-
-	database, organization := migratedDatabase(t)
-	aSlackTurn(t, database, organization, "T0ACME", "C0INCIDENTS", "1700000001.1")
-
-	first, err := database.ClaimSlackReplies(context.Background(), 10, time.Minute)
-	if err != nil || len(first) != 1 {
-		t.Fatalf("the first claim = %+v, %v", first, err)
-	}
-	second, err := database.ClaimSlackReplies(context.Background(), 10, time.Minute)
-	if err != nil {
-		t.Fatalf("the second claim: %v", err)
-	}
-	if len(second) != 0 {
-		t.Errorf("a leased delivery was claimed again: %+v", second)
-	}
-}
-
-func TestTheCursorOnlyEverMovesForward(t *testing.T) {
-	t.Parallel()
-
-	database, organization := migratedDatabase(t)
-	investigation, _ := aSlackTurn(t, database, organization,
-		"T0ACME", "C0INCIDENTS", "1700000001.1")
-	ctx := context.Background()
-	reply := claimed(t, database, investigation, time.Minute)
-
-	if err := database.AdvanceSlackReply(ctx, organization, investigation, reply.ClaimToken,
-		slack.Progress{Stream: slack.Stream{TS: "1700000100.100", Native: true}, Sequence: 12}); err != nil {
-		t.Fatalf("advancing: %v", err)
-	}
-	if err := database.AdvanceSlackReply(ctx, organization, investigation, reply.ClaimToken,
-		slack.Progress{Stream: slack.Stream{TS: "1700000100.100", Native: true}, Sequence: 4}); err != nil {
-		t.Fatalf("advancing backwards: %v", err)
-	}
-
-	_, sequence, streamTS, _, found, err := slackReplyStateForTest(database, ctx,
-		organization, investigation)
-	if err != nil || !found {
-		t.Fatalf("reading the delivery = %v, found=%v", err, found)
-	}
-	if sequence != 12 {
-		t.Errorf("the cursor is at %d, want it to have stayed at 12", sequence)
-	}
-	if err := database.AdvanceSlackReply(ctx, organization, investigation, reply.ClaimToken,
-		slack.Progress{Stream: slack.Stream{TS: "1700000999.999", Native: true}, Sequence: 13}); err != nil {
-		t.Fatalf("advancing: %v", err)
-	}
-	_, _, again, _, _, err := slackReplyStateForTest(database, ctx, organization, investigation)
-	if err != nil {
-		t.Fatalf("reading the delivery: %v", err)
-	}
-	if again != streamTS {
-		t.Errorf("the visible message moved from %q to %q", streamTS, again)
-	}
-}
-
-func TestGivingUpEndsTheDeliveryAndNotTheInvestigation(t *testing.T) {
-	t.Parallel()
-
-	database, organization := migratedDatabase(t)
-	investigation, _ := aSlackTurn(t, database, organization,
-		"T0ACME", "C0INCIDENTS", "1700000001.1")
-	ctx := context.Background()
-	reply := claimed(t, database, investigation, time.Minute)
-
-	if err := database.RetrySlackReply(ctx, organization, investigation, reply.ClaimToken,
-		time.Now(), "slack would not open the reply", true); err != nil {
-		t.Fatalf("giving up: %v", err)
-	}
-
-	status, _, _, note, found, err := slackReplyStateForTest(database, ctx, organization, investigation)
-	if err != nil || !found {
-		t.Fatalf("reading the delivery = %v, found=%v", err, found)
-	}
-	if status != storage.SlackReplyFailed {
-		t.Errorf("status = %d, want failed", status)
-	}
-	if note == "" {
-		t.Error("giving up recorded no reason an operator could read")
-	}
-	claimed, err := database.ClaimSlackReplies(ctx, 10, time.Minute)
-	if err != nil {
-		t.Fatalf("claiming: %v", err)
-	}
-	for _, one := range claimed {
-		if one.Investigation == investigation {
-			t.Error("a delivery that gave up was claimed again")
-		}
-	}
-
-	record, err := database.Investigation(ctx, organization, investigation)
-	if err != nil {
-		t.Fatalf("reading the investigation: %v", err)
-	}
-	if record.ID != investigation {
-		t.Errorf("the investigation record is not readable after a failed delivery")
-	}
-}
-
-func TestADeliveredAnswerIsNeverClaimedAgain(t *testing.T) {
-	t.Parallel()
-
-	database, organization := migratedDatabase(t)
-	investigation, _ := aSlackTurn(t, database, organization,
-		"T0ACME", "C0INCIDENTS", "1700000001.1")
-	ctx := context.Background()
-	reply := claimed(t, database, investigation, time.Minute)
-
-	if err := database.CompleteSlackReply(ctx, organization, investigation, reply.ClaimToken); err != nil {
-		t.Fatalf("completing: %v", err)
-	}
-	claimed, err := database.ClaimSlackReplies(ctx, 10, time.Minute)
-	if err != nil {
-		t.Fatalf("claiming: %v", err)
-	}
-	for _, one := range claimed {
-		if one.Investigation == investigation {
-			t.Error("a delivered answer was claimed again, which would repeat it")
-		}
-	}
-}
-
-func TestExpiredSlackClaimCannotAdvance(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, org := migratedDatabase(t)
-	id, _ := aSlackTurn(t, database, org, "T1", "C1", "1700000000.1")
-	reply := claimed(t, database, id, -time.Second)
-	err := database.AdvanceSlackReply(ctx, org, id, reply.ClaimToken, slack.Progress{
-		Stream: slack.Stream{TS: "stale-message", Native: true}, Sequence: 9,
-	})
-	if err == nil {
-		t.Fatal("an expired worker advanced the reply")
-	}
-	_, sequence, message, _, found, err := slackReplyStateForTest(database, ctx, org, id)
-	if err != nil || !found || sequence != 0 || message != "" {
-		t.Fatalf("stale write changed delivery: sequence=%d message=%q found=%v err=%v", sequence, message, found, err)
-	}
-}
-
-func TestReclaimedSlackReplyRejectsPreviousGeneration(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, org := migratedDatabase(t)
-	id, _ := aSlackTurn(t, database, org, "T1", "C1", "1700000000.1")
-	old := claimed(t, database, id, -time.Second)
-	current := claimed(t, database, id, time.Minute)
-	if old.ClaimToken == uuid.Nil || current.ClaimToken == uuid.Nil || old.ClaimToken == current.ClaimToken {
-		t.Fatal("each claim must have a distinct nonzero token")
-	}
-	for _, token := range []uuid.UUID{old.ClaimToken, uuid.Nil, uuid.New()} {
-		for _, write := range []func() error{
-			func() error {
-				return database.AdvanceSlackReply(ctx, org, id, token, slack.Progress{Stream: slack.Stream{TS: "stale"}, Sequence: 99})
-			},
-			func() error { return database.RetrySlackReply(ctx, org, id, token, time.Now(), "stale", true) },
-			func() error { return database.CompleteSlackReply(ctx, org, id, token) },
-			func() error { return database.ReleaseSlackReply(ctx, org, id, token, time.Now()) },
-		} {
-			if err := write(); !errors.Is(err, slack.ErrReplyClaimLost) {
-				t.Fatalf("stale mutation returned %v", err)
-			}
-		}
-	}
-	if err := database.AdvanceSlackReply(ctx, org, id, current.ClaimToken, slack.Progress{Stream: slack.Stream{TS: "current"}, Sequence: 2}); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.CompleteSlackReply(ctx, org, id, current.ClaimToken); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.RetrySlackReply(ctx, org, id, current.ClaimToken, time.Now(), "late retry", false); !errors.Is(err, slack.ErrReplyClaimLost) {
-		t.Fatalf("completed delivery accepted a retry: %v", err)
-	}
-	_, sequence, message, note, found, err := slackReplyStateForTest(database, ctx, org, id)
-	if err != nil || !found || sequence != 2 || message != "current" || note != "" {
-		t.Fatalf("delivery changed: sequence=%d message=%q note=%q found=%v err=%v", sequence, message, note, found, err)
 	}
 }

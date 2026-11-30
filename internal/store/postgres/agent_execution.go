@@ -392,14 +392,6 @@ func claimEligibleAgentExecution(
 			return AgentExecution{}, err
 		}
 	}
-	if execution.HasAssignedInput() {
-		_, err = tx.Exec(ctx, `INSERT INTO investigation_event (org_id, investigation_id, sequence, type, payload)
-			SELECT $1, $2, 1, $3, jsonb_build_object('text', $4::text)
-			WHERE `+slackInvestigationOwner+`
-			  AND NOT EXISTS (SELECT 1 FROM investigation_event WHERE org_id = $1 AND investigation_id = $2)`,
-			organization, execution.InvestigationID, int16(investigation.EventStarted),
-			"Reviewing this request and available evidence sources.")
-	}
 	return execution, err
 }
 
@@ -717,14 +709,7 @@ func finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org uuid.UUID, exe
 	if tag.RowsAffected() != 1 {
 		return ErrAgentLeaseLost
 	}
-	if !execution.HasAssignedInput() {
-		return nil
-	}
-	var payload investigation.EventPayload = investigation.FailedPayload(reason)
-	if ended == investigation.StatusConcluded {
-		payload = investigation.ConcludedPayload(*conclusion)
-	}
-	return appendSlackInvestigationEvent(ctx, tx, org, execution.InvestigationID, payload)
+	return nil
 }
 
 func revokeAgentExecution(ctx context.Context, tx pgx.Tx, org, conversationID, id, investigationID uuid.UUID) (found, changed bool, err error) {

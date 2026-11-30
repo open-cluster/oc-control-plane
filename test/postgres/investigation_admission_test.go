@@ -101,10 +101,6 @@ func TestInvestigationCancellationIsTerminalAttributedAndAudited(t *testing.T) {
 	if _, _, err := database.ClaimNextAgentExecution(context.Background(), time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
 		t.Fatalf("a worker claimed a terminal cancellation: %v", err)
 	}
-	activity, err := database.Events(t.Context(), organization, turn.InvestigationID, 0, 10)
-	if err != nil || len(activity) != 0 {
-		t.Fatalf("web cancellation produced redundant legacy events: %+v, %v", activity, err)
-	}
 	if _, err = database.CancelInvestigation(context.Background(), principal, organization,
 		turn.InvestigationID); !errors.Is(err, investigation.ErrAlreadyEnded) {
 		t.Fatalf("cancelling a terminal investigation = %v, want an explicit refusal", err)

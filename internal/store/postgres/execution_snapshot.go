@@ -88,7 +88,7 @@ func (p *Database) ChatExecutionSnapshot(ctx context.Context, viewer authz.Princ
 	}
 	_, maximum := session.Lifetimes()
 	return readExecutionSnapshot(pool.QueryRow(ctx, chatSnapshotQuery, org, conversationID, executionID,
-		viewer.UserID(), viewer.SessionID(), maximum), conversation.ErrUnknown)
+		viewer.UserID(), viewer.SessionID(), maximum), conversation.ErrUnknown, false)
 }
 
 func (p *Database) InvestigationExecutionSnapshot(ctx context.Context, org, id uuid.UUID) (execution.Snapshot, error) {
@@ -96,7 +96,7 @@ func (p *Database) InvestigationExecutionSnapshot(ctx context.Context, org, id u
 	if err != nil {
 		return execution.Snapshot{}, err
 	}
-	return readExecutionSnapshot(pool.QueryRow(ctx, investigationSnapshotQuery, org, id), investigation.ErrUnknown)
+	return readExecutionSnapshot(pool.QueryRow(ctx, investigationSnapshotQuery, org, id), investigation.ErrUnknown, false)
 }
 
 // SaveChatDraft publishes authorized provisional text without extending the worker's lease.
@@ -116,7 +116,7 @@ func (p *Database) SaveChatDraft(ctx context.Context, org uuid.UUID, execution A
 	})
 }
 
-func readExecutionSnapshot(row pgx.Row, unknown error) (execution.Snapshot, error) {
+func readExecutionSnapshot(row pgx.Row, unknown error, slackSource bool) (execution.Snapshot, error) {
 	var snapshot execution.Snapshot
 	var executionID, conversationID, investigationID uuid.NullUUID
 	var draft, text *string
@@ -141,7 +141,7 @@ func readExecutionSnapshot(row pgx.Row, unknown error) (execution.Snapshot, erro
 		snapshot.Message = &execution.CommittedMessage{Sequence: *sequence, Text: *text}
 	}
 	if pending != nil {
-		if role, ok := authz.ParseRole(pending.Role); ok && role.Grants(authz.ConversationWrite) {
+		if role, ok := authz.ParseRole(pending.Role); slackSource || (ok && role.Grants(authz.ConversationWrite)) {
 			snapshot.PendingInput = &pending.PendingInput
 		}
 	}
@@ -186,7 +186,7 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 		}
 		_, maximum := session.Lifetimes()
 		snapshot, err = readExecutionSnapshot(tx.QueryRow(ctx, chatSnapshotQuery, org, conversationID, executionID,
-			principal.UserID(), principal.SessionID(), maximum), conversation.ErrUnknown)
+			principal.UserID(), principal.SessionID(), maximum), conversation.ErrUnknown, false)
 		return err
 	})
 	return snapshot, err

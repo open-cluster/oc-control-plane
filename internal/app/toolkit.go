@@ -69,7 +69,8 @@ func (profile *ExecutionProfile) UseIntegrationTools(
 		}
 	}
 	var tools []tool.Tool
-	if execution.ConversationID != uuid.Nil && origin == nil {
+	if execution.ConversationID != uuid.Nil && (origin == nil || (profile.slackInteractivity &&
+		slices.Contains(scope.VerificationGrants, "chat:write"))) {
 		tools = append(tools, tool.AskUserTool())
 	}
 	for _, name := range slices.Sorted(maps.Keys(operations)) {

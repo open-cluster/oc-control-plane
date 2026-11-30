@@ -22,6 +22,7 @@ type vendorFake struct {
 	scopes    string
 	channels  string
 	authCalls int
+	reply     http.HandlerFunc
 
 	knownCode      string
 	team           string
@@ -68,7 +69,7 @@ func newVendorFake(t *testing.T, accepts string) *vendorFake {
 		func(writer http.ResponseWriter, request *http.Request) {
 			fake.mu.Lock()
 			accepted := request.Header.Get("Authorization") == "Bearer "+fake.accepts
-			scopes, channels := fake.scopes, fake.channels
+			scopes, channels, reply := fake.scopes, fake.channels, fake.reply
 			if request.URL.Path == "/auth.test" {
 				fake.authCalls++
 			}
@@ -86,6 +87,10 @@ func newVendorFake(t *testing.T, accepts string) *vendorFake {
 					`"user":"opencluster-bot","url":"https://acme.slack.com/"}`))
 			case request.URL.Path == "/conversations.list" && channels != "":
 				_, _ = writer.Write([]byte(channels))
+			case reply != nil && (strings.HasPrefix(request.URL.Path, "/chat.") || request.URL.Path == "/views.open"):
+				reply(writer, request)
+			case request.URL.Path == "/chat.postMessage" || request.URL.Path == "/chat.update":
+				_, _ = io.WriteString(writer, `{"ok":true,"ts":"1700000123.1"}`)
 			default:
 				t.Errorf("the fake vendor was asked for %q", request.URL.Path)
 				writer.WriteHeader(http.StatusNotFound)

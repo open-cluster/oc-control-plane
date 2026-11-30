@@ -23,6 +23,12 @@ func Definition(client *Client, installer *Installer) integrations.Definition {
 		},
 		Tools: tools(client),
 		Probe: func(ctx context.Context, input integrations.ProbeInput) integrations.Verification {
+			if input.ReplacingCredential && input.Integration.Installation != nil {
+				return integrations.Verification{
+					Status: integrations.StatusFailed,
+					Note:   "reconnect the Slack app to replace its installed credential",
+				}
+			}
 			return probe(ctx, client, input.Credential)
 		},
 		Connect: connect(installer, client),
