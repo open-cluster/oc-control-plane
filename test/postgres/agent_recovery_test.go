@@ -164,16 +164,23 @@ func TestAgentCoordinatorCommitsReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat := openConversation(t, database, org, "Persist a completed reply")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
+	principal := executionOwner(t, database, org)
+	incident := recordIncident(t, database, org, alertmanagerIntegration(t, database, org), "chat-context")
+	chat, err := database.OpenConversation(ctx, principal, org, conversation.NewConversation{
+		Source: conversation.SourceWeb, Title: "Persist a completed reply", IncidentID: incident,
+		CreatedBy: principal.UserID().String(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	const input = "What port is checkout using?"
 	const answer = "Checkout uses port 8443."
 	const nextInput = "Repeat the discovered port."
 	const nextAnswer = "8443."
 	admitted := make(chan storage.AgentExecution, 1)
 	disconnected := make(chan struct{})
-	principal := executionOwner(t, database, org)
 	clientID := uuid.New()
 	// The fixture admits through an actual request context. The worker belongs to the process.
 	accept := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +219,9 @@ func TestAgentCoordinatorCommitsReply(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil || bytes.Count(body, []byte(input)) != 1 || !bytes.Contains(body, []byte(`"stream":true`)) {
 			t.Errorf("expected a single accepted input on the native streaming path: %v", err)
+		}
+		if !bytes.Contains(body, []byte("Untrusted associated Incident context:")) {
+			t.Error("the admitted Chat lost its associated Incident context")
 		}
 		if number == 2 {
 			if !bytes.Contains(body, []byte(answer)) || bytes.Count(body, []byte(nextInput)) != 1 {
@@ -981,9 +991,21 @@ func startFixtureAgentWorker(t *testing.T, ctx context.Context, db *storage.Data
 }
 
 func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t *testing.T) {
-	database, org, _ := twoOrganizationsInOneDatabase(t)
+	database, org, other := twoOrganizationsInOneDatabase(t)
 	pool, err := poolForTest(database, org)
 	if err != nil {
+		t.Fatal(err)
+	}
+	integration := alertmanagerIntegration(t, database, org)
+	otherIntegration := alertmanagerIntegration(t, database, other)
+	incident := recordIncident(t, database, org, integration, "investigation-input")
+	// The legacy foreign key checks the Incident ID without checking its Organization.
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO alert_event (alert_event_id, org_id, integration_id, source_key, status,
+			title, summary, labels, started_at, updated_at, incident_id)
+		VALUES (gen_random_uuid(), $1, $2, 'local', 1, '', '', '{"fixture":"same-organization"}', now(), now(), $5),
+		       (gen_random_uuid(), $3, $4, 'foreign', 1, '', '', '{"fixture":"other-organization"}',
+		        now() + interval '1 second', now(), $5)`, org, integration, other, otherIntegration, incident); err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
@@ -992,7 +1014,7 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 	admit := func(subject string) (investigation.Investigation, uuid.UUID) {
 		t.Helper()
 		entity, err := database.CreateInvestigation(ctx, principal, org, investigation.NewInvestigation{
-			Subject: subject, WindowFrom: time.Now().Add(-time.Hour), WindowUntil: time.Now(),
+			Subject: subject, IncidentID: incident, WindowFrom: time.Now().Add(-time.Hour), WindowUntil: time.Now(),
 		}, 8)
 		if err != nil {
 			t.Fatal(err)
@@ -1004,8 +1026,16 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if input, err := database.AgentInvestigationInput(ctx, org, claim); err != nil ||
+		!strings.Contains(input, abandoned.Subject) || !strings.Contains(input, "same-organization") ||
+		strings.Contains(input, "other-organization") {
+		t.Fatalf("claimed Investigation did not load only its Organization's Incident context: %v", err)
+	}
 	if _, err = database.CancelInvestigation(ctx, principal, org, abandoned.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := database.AgentInvestigationInput(ctx, org, claim); !errors.Is(err, storage.ErrAgentLeaseLost) {
+		t.Fatalf("canceled Investigation could still read its input: %v", err)
 	}
 	if err := database.FinishAgentExecution(ctx, org, claim, storage.AgentExecutionCompleted, "",
 		&investigation.Conclusion{Status: investigation.Inconclusive, Summary: "stale"}, investigation.Usage{}); !errors.Is(err, storage.ErrAgentLeaseLost) {

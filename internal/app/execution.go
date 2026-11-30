@@ -180,13 +180,16 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		}
 		stream, err = runtime.ResumeReplyStream(runCtx)
 	} else {
-		loadInput := profile.Input
-		if loadInput == nil {
-			loadInput = func(ctx context.Context) (string, error) {
-				return db.AgentExecutionInput(ctx, org, execution)
-			}
+		var input string
+		var inputErr error
+		switch {
+		case profile.Input != nil:
+			input, inputErr = profile.Input(runCtx)
+		case execution.InvestigationID != uuid.Nil:
+			input, inputErr = db.AgentInvestigationInput(runCtx, org, execution)
+		default:
+			input, inputErr = db.AgentChatInput(runCtx, org, execution)
 		}
-		input, inputErr := loadInput(runCtx)
 		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) {
 			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 		}

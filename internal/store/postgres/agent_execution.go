@@ -457,20 +457,6 @@ func (p *Database) RenewAgentExecution(ctx context.Context, org uuid.UUID, execu
 	})
 }
 
-func (p *Database) AgentExecutionInput(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
-	var text string
-	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		if execution.ConversationID != uuid.Nil {
-			return tx.QueryRow(ctx, `SELECT text FROM conversation_message
-				WHERE org_id = $1 AND conversation_id = $2 AND sequence = $3`,
-				org, execution.ConversationID, execution.MessageSequence).Scan(&text)
-		}
-		return tx.QueryRow(ctx, `SELECT subject FROM investigation WHERE org_id = $1 AND investigation_id = $2`,
-			org, execution.InvestigationID).Scan(&text)
-	})
-	return text, err
-}
-
 // AuthorizeInvestigationReport checks current authority before generating a Conclusion.
 func (p *Database) AuthorizeInvestigationReport(ctx context.Context, org uuid.UUID, execution AgentExecution) error {
 	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {

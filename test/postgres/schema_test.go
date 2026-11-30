@@ -115,6 +115,7 @@ func TestIssue150MigrationConvertsSupportedRetainedData(t *testing.T) {
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
 		"0023_retire_assigned_investigations",
+		"0024_remove_assigned_message_index",
 	}) {
 		t.Fatalf("applied migrations = %v", applied)
 	}
@@ -435,6 +436,7 @@ func TestCleanupMigrationValidatesAndConvertsPostmortemReviewers(t *testing.T) {
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
 		"0023_retire_assigned_investigations",
+		"0024_remove_assigned_message_index",
 	}) {
 		t.Fatalf("repaired reviewer migration applied %v: %v", applied, err)
 	}
@@ -806,8 +808,11 @@ func TestAssignedInvestigationCutoverRequiresDrainAndPreservesNativeCheckpoints(
 	if _, err = conn.Exec(ctx, "UPDATE slack_reply SET status = 3 WHERE org_id = $1 AND reply_id = $2", org, assigned); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = database.Migrate(ctx); err != nil {
-		t.Fatal(err)
+	applied, err := database.Migrate(ctx)
+	if err != nil || !reflect.DeepEqual(applied, []string{
+		"0023_retire_assigned_investigations", "0024_remove_assigned_message_index",
+	}) {
+		t.Fatalf("drained cutover applied %v: %v", applied, err)
 	}
 	var old, chat, browser bool
 	if err = conn.QueryRow(ctx, `
@@ -864,6 +869,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		"0020_agent_execution_waiting",
 		"0021_remove_agent_execution_waiting",
 		"0023_retire_assigned_investigations",
+		"0024_remove_assigned_message_index",
 	}) {
 		t.Fatalf("fresh migration applied %v, want every schema migration", applied)
 	}
@@ -946,6 +952,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		`SELECT to_regclass('session') IS NOT NULL`,
 		`SELECT to_regclass('webhook_delivery') IS NOT NULL`,
 		`SELECT to_regclass('slack_message_work') IS NOT NULL`,
+		`SELECT to_regclass('conversation_message_assigned_idx') IS NULL`,
 		`SELECT to_regclass('webhook_job') IS NULL`,
 		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns
 		 WHERE table_schema = 'public' AND table_name = 'webhook_delivery' AND column_name = 'request_id')`,

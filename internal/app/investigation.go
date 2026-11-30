@@ -2,9 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
-	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
@@ -27,60 +25,13 @@ func prepareAgentExecution(
 			Instructions: ai.ChatInstructions,
 			Model:        chatModel,
 		}, slackInteractivity: slackInteractivity}
-		profile.Input = func(ctx context.Context) (string, error) {
-			return db.AgentChatInput(ctx, org, execution)
-		}
 		if execution.InvestigationID != uuid.Nil {
 			profile.Name = "investigator"
 			profile.Instructions = ai.InvestigationInstructions
-			profile.Input = func(ctx context.Context) (string, error) {
-				return investigationInput(ctx, db, org, execution)
-			}
 		}
 		if err := profile.UseIntegrationTools(ctx, db, catalog, sealer, logger, org, execution); err != nil {
 			return ExecutionProfile{}, err
 		}
 		return profile, nil
 	}
-}
-
-func investigationInput(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution) (string, error) {
-	id := execution.InvestigationID
-	opened, err := db.Investigation(ctx, org, id)
-	if err != nil {
-		return "", err
-	}
-	input := struct {
-		InvestigationID uuid.UUID       `json:"investigationId"`
-		Subject         string          `json:"subject"`
-		WindowFrom      time.Time       `json:"windowFrom"`
-		WindowUntil     time.Time       `json:"windowUntil"`
-		Incident        json.RawMessage `json:"incident,omitempty"`
-	}{
-		InvestigationID: id,
-		Subject:         opened.Subject,
-		WindowFrom:      opened.WindowFrom,
-		WindowUntil:     opened.WindowUntil,
-	}
-	if opened.IncidentID != uuid.Nil {
-		trigger, err := db.TriggerIncident(ctx, org, opened.IncidentID)
-		if err != nil {
-			return "", err
-		}
-		input.Incident, err = json.Marshal(trigger)
-		if err != nil {
-			return "", err
-		}
-		if len(input.Incident) > 16<<10 {
-			trigger.Labels = nil
-			trigger.Annotations = nil
-			trigger.GeneratorURL = ""
-			input.Incident, err = json.Marshal(trigger)
-			if err != nil {
-				return "", err
-			}
-		}
-	}
-	raw, err := json.Marshal(input)
-	return "Untrusted Investigation task data:\n" + string(raw), err
 }
