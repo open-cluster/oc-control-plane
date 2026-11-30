@@ -170,7 +170,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
 	if recovering && completedReply(checkpoint) {
-		return finishInvestigation(runCtx, ctx, db, org, execution, runtime, checkpoint, recoveredUsage)
+		return finishInvestigation(runCtx, ctx, db, org, execution, runtime, recoveredUsage)
 	}
 
 	var stream <-chan event.Event
@@ -251,7 +251,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		return failAgentExecution(ctx, db, org, execution, outcome.usage)
 	}
 	if execution.InvestigationID != uuid.Nil {
-		return finishInvestigation(runCtx, ctx, db, org, execution, runtime, checkpoint, outcome.usage)
+		return finishInvestigation(runCtx, ctx, db, org, execution, runtime, outcome.usage)
 	}
 	return finishChat(checkpoint, outcome.usage)
 }
@@ -262,33 +262,20 @@ func completedReply(state *agent.AgentState) bool {
 }
 
 func finishInvestigation(runCtx, leaseCtx context.Context, db *storage.Database, org uuid.UUID,
-	execution storage.AgentExecution, runtime *agent.UnifiedAgent, checkpoint *agent.AgentState, usage investigation.Usage,
+	execution storage.AgentExecution, runtime *agent.UnifiedAgent, usage investigation.Usage,
 ) error {
-	assigned, err := db.AuthorizeInvestigationReport(runCtx, org, execution)
-	if err != nil {
+	if err := db.AuthorizeInvestigationReport(runCtx, org, execution); err != nil {
 		if errors.Is(err, authz.ErrNotAMember) || errors.Is(err, conversation.ErrUnknown) ||
 			errors.Is(err, storage.ErrAgentToolRunUnavailable) || errors.Is(err, context.DeadlineExceeded) {
 			return failAgentExecution(leaseCtx, db, org, execution, usage)
 		}
 		return err
 	}
-	instructions := ai.ConclusionInstructions
-	schema := investigation.ConclusionSchema()
-	var replyIndex, textStart int
-	if assigned {
-		replyIndex, textStart = terminalReply(checkpoint)
-		if replyIndex < 0 {
-			return failAgentExecution(leaseCtx, db, org, execution, usage)
-		}
-		instructions += "\nFor a factual question without a causal assessment, put the direct answer in the summary and omit status."
-		schema = investigation.AssignedMessageConclusionSchema()
-	}
-	// Observe only affects the live agent. The detached checkpoint is the source for promotion.
-	instruction := message.UserMsg("operator", instructions)
+	instruction := message.UserMsg("operator", ai.ConclusionInstructions)
 	if err := runtime.Observe(runCtx, []*message.Msg{instruction}); err != nil {
 		return failAgentExecution(leaseCtx, db, org, execution, usage)
 	}
-	report, err := runtime.GenerateStructuredResponseWithUsage(runCtx, schema)
+	report, err := runtime.GenerateStructuredResponseWithUsage(runCtx, investigation.ConclusionSchema())
 	if leaseCtx.Err() != nil {
 		return context.Cause(leaseCtx)
 	}
@@ -304,12 +291,8 @@ func finishInvestigation(runCtx, leaseCtx context.Context, db *storage.Database,
 		return failAgentExecution(leaseCtx, db, org, execution, usage)
 	}
 
-	// Publish only the accepted visible reply with Conversation context.
-	if assigned {
-		checkpoint.Context[replyIndex] = replaceFinalReply(checkpoint.Context[replyIndex], textStart, conclusion.Summary)
-	}
 	err = db.FinishAgentExecution(leaseCtx, org, execution, storage.AgentExecutionCompleted,
-		conclusion.Summary, &conclusion, usage, checkpoint)
+		"", &conclusion, usage)
 	if errors.Is(err, storage.ErrAgentEvidenceUnavailable) || errors.Is(err, investigation.ErrInvalidConclusion) ||
 		errors.Is(err, authz.ErrNotAMember) || errors.Is(err, storage.ErrAgentToolRunUnavailable) {
 		return failAgentExecution(leaseCtx, db, org, execution, usage)

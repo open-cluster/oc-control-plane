@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
+	"github.com/sirupsen/logrus"
 
 	"github.com/open-cluster/oc-control-plane/internal/ai"
 	"github.com/open-cluster/oc-control-plane/internal/config"
@@ -83,6 +84,8 @@ func Run(
 	}()
 
 	logger := telemetry.Logger
+	// AgentScope's default stderr logger can include provider payloads.
+	logrus.SetOutput(io.Discard)
 	logger.Info("OpenCluster starting",
 		slog.String("version", version),
 		slog.String("service", defaultServiceName))

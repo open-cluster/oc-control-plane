@@ -17,7 +17,7 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func TestConversationAndInvestigationStatusesFollowAssignmentUntilRecovery(t *testing.T) {
+func TestInvestigationStatusFollowsTheExecutionLeaseThroughRecovery(t *testing.T) {
 	ctx := context.Background()
 	agent := &blockingModel{started: make(chan uuid.UUID, 1)}
 	plane, _ := agentPlane(t, agent)
@@ -27,27 +27,14 @@ func TestConversationAndInvestigationStatusesFollowAssignmentUntilRecovery(t *te
 	case <-time.After(10 * time.Second):
 		t.Fatal("worker did not claim the first turn")
 	}
-	conversation, id := plane.openConversation(t, "assignment lifecycle", "second question")
+	_, id := plane.openConversation(t, "Investigation lifecycle", "second question")
 	assertStatus := func(want string) {
 		t.Helper()
-		for _, path := range []string{"/investigations/" + id, "/conversations/" + conversation + "/turns"} {
-			status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
-			if status != http.StatusOK {
-				t.Fatalf("reading %s = %d: %s", path, status, body)
-			}
-			var read struct {
-				Status string `json:"status"`
-				Turns  []struct {
-					Status string `json:"status"`
-				} `json:"turns"`
-			}
-			decodeInto(t, body, &read)
-			if len(read.Turns) == 1 {
-				read.Status = read.Turns[0].Status
-			}
-			if read.Status != want {
-				t.Fatalf("%s status = %q, want %q: %s", path, read.Status, want, body)
-			}
+		status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+id, nil)
+		var read struct{ Status string }
+		decodeInto(t, body, &read)
+		if status != http.StatusOK || read.Status != want {
+			t.Fatalf("Investigation status = %d %q, want %q: %s", status, read.Status, want, body)
 		}
 	}
 	assertStatus("queued")
@@ -88,15 +75,14 @@ func TestConversationTurnsPaginateAndRejectInvalidQueries(t *testing.T) {
 		cfg.ModelProvider, cfg.ModelName, cfg.ModelAPIKey = "openrouter", "z-ai/glm-4.7", "scripted-model-key"
 	}, app.Options{Model: concludingModel{}})
 	plane := &integrationPlane{controlPlane: running, api: address, intake: address}
-	id, first := plane.openConversation(t, "paginated conversation", "first question")
-	plane.awaitInvestigation(t, first)
+	id, _ := plane.openConversation(t, "paginated conversation", "")
+	first := plane.seedHistoricalTurn(t, id, "first question")
 	path := plane.base(surfaceOrg) + "/conversations/" + id
 	if status, body := plane.call(t, http.MethodPost, path+"/messages",
 		map[string]string{"clientMessageId": uuid.NewString(), "text": "continue"}); status != http.StatusConflict {
 		t.Fatalf("admitting Chat on a legacy Conversation = %d: %s", status, body)
 	}
-	second := plane.seedLegacyTurn(t, id, "second question")
-	plane.awaitInvestigation(t, second)
+	second := plane.seedHistoricalTurn(t, id, "second question")
 	status, body := plane.call(t, http.MethodGet, path+"/turns?limit=1", nil)
 	if status != http.StatusOK {
 		t.Fatalf("first page = %d: %s", status, body)

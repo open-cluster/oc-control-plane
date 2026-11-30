@@ -49,26 +49,10 @@ func agentToolScope(
 			Scan(&window.From, &window.Until, &automatic, &requester); err != nil {
 			return window, nil, err
 		}
-		if !execution.HasAssignedInput() {
-			if automatic {
-				return window, nil, nil
-			}
-			return window, nil, authorizeAgentActors(ctx, tx, org, authz.InvestigationOpen, []string{requester.UUID.String()})
+		if automatic {
+			return window, nil, nil
 		}
-		origin, err := conversationOrigin(ctx, tx, org, execution.investigationConversationID, true)
-		if errors.Is(err, errConversationOrigin) {
-			return window, nil, ErrAgentToolRunUnavailable
-		}
-		if err != nil || origin != nil {
-			return window, origin, err
-		}
-		var authors []string
-		if err := tx.QueryRow(ctx, `SELECT array_agg(DISTINCT author_id) FROM conversation_message
-			WHERE org_id = $1 AND conversation_id = $2 AND investigation_id = $3 AND role = $4`,
-			org, execution.investigationConversationID, execution.InvestigationID, int16(conversation.RoleUser)).Scan(&authors); err != nil {
-			return window, nil, err
-		}
-		return window, nil, authorizeAgentActors(ctx, tx, org, authz.ConversationWrite, authors)
+		return window, nil, authorizeAgentActor(ctx, tx, org, authz.InvestigationOpen, requester.UUID.String())
 	}
 	var author, providerMessage string
 	if err := tx.QueryRow(ctx, `
@@ -90,46 +74,28 @@ func agentToolScope(
 	if err != nil || origin != nil {
 		return window, origin, err
 	}
-	return window, nil, authorizeAgentActors(ctx, tx, org, authz.ConversationWrite, []string{author})
+	return window, nil, authorizeAgentActor(ctx, tx, org, authz.ConversationWrite, author)
 }
 
-func authorizeAgentActors(ctx context.Context, tx pgx.Tx, org uuid.UUID, allowed authz.Permission, authors []string) error {
-	if len(authors) == 0 {
+func authorizeAgentActor(ctx context.Context, tx pgx.Tx, org uuid.UUID, allowed authz.Permission, author string) error {
+	user, err := uuid.Parse(author)
+	if err != nil || user == uuid.Nil {
 		return authz.ErrNotAMember
 	}
-	users := make([]uuid.UUID, 0, len(authors))
-	for _, author := range authors {
-		user, err := uuid.Parse(author)
-		if err != nil || user == uuid.Nil {
-			return authz.ErrNotAMember
-		}
-		users = append(users, user)
-	}
-	rows, err := tx.Query(ctx, `
+	var name string
+	err = tx.QueryRow(ctx, `
 		SELECT membership.role FROM organization_membership membership
 		  JOIN app_user person ON person.user_id = membership.user_id
-		 WHERE membership.org_id = $1 AND membership.user_id = ANY($2::uuid[]) AND person.disabled_at IS NULL
-		 ORDER BY membership.user_id FOR SHARE OF membership, person`, org, users)
+		 WHERE membership.org_id = $1 AND membership.user_id = $2 AND person.disabled_at IS NULL
+		   FOR SHARE OF membership, person`, org, user).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return authz.ErrNotAMember
+	}
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	count := 0
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return err
-		}
-		role, known := authz.ParseRole(name)
-		if !known || !role.Grants(allowed) {
-			return authz.ErrNotAMember
-		}
-		count++
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if count != len(users) {
+	role, known := authz.ParseRole(name)
+	if !known || !role.Grants(allowed) {
 		return authz.ErrNotAMember
 	}
 	return nil

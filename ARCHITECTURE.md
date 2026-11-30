@@ -27,7 +27,7 @@ The following path is the primary product walkthrough.
 4. **Conversation and Investigation** have independent lifecycles. Web and Slack Messages
    enter shared Chat execution without opening an Investigation. Chat checkpoints preserve
    context across replies. Alert-triggered and explicitly requested Investigations own
-   independent execution checkpoints. Previously accepted assigned turns can still finish.
+   independent execution checkpoints. Historical turns remain readable.
 5. **AgentScope** selects reads from a Toolkit built from current authorization and
    verified Integration capabilities. OpenCluster checks current access on Tool admission.
    Tool arguments carry provider-specific input and an optional purpose.
@@ -43,18 +43,16 @@ The following path is the primary product walkthrough.
    authorized incremental reply text.
 9. **Conclusion** generation uses a buffered structured request after the native
    investigative reply completes. OpenCluster validates and commits the Conclusion under
-   the execution lease. Only previously accepted assigned turns retain the legacy reply
-   and checkpoint promotion path. Chat commits its assistant Message and Conversation
-   checkpoint without generating a Conclusion.
+   the execution lease. Chat commits its assistant Message and Conversation checkpoint
+   together.
 10. **Cited Findings** refer to successful Tool Runs. Causal Findings state a mechanism.
     New citations use Tool Run UUIDs. Historical ordinal links continue to resolve while
     their evidence is retained. Investigation details report unavailable evidence separately
     from the limitations recorded in the Conclusion.
 11. **Action Proposals** contain a title, rationale, verification step, and optional
     evidence citations. They are recommendations for the operator.
-12. **Delivery** exposes the structured Conclusion through the Investigation API. Slack uses
-    Chat for new replies and finishes outstanding deliveries for previously accepted
-    assigned Investigations.
+12. **Delivery** exposes the structured Conclusion through the Investigation API. Slack
+    delivers Chat progress and the committed reply under its own lease.
 
 ## Postmortem workflow
 

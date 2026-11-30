@@ -40,11 +40,11 @@ func TestInvestigationDoesNotManufactureAConversationReply(t *testing.T) {
 		ConclusionStatus string
 	}
 	decodeInto(t, plane.awaitInvestigation(t, turn), &result)
-	if result.Status != "failed" || model.reports.Load() != 0 {
-		t.Fatalf("assigned turn without a native assistant Message ended as %q after %d report requests", result.Status, model.reports.Load())
+	if result.Status != "concluded" || result.ConclusionStatus != "inconclusive" || model.reports.Load() != 1 {
+		t.Fatalf("linked Investigation ended as %q with assessment %q after %d report requests", result.Status, result.ConclusionStatus, model.reports.Load())
 	}
 	status, replay := plane.call(t, http.MethodGet, base+"/investigations/"+turn+"/events", nil)
-	if status != http.StatusOK || !strings.Contains(replay, `"status":"failed"`) {
+	if status != http.StatusOK || !strings.Contains(replay, `"status":"completed"`) {
 		t.Fatalf("unexpected terminal replay (%d): %s", status, replay)
 	}
 	status, body := plane.call(t, http.MethodGet, base+"/conversations/"+conversationID+"/messages", nil)
@@ -52,8 +52,8 @@ func TestInvestigationDoesNotManufactureAConversationReply(t *testing.T) {
 		Messages []struct{ Role string } `json:"items"`
 	}
 	decodeInto(t, body, &detail)
-	if status != http.StatusOK || len(detail.Messages) != 1 || detail.Messages[0].Role != "user" {
-		t.Fatalf("failed turn changed visible Messages (%d): %s", status, body)
+	if status != http.StatusOK || len(detail.Messages) != 0 {
+		t.Fatalf("linked Investigation changed visible Messages (%d): %s", status, body)
 	}
 
 	incident := plane.openIncident(t, "CheckoutUnavailable", "empty-native-reply")
@@ -66,7 +66,7 @@ func TestInvestigationDoesNotManufactureAConversationReply(t *testing.T) {
 		t.Fatalf("expected one autonomous Investigation (%d): %s", status, body)
 	}
 	decodeInto(t, plane.awaitInvestigation(t, listed.Items[0].ID), &result)
-	if result.Status != "concluded" || result.ConclusionStatus != "inconclusive" || model.reports.Load() != 1 {
+	if result.Status != "concluded" || result.ConclusionStatus != "inconclusive" || model.reports.Load() != 2 {
 		t.Fatalf("autonomous Investigation ended as %q with assessment %q after %d report requests",
 			result.Status, result.ConclusionStatus, model.reports.Load())
 	}

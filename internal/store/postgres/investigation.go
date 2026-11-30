@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
-	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
@@ -275,31 +274,6 @@ func cancelInvestigationWork(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) 
 		       cancel_requested_at = coalesce(cancel_requested_at, now())
 		 WHERE org_id = $1 AND investigation_id = $2 AND status IN (0, 1)`, org, id); err != nil {
 		return fmt.Errorf("cancelling Investigation-owned Relay work: %w", err)
-	}
-	return nil
-}
-
-func insertInvestigationReply(ctx context.Context, transaction pgx.Tx, organization, conversationID, id uuid.UUID, assistantReply string) error {
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO conversation_message
-		    (conversation_id, org_id, sequence, role, author_id, author_name,
-		     text, investigation_id, window_from, window_until)
-		SELECT turn.conversation_id, turn.org_id,
-		       coalesce((SELECT max(sequence) FROM conversation_message message
-		                  WHERE message.org_id = turn.org_id
-		                    AND message.conversation_id = turn.conversation_id), 0) + 1,
-		       $3, '', '', $4, turn.investigation_id, turn.window_from, turn.window_until
-		  FROM investigation turn
-		 WHERE turn.investigation_id = $1 AND turn.org_id = $2
-		   AND turn.conversation_id IS NOT NULL`,
-		id, organization, int16(conversation.RoleAssistant), assistantReply); err != nil {
-		return fmt.Errorf("recording an assistant Message: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE conversation
-		   SET last_activity_at = now()
-		 WHERE conversation_id = $1 AND org_id = $2`, conversationID, organization); err != nil {
-		return fmt.Errorf("stamping a completed Conversation: %w", err)
 	}
 	return nil
 }

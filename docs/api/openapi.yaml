@@ -3534,7 +3534,7 @@ components:
             - supported_explanation
             - inconclusive
             - answer_only
-          description: Assessment outcome. Omitted for an unassessed factual Conversation reply. verified_cause and answer_only are historical values.
+          description: Assessment outcome. Historical unassessed reports can omit it. verified_cause and answer_only are historical values.
         summary:
           type: string
           minLength: 1

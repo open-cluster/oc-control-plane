@@ -1,17 +1,6 @@
 package investigation
 
-import (
-	"time"
-
-	"github.com/google/uuid"
-)
-
-type AssignedMessage struct {
-	Sequence  int64     `json:"sequence"`
-	Author    string    `json:"author"`
-	CreatedAt time.Time `json:"createdAt"`
-	Text      string    `json:"text"`
-}
+import "github.com/google/uuid"
 
 type ConversationOrigin struct {
 	IntegrationID uuid.UUID

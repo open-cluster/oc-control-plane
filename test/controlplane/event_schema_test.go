@@ -18,6 +18,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 
 	"github.com/open-cluster/oc-control-plane/internal/app"
@@ -178,6 +179,12 @@ func TestLiveToolCompletionMatchesSerializedSchema(t *testing.T) {
 }
 
 func TestFailedEventMatchesSerializedSchema(t *testing.T) {
+	sdkLogger := logrus.StandardLogger()
+	originalOutput := sdkLogger.Out
+	var sdkLogs syncBuffer
+	sdkLogger.SetOutput(&sdkLogs)
+	t.Cleanup(func() { sdkLogger.SetOutput(originalOutput) })
+
 	address := freeAddress(t)
 	running := startControlPlaneRunning(t, func(cfg *config.Config) {
 		cfg.HTTPListenAddress = address
@@ -193,6 +200,9 @@ func TestFailedEventMatchesSerializedSchema(t *testing.T) {
 	events := assertSerializedSnapshots(t, body)
 	if events[len(events)-1]["status"] != "failed" {
 		t.Fatal("no failed ending validated")
+	}
+	if sdkLogs.String() != "" {
+		t.Fatal("AgentScope bypassed the structured process log on model failure")
 	}
 }
 

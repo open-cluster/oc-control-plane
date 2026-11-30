@@ -10,35 +10,17 @@ import (
 )
 
 const (
-	methodStopStream  = "chat.stopStream"
 	methodPostMessage = "chat.postMessage"
 	methodUpdate      = "chat.update"
 )
 
-var unavailableCodes = map[string]bool{
-	"unknown_method":         true,
-	"method_not_supported":   true,
-	"method_deprecated":      true,
-	"missing_scope":          true,
-	"not_allowed_token_type": true,
-}
-
-type Stream struct {
-	Channel string
-	Thread  string
-	TS      string
-	Native  bool
-}
-
-func (s Stream) Held() bool { return s.TS != "" }
-
-func (c *Client) PostReply(ctx context.Context, token string, reply Stream, text, action string) (string, error) {
+func (c *Client) PostReply(ctx context.Context, token, channel, thread, text, action string) (string, error) {
 	form, err := replyForm(text, action)
 	if err != nil {
 		return "", errors.Join(errRequestNotSent, err)
 	}
-	form.Set("channel", reply.Channel)
-	form.Set("thread_ts", reply.Thread)
+	form.Set("channel", channel)
+	form.Set("thread_ts", thread)
 	form.Set("mrkdwn", "false")
 	form.Set("unfurl_links", "false")
 	form.Set("unfurl_media", "false")
@@ -52,15 +34,13 @@ func (c *Client) PostReply(ctx context.Context, token string, reply Stream, text
 	return posted.TS, nil
 }
 
-func (c *Client) UpdateReply(
-	ctx context.Context, token string, stream Stream, text, action string,
-) error {
+func (c *Client) UpdateReply(ctx context.Context, token, channel, messageTS, text, action string) error {
 	form, err := replyForm(text, action)
 	if err != nil {
 		return err
 	}
-	form.Set("channel", stream.Channel)
-	form.Set("ts", stream.TS)
+	form.Set("channel", channel)
+	form.Set("ts", messageTS)
 	form.Set("parse", "full")
 	_, err = c.write(ctx, token, methodUpdate, form)
 	return err
@@ -131,21 +111,6 @@ func appendTextBlocks(blocks []block, text string) []block {
 	return blocks
 }
 
-func (c *Client) StopStream(ctx context.Context, token string, stream Stream) error {
-	if !stream.Native {
-		return nil
-	}
-	_, err := c.write(ctx, token, methodStopStream, url.Values{
-		"channel": {stream.Channel},
-		"ts":      {stream.TS},
-	})
-	var refusal *APIError
-	if isUnavailable(err) || (errors.As(err, &refusal) && refusal.Code == "message_not_in_streaming_state") {
-		return nil
-	}
-	return err
-}
-
 func postDefinitelyRejected(err error) bool {
 	if errors.Is(err, ErrRateLimited) {
 		return true
@@ -167,11 +132,6 @@ func postDefinitelyRejected(err error) bool {
 var replyEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 func plainReplyText(text string) string { return replyEscaper.Replace(text) }
-
-func isUnavailable(err error) bool {
-	var refusal *APIError
-	return errors.As(err, &refusal) && unavailableCodes[refusal.Code]
-}
 
 type written struct {
 	TS      string `json:"ts"`

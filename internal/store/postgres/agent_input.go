@@ -244,7 +244,7 @@ func (p *Database) AnswerChatInput(
 		if err != nil {
 			return err
 		}
-		if err := authorizeAgentActors(ctx, tx, org, authz.ConversationWrite, []string{principal.UserID().String()}); err != nil {
+		if err := authorizeAgentActor(ctx, tx, org, authz.ConversationWrite, principal.UserID().String()); err != nil {
 			return err
 		}
 		var now time.Time

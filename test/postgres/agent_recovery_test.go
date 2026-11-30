@@ -98,14 +98,10 @@ func TestAgentRecoveryKeepsLastCompletedConversation(t *testing.T) {
 	}
 }
 
-func TestSlackChatStartsAfterLegacyInvestigationButStartsWithFreshContext(t *testing.T) {
+func TestSlackChatRestoresNativeContextAndRechecksInstallation(t *testing.T) {
 	database, org, _ := twoOrganizationsInOneDatabase(t)
 	ctx := t.Context()
 	integration, err := connectSlack(t, database, org, "Slack", slackInstallation("TCUTOVER"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := poolForTest(database, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,70 +117,14 @@ func TestSlackChatStartsAfterLegacyInvestigationButStartsWithFreshContext(t *tes
 		return outcome.Conversation
 	}
 	conversationID := accept("1.0")
-	legacy, oldExecution := uuid.New(), uuid.New()
-	if _, err := pool.Exec(ctx, `DELETE FROM slack_reply
-		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL`, org, conversationID); err != nil {
-		t.Fatal(err)
-	}
-	_, err = pool.Exec(ctx, `WITH removed AS (
-		DELETE FROM agent_execution WHERE org_id = $1 AND conversation_id = $2 RETURNING org_id
-	), opened AS (
-		INSERT INTO investigation (org_id, investigation_id, conversation_id, turn, subject, window_from, window_until)
-		SELECT org_id, $3::uuid, $2, 1, 'Old turn', now() - interval '1 hour', now() FROM removed
-		RETURNING org_id, investigation_id
-	), assigned AS (
-		UPDATE conversation_message SET investigation_id = opened.investigation_id FROM opened
-		WHERE conversation_message.org_id = opened.org_id AND conversation_id = $2 AND sequence = 1
-	)
-	INSERT INTO agent_execution (org_id, execution_id, investigation_id)
-	SELECT org_id, $4, investigation_id FROM opened`, org, conversationID, legacy, oldExecution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old, err := database.ClaimAgentExecution(ctx, org, oldExecution, time.Minute)
-	if err != nil || !old.HasAssignedInput() {
-		t.Fatalf("legacy claim = %+v, %v", old, err)
-	}
-	state := &agent.AgentState{SchemaVersion: agent.StateSchemaVersion, SessionID: old.SessionID(), Summary: "Legacy Investigation context"}
-	if _, err := pool.Exec(ctx, `INSERT INTO agent_checkpoint (org_id, session_id, conversation_id, committed, state)
-		VALUES ($1, $2, $3, true, $4)`, org, old.SessionID(), conversationID, state); err != nil {
-		t.Fatal(err)
-	}
-	state.Summary = "Active legacy turn"
-	oldSaver := database.AgentStateSaver(org, old)
-	if err := oldSaver.SaveState(ctx, old.SessionID(), state); err != nil {
-		t.Fatal(err)
-	}
-	accept("2.0")
-	var chatID uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT execution_id FROM agent_execution
-		WHERE org_id = $1 AND conversation_id = $2`, org, conversationID).Scan(&chatID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.ClaimAgentExecution(ctx, org, chatID, time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
-		t.Fatalf("native Chat claimed while a legacy reply owns the thread: %v", err)
-	}
-	if restored, writer, err := oldSaver.Restore(ctx); err != nil || writer != old.ID || restored.Summary != state.Summary {
-		t.Fatalf("legacy checkpoint changed during cutover: %v, %s, %v", restored, writer, err)
-	}
-	conclusion := investigation.Conclusion{Status: investigation.Inconclusive, Summary: "Legacy reply"}
-	if err := database.FinishAgentExecution(ctx, org, old, storage.AgentExecutionCompleted, conclusion.Summary, &conclusion,
-		investigation.Usage{}, state); err != nil {
-		t.Fatal(err)
-	}
-	var legacySummary string
-	if err := pool.QueryRow(ctx, `SELECT state->>'summary' FROM agent_checkpoint
-		WHERE org_id = $1 AND conversation_id = $2 AND committed`, org, conversationID).Scan(&legacySummary); err != nil || legacySummary != state.Summary {
-		t.Fatalf("legacy checkpoint was not promoted: %q, %v", legacySummary, err)
-	}
-	first, err := database.ClaimAgentExecution(ctx, org, chatID, time.Minute)
+	_, first, err := database.ClaimNextAgentExecution(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if restored, writer, err := database.AgentStateSaver(org, first).Restore(ctx); err != nil || writer != uuid.Nil || restored != nil {
-		t.Fatalf("first native Chat restored legacy state: %v, %s, %v", restored, writer, err)
+		t.Fatalf("first Slack Chat restored prior state: %v, %s, %v", restored, writer, err)
 	}
-	state = &agent.AgentState{SchemaVersion: agent.StateSchemaVersion, SessionID: first.SessionID(), Summary: "Native Chat context"}
+	state := &agent.AgentState{SchemaVersion: agent.StateSchemaVersion, SessionID: first.SessionID(), Summary: "Native Chat context"}
 	if err := database.FinishAgentExecution(ctx, org, first, storage.AgentExecutionCompleted, "Native reply", nil, investigation.Usage{}, state); err != nil {
 		t.Fatal(err)
 	}

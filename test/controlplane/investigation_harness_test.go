@@ -27,8 +27,7 @@ func (bufferedModel) CountTokens([]*message.Msg, []model.ToolSchema) int { retur
 
 type concludingModel struct {
 	bufferedModel
-	prompts       chan<- []*message.Msg
-	factualAnswer string
+	prompts chan<- []*message.Msg
 }
 
 func (m concludingModel) Chat(_ context.Context, prompt []*message.Msg, opts ...model.CallOption) (*model.ChatResponse, error) {
@@ -40,9 +39,6 @@ func (m concludingModel) Chat(_ context.Context, prompt []*message.Msg, opts ...
 			}
 		}
 		return investigationRecap(), nil
-	}
-	if m.factualAnswer != "" {
-		return reportResponse(investigation.Conclusion{Summary: m.factualAnswer})
 	}
 	return reportResponse(investigation.Conclusion{
 		Status:  investigation.Inconclusive,
@@ -165,11 +161,18 @@ func (p *integrationPlane) openConversation(t *testing.T, subject, message strin
 	if message == "" {
 		return opened.ID, ""
 	}
-	return opened.ID, p.seedLegacyTurn(t, opened.ID, message)
+	status, answer = p.call(t, http.MethodPost, p.base(surfaceOrg)+"/investigations",
+		map[string]string{"conversationId": opened.ID, "question": message},
+		http.Header{"Idempotency-Key": {uuid.NewString()}})
+	if status != http.StatusAccepted {
+		t.Fatalf("opening linked Investigation = %d: %s", status, answer)
+	}
+	var investigation struct{ ID string }
+	decodeInto(t, answer, &investigation)
+	return opened.ID, investigation.ID
 }
 
-// seedLegacyTurn reproduces a record admitted before the web Chat cutover.
-func (p *integrationPlane) seedLegacyTurn(t *testing.T, id, question string) string {
+func (p *integrationPlane) seedHistoricalTurn(t *testing.T, id, question string) string {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, p.databaseDSN)
@@ -183,24 +186,25 @@ func (p *integrationPlane) seedLegacyTurn(t *testing.T, id, question string) str
 			WHERE org_id = $1 AND conversation_id = $2`, surfaceOrg, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO investigation (org_id, investigation_id, conversation_id, turn, subject, window_from, window_until)
+		if _, err := tx.Exec(ctx, `INSERT INTO investigation
+			(org_id, investigation_id, conversation_id, turn, subject, window_from, window_until, status, concluded_at, conclusion)
 			SELECT c.org_id, $3, c.conversation_id,
 			       (SELECT coalesce(max(turn), 0) + 1 FROM investigation WHERE org_id = $1 AND conversation_id = $2),
-			       c.title, now() - interval '1 day', now()
+			       c.title, now() - interval '1 day', now(), 2, now(),
+			       '{"status":"answer_only","summary":"Historical answer"}'
 			  FROM conversation c WHERE c.org_id = $1 AND c.conversation_id = $2`, surfaceOrg, id, turn); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO conversation_message
+		_, err := tx.Exec(ctx, `INSERT INTO conversation_message
 			(org_id, conversation_id, sequence, role, author_id, author_name, text, investigation_id, window_from, window_until)
 			SELECT c.org_id, c.conversation_id,
-			       (SELECT coalesce(max(sequence), 0) + 1 FROM conversation_message WHERE org_id = $1 AND conversation_id = $2),
-			       1, c.created_by, 'Test Administrator', $4, i.investigation_id, i.window_from, i.window_until
+			       (SELECT coalesce(max(sequence), 0) FROM conversation_message WHERE org_id = $1 AND conversation_id = $2) + messages.role,
+			       messages.role, CASE WHEN messages.role = 1 THEN c.created_by ELSE '' END,
+			       CASE WHEN messages.role = 1 THEN 'Test Administrator' ELSE '' END,
+			       messages.text, i.investigation_id, i.window_from, i.window_until
 			FROM conversation c JOIN investigation i USING (org_id, conversation_id)
-			WHERE c.org_id = $1 AND c.conversation_id = $2 AND i.investigation_id = $3`, surfaceOrg, id, turn, question); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `INSERT INTO agent_execution (org_id, execution_id, investigation_id) VALUES ($1, $2, $3)`,
-			surfaceOrg, uuid.New(), turn)
+			CROSS JOIN (VALUES (1, $4::text), (2, 'Historical answer')) messages(role, text)
+			WHERE c.org_id = $1 AND c.conversation_id = $2 AND i.investigation_id = $3`, surfaceOrg, id, turn, question)
 		return err
 	})
 	if err != nil {

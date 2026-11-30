@@ -66,7 +66,7 @@ func writeAgentCheckpoint(ctx context.Context, tx pgx.Tx, org uuid.UUID, executi
 		ON CONFLICT (org_id, session_id, committed)
 		DO UPDATE SET state = excluded.state
 		 WHERE c.writer_execution_id = excluded.writer_execution_id`,
-		org, execution.SessionID(), execution.ID, nullableUUID(execution.checkpointConversation()), checkpoint)
+		org, execution.SessionID(), execution.ID, nullableUUID(execution.ConversationID), checkpoint)
 	if err == nil && written.RowsAffected() != 1 {
 		return ErrAgentLeaseLost
 	}
@@ -93,7 +93,7 @@ func (s *AgentStateSaver) Restore(ctx context.Context) (*agent.AgentState, uuid.
 			 WHERE org_id = $1 AND session_id = $2
 			   AND (writer_execution_id = $3 OR (writer_execution_id IS NULL AND conversation_id = $4))
 			 ORDER BY writer_execution_id NULLS LAST LIMIT 1`,
-			s.organization, session, s.execution.ID, nullableUUID(s.execution.checkpointConversation())).Scan(&checkpoint, &writer)
+			s.organization, session, s.execution.ID, nullableUUID(s.execution.ConversationID)).Scan(&checkpoint, &writer)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -130,21 +130,10 @@ func (s *AgentStateSaver) DeleteSession(ctx context.Context, session string) err
 	})
 }
 
-// The Conversation lock and claim eligibility serialize this reset with legacy promotion.
-func discardLegacySlackCheckpoint(ctx context.Context, tx pgx.Tx, org, conversationID uuid.UUID) error {
-	_, err := tx.Exec(ctx, `DELETE FROM agent_checkpoint checkpoint USING conversation c
-		WHERE checkpoint.org_id = $1 AND checkpoint.conversation_id = $2 AND checkpoint.committed
-		  AND c.org_id = checkpoint.org_id AND c.conversation_id = checkpoint.conversation_id AND c.source = 'slack'
-		  AND NOT EXISTS (SELECT 1 FROM agent_execution chat
-		     WHERE chat.org_id = checkpoint.org_id AND chat.conversation_id = checkpoint.conversation_id
-		       AND chat.status = 'completed')`, org, conversationID)
-	return err
-}
-
 func finishAgentCheckpoint(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, status AgentExecutionStatus) error {
 	switch status {
 	case AgentExecutionCompleted:
-		conversationID := execution.checkpointConversation()
+		conversationID := execution.ConversationID
 		if conversationID == uuid.Nil {
 			return nil
 		}

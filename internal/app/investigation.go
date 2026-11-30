@@ -10,7 +10,6 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/ai"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
@@ -50,12 +49,11 @@ func investigationInput(ctx context.Context, db *storage.Database, org uuid.UUID
 		return "", err
 	}
 	input := struct {
-		InvestigationID uuid.UUID                       `json:"investigationId"`
-		Subject         string                          `json:"subject"`
-		WindowFrom      time.Time                       `json:"windowFrom"`
-		WindowUntil     time.Time                       `json:"windowUntil"`
-		Incident        json.RawMessage                 `json:"incident,omitempty"`
-		Messages        []investigation.AssignedMessage `json:"messages,omitempty"`
+		InvestigationID uuid.UUID       `json:"investigationId"`
+		Subject         string          `json:"subject"`
+		WindowFrom      time.Time       `json:"windowFrom"`
+		WindowUntil     time.Time       `json:"windowUntil"`
+		Incident        json.RawMessage `json:"incident,omitempty"`
 	}{
 		InvestigationID: id,
 		Subject:         opened.Subject,
@@ -79,12 +77,6 @@ func investigationInput(ctx context.Context, db *storage.Database, org uuid.UUID
 			if err != nil {
 				return "", err
 			}
-		}
-	}
-	if execution.HasAssignedInput() {
-		input.Messages, err = db.InvestigationMessages(ctx, org, opened.ConversationID, id)
-		if err != nil {
-			return "", err
 		}
 	}
 	raw, err := json.Marshal(input)
