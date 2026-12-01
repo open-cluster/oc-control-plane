@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/alertevent"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 type Delivery struct {
@@ -43,6 +44,7 @@ func (p *Database) RecordDelivery(
 		return DeliveryOutcome{}, fmt.Errorf("beginning delivery: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	queries := p.queries.WithTx(transaction)
 	if err := p.lockActiveIntegration(ctx, transaction, organization, delivery.Integration); err != nil {
 		return DeliveryOutcome{}, err
 	}
@@ -73,7 +75,7 @@ func (p *Database) RecordDelivery(
 				continue
 			}
 			incidentID, opened, groupErr := groupAlertEvent(
-				ctx, transaction, organization, delivery, alertEvent, alertEventID)
+				ctx, queries, organization, delivery, alertEvent, alertEventID)
 			if groupErr != nil {
 				return DeliveryOutcome{}, groupErr
 			}
@@ -85,7 +87,7 @@ func (p *Database) RecordDelivery(
 			}
 			continue
 		}
-		if err = regroupUpdatedAlertEvent(ctx, transaction, organization, alertEventID); err != nil {
+		if err = regroupUpdatedAlertEvent(ctx, queries, organization, alertEventID); err != nil {
 			return DeliveryOutcome{}, err
 		}
 	}
@@ -202,19 +204,19 @@ func upsertAlertEvent(
 }
 
 func regroupUpdatedAlertEvent(
-	ctx context.Context, transaction pgx.Tx,
+	ctx context.Context, queries *dbgen.Queries,
 	organization uuid.UUID, alertEventID uuid.UUID,
 ) error {
-	var incidentID *uuid.UUID
-	if err := transaction.QueryRow(ctx,
-		`SELECT incident_id FROM alert_event WHERE alert_event_id = $1 AND org_id = $2`,
-		alertEventID, organization).Scan(&incidentID); err != nil {
-		return fmt.Errorf("reading a alert_event's incident: %w", err)
+	row, err := queries.AlertEventIncident(ctx, dbgen.AlertEventIncidentParams{
+		OrgID: organization, AlertEventID: alertEventID,
+	})
+	if err != nil {
+		return fmt.Errorf("reading an Alert Event's Incident: %w", err)
 	}
-	if incidentID == nil {
+	if !row.Valid {
 		return nil
 	}
-	return refreshIncident(ctx, transaction, organization, *incidentID)
+	return refreshIncident(ctx, queries, organization, uuid.UUID(row.Bytes))
 }
 
 type AlertAdmissionPolicy struct {

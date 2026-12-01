@@ -125,9 +125,9 @@ var enumColumns = map[string]map[string][]int{
 	"webhook_delivery.go": {
 		"status": slackMessageStatusValues,
 	},
-	"alert_event.go": {"status": alertEventStatusValues},
-	"incident.go": {"status": append(append([]int(nil), incidentStatusValues...),
-		alertEventStatusValues...)},
+	"alert_event.go":        {"status": alertEventStatusValues},
+	"OpenIncident":          {"status": incidentStatusValues},
+	"RefreshIncident":       {"status": alertEventStatusValues},
 	"slack_conversation.go": {"role": conversationRoleValues},
 	"slack_reply.go":        {"status": append(append([]int(nil), slackReplyValues...), investigationStatusValues...), "role": conversationRoleValues},
 	"investigation.go": {"status": append(append(append([]int(nil), investigationStatusValues...),

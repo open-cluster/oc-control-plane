@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Incident struct {
+	IncidentID      uuid.UUID
+	OrgID           uuid.UUID
+	IntegrationID   uuid.UUID
+	GroupingKey     string
+	GroupingBasis   int16
+	Title           string
+	Status          int16
+	FirstSeenAt     time.Time
+	LastSeenAt      time.Time
+	ResolvedAt      pgtype.Timestamptz
+	SupersededBy    pgtype.UUID
+	SupersededAt    pgtype.Timestamptz
+	SupersedeReason string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
 type Integration struct {
 	IntegrationID       uuid.UUID
 	OrgID               uuid.UUID
