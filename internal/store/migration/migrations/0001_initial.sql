@@ -1,3 +1,4 @@
+-- Initial OpenCluster v0.1 schema. Earlier development schemas are not upgraded automatically.
 
 CREATE FUNCTION public.audit_event_is_append_only() RETURNS trigger
     LANGUAGE plpgsql
@@ -23,9 +24,45 @@ BEGIN
     RETURN NEW;
 END $$;
 
-SET default_tablespace = '';
+SET LOCAL default_tablespace = '';
 
-SET default_table_access_method = heap;
+SET LOCAL default_table_access_method = heap;
+
+CREATE TABLE public.agent_checkpoint (
+    org_id uuid NOT NULL,
+    session_id text NOT NULL,
+    writer_execution_id uuid,
+    state jsonb NOT NULL,
+    conversation_id uuid,
+    committed boolean DEFAULT false NOT NULL,
+    CONSTRAINT agent_checkpoint_check CHECK (((writer_execution_id IS NOT NULL) OR (conversation_id IS NOT NULL))),
+    CONSTRAINT agent_checkpoint_check1 CHECK ((committed = (writer_execution_id IS NULL))),
+    CONSTRAINT agent_checkpoint_check2 CHECK (((conversation_id IS NULL) OR (session_id = ('conversation/'::text || (conversation_id)::text)))),
+    CONSTRAINT agent_checkpoint_state_check CHECK ((jsonb_typeof(state) = 'object'::text))
+);
+
+CREATE TABLE public.agent_execution (
+    org_id uuid NOT NULL,
+    execution_id uuid NOT NULL,
+    conversation_id uuid,
+    investigation_id uuid,
+    message_sequence bigint,
+    status text DEFAULT 'queued'::text NOT NULL,
+    lease_token uuid,
+    lease_expires_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    started_at timestamp with time zone,
+    reply_message_sequence bigint,
+    draft_text text,
+    pending_input jsonb,
+    CONSTRAINT agent_execution_check CHECK ((((conversation_id IS NOT NULL) AND (message_sequence IS NOT NULL) AND (investigation_id IS NULL)) OR ((conversation_id IS NULL) AND (message_sequence IS NULL) AND (investigation_id IS NOT NULL)))),
+    CONSTRAINT agent_execution_check1 CHECK (((status = 'running'::text) = ((lease_token IS NOT NULL) AND (lease_expires_at IS NOT NULL)))),
+    CONSTRAINT agent_execution_check2 CHECK (((lease_token IS NULL) = (lease_expires_at IS NULL))),
+    CONSTRAINT agent_execution_check3 CHECK (((draft_text IS NULL) OR ((conversation_id IS NOT NULL) AND (status = 'running'::text) AND (char_length(draft_text) <= 8192)))),
+    CONSTRAINT agent_execution_check4 CHECK (((pending_input IS NULL) OR ((conversation_id IS NOT NULL) AND (jsonb_typeof(pending_input) = 'object'::text)))),
+    CONSTRAINT agent_execution_reply_scope CHECK (((reply_message_sequence IS NULL) OR ((conversation_id IS NOT NULL) AND (status = 'completed'::text) AND (reply_message_sequence > message_sequence)))),
+    CONSTRAINT agent_execution_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'running'::text, 'needs_input'::text, 'completed'::text, 'failed'::text, 'cancelled'::text])))
+);
 
 CREATE TABLE public.alert_event (
     alert_event_id uuid NOT NULL,
@@ -123,14 +160,15 @@ CREATE TABLE public.conversation (
     conversation_id uuid NOT NULL,
     org_id uuid NOT NULL,
     incident_id uuid,
-    surface smallint DEFAULT 1 NOT NULL,
-    subject text NOT NULL,
-    state smallint DEFAULT 1 NOT NULL,
+    source text NOT NULL,
+    title text NOT NULL,
     created_by text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     last_activity_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT conversation_state_check CHECK ((state = ANY (ARRAY[1, 2]))),
-    CONSTRAINT conversation_surface_check CHECK ((surface = ANY (ARRAY[1, 2])))
+    custom_title boolean DEFAULT false NOT NULL,
+    legacy_history boolean DEFAULT false NOT NULL,
+    deleted_at timestamp with time zone,
+    CONSTRAINT conversation_source_check CHECK ((source = ANY (ARRAY['web'::text, 'slack'::text])))
 );
 
 CREATE TABLE public.conversation_message (
@@ -138,18 +176,16 @@ CREATE TABLE public.conversation_message (
     org_id uuid NOT NULL,
     sequence bigint NOT NULL,
     role smallint NOT NULL,
-    actor_kind smallint NOT NULL,
-    actor_id text DEFAULT ''::text NOT NULL,
-    actor_display text DEFAULT ''::text NOT NULL,
+    author_id text DEFAULT ''::text NOT NULL,
+    author_name text DEFAULT ''::text NOT NULL,
     text text NOT NULL,
     investigation_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    provider_channel_id text DEFAULT ''::text NOT NULL,
     provider_message_id text DEFAULT ''::text NOT NULL,
     source_reference text DEFAULT ''::text NOT NULL,
     window_from timestamp with time zone NOT NULL,
     window_until timestamp with time zone NOT NULL,
-    CONSTRAINT conversation_message_actor_kind_check CHECK ((actor_kind = ANY (ARRAY[1, 2]))),
+    client_message_id uuid,
     CONSTRAINT conversation_message_role_check CHECK ((role = ANY (ARRAY[1, 2]))),
     CONSTRAINT conversation_message_sequence_check CHECK ((sequence >= 1)),
     CONSTRAINT conversation_message_window_is_whole CHECK ((window_from < window_until))
@@ -191,7 +227,7 @@ CREATE TABLE public.integration (
     verification_status text,
     verified_at timestamp with time zone,
     verification_grants text[] DEFAULT '{}'::text[] NOT NULL,
-    disabled boolean DEFAULT false NOT NULL,
+    disconnected boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT integration_verification_status_check CHECK (((verification_status IS NULL) OR (verification_status = ANY (ARRAY['verified'::text, 'failed'::text])))),
     CONSTRAINT integration_webhook_secret_digest_check CHECK (((webhook_secret_digest IS NULL) OR (length(webhook_secret_digest) = 32)))
@@ -220,7 +256,6 @@ CREATE TABLE public.investigation (
     investigation_id uuid NOT NULL,
     org_id uuid NOT NULL,
     incident_id uuid,
-    question text DEFAULT ''::text NOT NULL,
     subject text NOT NULL,
     window_from timestamp with time zone NOT NULL,
     window_until timestamp with time zone NOT NULL,
@@ -229,29 +264,26 @@ CREATE TABLE public.investigation (
     error text DEFAULT ''::text NOT NULL,
     spend_input_tokens bigint DEFAULT 0 NOT NULL,
     spend_output_tokens bigint DEFAULT 0 NOT NULL,
-    created_by text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     concluded_at timestamp with time zone,
     stopped_by text DEFAULT ''::text NOT NULL,
     conversation_id uuid,
     turn smallint,
-    lease_worker text DEFAULT ''::text NOT NULL,
-    lease_expires_at timestamp with time zone,
     cancel_requested_at timestamp with time zone,
-    cancelled_by text DEFAULT ''::text NOT NULL,
-    lease_token uuid,
     automatic_incident boolean DEFAULT false NOT NULL,
+    requested_by uuid,
+    request_key text,
+    request_hash bytea,
     CONSTRAINT investigation_automatic_incident_has_no_conversation CHECK (((NOT automatic_incident) OR ((incident_id IS NOT NULL) AND (conversation_id IS NULL) AND (turn IS NULL)))),
-    CONSTRAINT investigation_cancellation_is_attributed CHECK (((status = 4) = ((cancel_requested_at IS NOT NULL) AND (cancelled_by <> ''::text)))),
+    CONSTRAINT investigation_cancellation_is_requested CHECK (((status = 4) = (cancel_requested_at IS NOT NULL))),
+    CONSTRAINT investigation_check CHECK (((turn IS NULL) OR (conversation_id IS NOT NULL))),
+    CONSTRAINT investigation_check1 CHECK (((request_key IS NULL) = (request_hash IS NULL))),
     CONSTRAINT investigation_conclusion_is_stamped CHECK (((status = 1) = (concluded_at IS NULL))),
     CONSTRAINT investigation_failure_states_a_reason CHECK (((status = 3) = (error <> ''::text))),
-    CONSTRAINT investigation_lease_is_whole CHECK (((lease_worker = ''::text) = (lease_expires_at IS NULL))),
-    CONSTRAINT investigation_lease_token_is_whole CHECK (((lease_worker = ''::text) = (lease_token IS NULL))),
     CONSTRAINT investigation_spend_input_tokens_check CHECK ((spend_input_tokens >= 0)),
     CONSTRAINT investigation_spend_output_tokens_check CHECK ((spend_output_tokens >= 0)),
     CONSTRAINT investigation_status_check CHECK ((status = ANY (ARRAY[1, 2, 3, 4]))),
     CONSTRAINT investigation_stop_is_a_conclusion CHECK (((stopped_by = ''::text) OR (status = 2))),
-    CONSTRAINT investigation_turn_belongs_to_a_conversation CHECK (((conversation_id IS NULL) = (turn IS NULL))),
     CONSTRAINT investigation_turn_check CHECK ((turn >= 1)),
     CONSTRAINT investigation_window_ends_after_it_starts CHECK ((window_until >= window_from))
 );
@@ -263,28 +295,35 @@ CREATE TABLE public.investigation_event (
     at timestamp with time zone DEFAULT now() NOT NULL,
     type smallint NOT NULL,
     payload jsonb DEFAULT '{}'::jsonb NOT NULL,
-    CONSTRAINT investigation_event_sequence_check CHECK ((sequence >= 1)),
-    CONSTRAINT investigation_event_type_check CHECK (((type >= 1) AND (type <= 10)))
+    CONSTRAINT investigation_event_sequence_check CHECK ((sequence >= 1))
 );
 
 CREATE TABLE public.investigation_tool_run (
-    investigation_id uuid NOT NULL,
+    investigation_id uuid,
     org_id uuid NOT NULL,
     integration_id uuid,
-    ordinal smallint NOT NULL,
+    ordinal smallint,
     tool text NOT NULL,
     arguments jsonb DEFAULT '{}'::jsonb NOT NULL,
     window_from timestamp with time zone NOT NULL,
     window_until timestamp with time zone NOT NULL,
-    outcome smallint NOT NULL,
+    outcome smallint,
     truncated boolean DEFAULT false NOT NULL,
     summary text DEFAULT ''::text NOT NULL,
     sources jsonb DEFAULT '[]'::jsonb NOT NULL,
     error text DEFAULT ''::text NOT NULL,
     started_at timestamp with time zone NOT NULL,
-    finished_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone,
     purpose text DEFAULT ''::text NOT NULL,
+    observation_text text,
+    model_clipped boolean DEFAULT false NOT NULL,
+    window_applied boolean,
+    tool_run_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    execution_id uuid,
+    CONSTRAINT investigation_tool_run_check CHECK ((((execution_id IS NULL) AND (investigation_id IS NOT NULL) AND (ordinal IS NOT NULL) AND (outcome IS NOT NULL)) OR ((execution_id IS NOT NULL) AND (investigation_id IS NULL) AND (ordinal IS NULL)))),
+    CONSTRAINT investigation_tool_run_check1 CHECK (((outcome IS NULL) = (finished_at IS NULL))),
     CONSTRAINT investigation_tool_run_failure_states_a_reason CHECK (((outcome = 2) = (error <> ''::text))),
+    CONSTRAINT investigation_tool_run_observation_bound CHECK ((octet_length(observation_text) <= 65536)),
     CONSTRAINT investigation_tool_run_ordinal_check CHECK ((ordinal >= 1)),
     CONSTRAINT investigation_tool_run_outcome_check CHECK ((outcome = ANY (ARRAY[1, 2])))
 );
@@ -308,10 +347,9 @@ CREATE TABLE public.oidc_sign_in_flow (
 CREATE TABLE public.organization (
     org_id uuid DEFAULT gen_random_uuid() NOT NULL,
     display_name text NOT NULL,
-    created_by text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     audit_retention_days integer DEFAULT 90 NOT NULL,
-    CONSTRAINT organization_audit_retention_days_check CHECK ((audit_retention_days >= 0))
+    CONSTRAINT organization_audit_retention_days_check CHECK (((audit_retention_days >= 0) AND (audit_retention_days <= 365)))
 );
 
 CREATE TABLE public.organization_membership (
@@ -331,7 +369,8 @@ CREATE TABLE public.postmortem (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone NOT NULL,
     reviewed_at timestamp with time zone,
-    reviewed_by text DEFAULT ''::text NOT NULL,
+    reviewed_by_user_id uuid,
+    source_restricted boolean DEFAULT false NOT NULL,
     CONSTRAINT postmortem_review_is_stamped CHECK (((status = 'reviewed'::text) = (reviewed_at IS NOT NULL))),
     CONSTRAINT postmortem_revision_check CHECK ((revision >= 1)),
     CONSTRAINT postmortem_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'reviewed'::text])))
@@ -364,6 +403,8 @@ CREATE TABLE public.relay_job (
     terminal_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     investigation_id uuid,
+    tool_run_id uuid,
+    CONSTRAINT relay_job_check CHECK (((tool_run_id IS NULL) OR (investigation_id IS NULL))),
     CONSTRAINT relay_job_lease_is_whole CHECK ((((lease_session IS NULL) AND (lease_expires_at IS NULL)) OR ((lease_session IS NOT NULL) AND (lease_expires_at IS NOT NULL)))),
     CONSTRAINT relay_job_status_check CHECK (((status >= 0) AND (status <= 4))),
     CONSTRAINT relay_job_terminal_is_stamped CHECK (((status = ANY (ARRAY[2, 3, 4])) = (terminal_at IS NOT NULL)))
@@ -395,6 +436,7 @@ CREATE TABLE public.session (
     credential_digest bytea NOT NULL,
     user_id uuid NOT NULL,
     expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     CONSTRAINT session_credential_digest_check CHECK ((length(credential_digest) = 32))
 );
 
@@ -432,13 +474,11 @@ CREATE TABLE public.slack_message_work (
 );
 
 CREATE TABLE public.slack_reply (
-    investigation_id uuid NOT NULL,
+    investigation_id uuid,
     org_id uuid NOT NULL,
     conversation_id uuid NOT NULL,
     stream_ts text DEFAULT ''::text NOT NULL,
-    native boolean DEFAULT false NOT NULL,
     status smallint DEFAULT 1 NOT NULL,
-    last_sequence bigint DEFAULT 0 NOT NULL,
     attempts integer DEFAULT 0 NOT NULL,
     next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
     note text DEFAULT ''::text NOT NULL,
@@ -446,8 +486,13 @@ CREATE TABLE public.slack_reply (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone NOT NULL,
     lease_owner uuid,
+    reply_id uuid NOT NULL,
+    execution_id uuid,
+    delivered_digest bytea,
+    posting_started boolean DEFAULT false NOT NULL,
     CONSTRAINT slack_reply_attempts_check CHECK ((attempts >= 0)),
-    CONSTRAINT slack_reply_last_sequence_check CHECK ((last_sequence >= 0)),
+    CONSTRAINT slack_reply_check CHECK (((investigation_id IS NULL) <> (execution_id IS NULL))),
+    CONSTRAINT slack_reply_check1 CHECK ((reply_id = COALESCE(execution_id, investigation_id))),
     CONSTRAINT slack_reply_lease_is_whole CHECK (((leased_until IS NULL) = (lease_owner IS NULL))),
     CONSTRAINT slack_reply_status_check CHECK ((status = ANY (ARRAY[1, 2, 3, 4])))
 );
@@ -465,6 +510,21 @@ CREATE TABLE public.webhook_delivery (
     CONSTRAINT webhook_delivery_lifecycle_phase_check CHECK ((lifecycle_phase = ANY (ARRAY[''::text, 'firing'::text, 'resolved'::text]))),
     CONSTRAINT webhook_delivery_truncated_check CHECK ((truncated >= 0))
 );
+
+ALTER TABLE ONLY public.agent_checkpoint
+    ADD CONSTRAINT agent_checkpoint_pkey PRIMARY KEY (org_id, session_id, committed);
+
+ALTER TABLE ONLY public.agent_execution
+    ADD CONSTRAINT agent_execution_org_id_conversation_id_message_sequence_key UNIQUE (org_id, conversation_id, message_sequence);
+
+ALTER TABLE ONLY public.agent_execution
+    ADD CONSTRAINT agent_execution_org_id_execution_id_conversation_id_key UNIQUE (org_id, execution_id, conversation_id);
+
+ALTER TABLE ONLY public.agent_execution
+    ADD CONSTRAINT agent_execution_org_id_investigation_id_key UNIQUE (org_id, investigation_id);
+
+ALTER TABLE ONLY public.agent_execution
+    ADD CONSTRAINT agent_execution_pkey PRIMARY KEY (org_id, execution_id);
 
 ALTER TABLE ONLY public.alert_event
     ADD CONSTRAINT alert_event_incident_is_unique UNIQUE (integration_id, source_key, started_at);
@@ -492,6 +552,9 @@ ALTER TABLE ONLY public.change_scope
 
 ALTER TABLE ONLY public.conversation
     ADD CONSTRAINT conversation_identity_is_org_scoped UNIQUE (org_id, conversation_id);
+
+ALTER TABLE ONLY public.conversation_message
+    ADD CONSTRAINT conversation_message_client_id_unique UNIQUE (org_id, conversation_id, client_message_id);
 
 ALTER TABLE ONLY public.conversation_message
     ADD CONSTRAINT conversation_message_pkey PRIMARY KEY (org_id, conversation_id, sequence);
@@ -523,6 +586,9 @@ ALTER TABLE ONLY public.integration
 ALTER TABLE ONLY public.investigation_event
     ADD CONSTRAINT investigation_event_pkey PRIMARY KEY (investigation_id, sequence);
 
+ALTER TABLE public.investigation_event
+    ADD CONSTRAINT investigation_event_type_check CHECK ((type = ANY (ARRAY[1, 2, 3, 4, 6, 7, 9]))) NOT VALID;
+
 ALTER TABLE ONLY public.investigation
     ADD CONSTRAINT investigation_identity_in_conversation UNIQUE (org_id, conversation_id, investigation_id);
 
@@ -530,10 +596,16 @@ ALTER TABLE ONLY public.investigation
     ADD CONSTRAINT investigation_identity_is_org_scoped UNIQUE (org_id, investigation_id);
 
 ALTER TABLE ONLY public.investigation
+    ADD CONSTRAINT investigation_org_id_requested_by_request_key_key UNIQUE (org_id, requested_by, request_key);
+
+ALTER TABLE ONLY public.investigation
     ADD CONSTRAINT investigation_pkey PRIMARY KEY (investigation_id);
 
 ALTER TABLE ONLY public.investigation_tool_run
-    ADD CONSTRAINT investigation_tool_run_pkey PRIMARY KEY (investigation_id, ordinal);
+    ADD CONSTRAINT investigation_tool_run_org_id_investigation_id_ordinal_key UNIQUE (org_id, investigation_id, ordinal);
+
+ALTER TABLE ONLY public.investigation_tool_run
+    ADD CONSTRAINT investigation_tool_run_pkey PRIMARY KEY (org_id, tool_run_id);
 
 ALTER TABLE ONLY public.investigation
     ADD CONSTRAINT investigation_turn_is_unique_in_its_conversation UNIQUE (org_id, conversation_id, turn);
@@ -590,13 +662,15 @@ ALTER TABLE ONLY public.slack_message_work
     ADD CONSTRAINT slack_message_work_pkey PRIMARY KEY (work_id);
 
 ALTER TABLE ONLY public.slack_reply
-    ADD CONSTRAINT slack_reply_pkey PRIMARY KEY (investigation_id);
+    ADD CONSTRAINT slack_reply_pkey PRIMARY KEY (org_id, reply_id);
 
 ALTER TABLE ONLY public.webhook_delivery
     ADD CONSTRAINT webhook_delivery_identity_is_org_scoped UNIQUE (org_id, delivery_id);
 
 ALTER TABLE ONLY public.webhook_delivery
     ADD CONSTRAINT webhook_delivery_pkey PRIMARY KEY (delivery_id);
+
+CREATE INDEX agent_execution_ready ON public.agent_execution USING btree (created_at, execution_id) WHERE (status = ANY (ARRAY['queued'::text, 'running'::text]));
 
 CREATE INDEX alert_event_incident_idx ON public.alert_event USING btree (incident_id, started_at DESC);
 
@@ -618,10 +692,6 @@ CREATE INDEX change_event_window_idx ON public.change_event USING btree (integra
 
 CREATE INDEX conversation_incident_idx ON public.conversation USING btree (incident_id) WHERE (incident_id IS NOT NULL);
 
-CREATE INDEX conversation_message_assigned_idx ON public.conversation_message USING btree (org_id, investigation_id, conversation_id, sequence) WHERE ((role = 1) AND (investigation_id IS NOT NULL));
-
-CREATE INDEX conversation_message_queued_idx ON public.conversation_message USING btree (org_id, conversation_id, sequence) WHERE (investigation_id IS NULL);
-
 CREATE INDEX conversation_org_idx ON public.conversation USING btree (org_id, last_activity_at DESC, conversation_id DESC);
 
 CREATE UNIQUE INDEX incident_open_key_idx ON public.incident USING btree (integration_id, grouping_key) WHERE (status = 1);
@@ -640,23 +710,23 @@ CREATE INDEX investigation_claimable_idx ON public.investigation USING btree (or
 
 CREATE INDEX investigation_incident_idx ON public.investigation USING btree (incident_id) WHERE (incident_id IS NOT NULL);
 
-CREATE INDEX investigation_lease_expiry_idx ON public.investigation USING btree (lease_expires_at) WHERE ((status = 1) AND (lease_worker <> ''::text));
-
 CREATE UNIQUE INDEX investigation_one_automatic_per_incident ON public.investigation USING btree (org_id, incident_id) WHERE automatic_incident;
 
 CREATE UNIQUE INDEX investigation_one_running_per_conversation ON public.investigation USING btree (org_id, conversation_id) WHERE ((conversation_id IS NOT NULL) AND (status = 1));
 
 CREATE INDEX investigation_org_idx ON public.investigation USING btree (org_id, created_at DESC, investigation_id DESC);
 
+CREATE INDEX investigation_tool_run_execution_idx ON public.investigation_tool_run USING btree (org_id, execution_id) WHERE (execution_id IS NOT NULL);
+
 CREATE INDEX oidc_sign_in_flow_expiry ON public.oidc_sign_in_flow USING btree (expires_at);
 
 CREATE INDEX organization_membership_org_idx ON public.organization_membership USING btree (org_id, created_at, user_id);
 
-CREATE INDEX organization_membership_user_idx ON public.organization_membership USING btree (user_id);
-
 CREATE INDEX relay_job_active_investigation_idx ON public.relay_job USING btree (org_id, investigation_id) WHERE ((investigation_id IS NOT NULL) AND (status = ANY (ARRAY[0, 1])));
 
 CREATE INDEX relay_job_claimable_idx ON public.relay_job USING btree (org_id, registration_id, status, lease_expires_at) WHERE (status = ANY (ARRAY[0, 1]));
+
+CREATE UNIQUE INDEX relay_job_tool_run_idx ON public.relay_job USING btree (org_id, tool_run_id) WHERE (tool_run_id IS NOT NULL);
 
 CREATE INDEX relay_registration_org_idx ON public.relay_registration USING btree (org_id, created_at DESC);
 
@@ -672,7 +742,7 @@ CREATE UNIQUE INDEX slack_message_work_source_effect_is_unique ON public.slack_m
 
 CREATE INDEX slack_message_work_terminal_idx ON public.slack_message_work USING btree (org_id, updated_at DESC, work_id DESC) WHERE (status = 4);
 
-CREATE INDEX slack_reply_due ON public.slack_reply USING btree (next_attempt_at, investigation_id) WHERE (status = ANY (ARRAY[1, 2]));
+CREATE INDEX slack_reply_due ON public.slack_reply USING btree (next_attempt_at, reply_id) WHERE (status = ANY (ARRAY[1, 2]));
 
 CREATE INDEX webhook_delivery_integration_idx ON public.webhook_delivery USING btree (org_id, integration_id, received_at DESC, delivery_id DESC);
 
@@ -687,6 +757,21 @@ CREATE TRIGGER audit_event_refuses_truncate BEFORE TRUNCATE ON public.audit_even
 CREATE TRIGGER audit_event_refuses_update BEFORE UPDATE ON public.audit_event FOR EACH STATEMENT EXECUTE FUNCTION public.audit_event_is_append_only();
 
 CREATE TRIGGER slack_conversation_routing_is_immutable BEFORE UPDATE ON public.slack_conversation FOR EACH ROW EXECUTE FUNCTION public.prevent_slack_conversation_retargeting();
+
+ALTER TABLE ONLY public.agent_checkpoint
+    ADD CONSTRAINT agent_checkpoint_org_id_conversation_id_fkey FOREIGN KEY (org_id, conversation_id) REFERENCES public.conversation(org_id, conversation_id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.agent_checkpoint
+    ADD CONSTRAINT agent_checkpoint_org_id_writer_execution_id_fkey FOREIGN KEY (org_id, writer_execution_id) REFERENCES public.agent_execution(org_id, execution_id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.agent_execution
+    ADD CONSTRAINT agent_execution_org_id_conversation_id_message_sequence_fkey FOREIGN KEY (org_id, conversation_id, message_sequence) REFERENCES public.conversation_message(org_id, conversation_id, sequence) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.agent_execution
+    ADD CONSTRAINT agent_execution_org_id_investigation_id_fkey FOREIGN KEY (org_id, investigation_id) REFERENCES public.investigation(org_id, investigation_id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.agent_execution
+    ADD CONSTRAINT agent_execution_reply_owner FOREIGN KEY (org_id, conversation_id, reply_message_sequence) REFERENCES public.conversation_message(org_id, conversation_id, sequence) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.alert_event
     ADD CONSTRAINT alert_event_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES public.incident(incident_id);
@@ -751,6 +836,9 @@ ALTER TABLE ONLY public.investigation_tool_run
 ALTER TABLE ONLY public.investigation_tool_run
     ADD CONSTRAINT investigation_tool_run_names_an_org_integration FOREIGN KEY (org_id, integration_id) REFERENCES public.integration(org_id, integration_id);
 
+ALTER TABLE ONLY public.investigation_tool_run
+    ADD CONSTRAINT investigation_tool_run_org_id_execution_id_fkey FOREIGN KEY (org_id, execution_id) REFERENCES public.agent_execution(org_id, execution_id);
+
 ALTER TABLE ONLY public.local_password
     ADD CONSTRAINT local_password_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.app_user(user_id);
 
@@ -763,6 +851,9 @@ ALTER TABLE ONLY public.organization_membership
 ALTER TABLE ONLY public.postmortem
     ADD CONSTRAINT postmortem_incident_is_in_the_same_org FOREIGN KEY (org_id, incident_id) REFERENCES public.incident(org_id, incident_id);
 
+ALTER TABLE ONLY public.postmortem
+    ADD CONSTRAINT postmortem_reviewed_by_user_id_fkey FOREIGN KEY (reviewed_by_user_id) REFERENCES public.app_user(user_id);
+
 ALTER TABLE ONLY public.relay_bootstrap_token
     ADD CONSTRAINT relay_bootstrap_token_organization_exists FOREIGN KEY (org_id) REFERENCES public.organization(org_id);
 
@@ -771,6 +862,9 @@ ALTER TABLE ONLY public.relay_job
 
 ALTER TABLE ONLY public.relay_job
     ADD CONSTRAINT relay_job_investigation_belongs_to_organization FOREIGN KEY (org_id, investigation_id) REFERENCES public.investigation(org_id, investigation_id);
+
+ALTER TABLE ONLY public.relay_job
+    ADD CONSTRAINT relay_job_org_id_tool_run_id_fkey FOREIGN KEY (org_id, tool_run_id) REFERENCES public.investigation_tool_run(org_id, tool_run_id);
 
 ALTER TABLE ONLY public.relay_job
     ADD CONSTRAINT relay_job_relay_is_in_the_same_org FOREIGN KEY (org_id, registration_id) REFERENCES public.relay_registration(org_id, registration_id);
@@ -801,6 +895,9 @@ ALTER TABLE ONLY public.slack_reply
 
 ALTER TABLE ONLY public.slack_reply
     ADD CONSTRAINT slack_reply_names_its_mapping FOREIGN KEY (org_id, conversation_id) REFERENCES public.slack_conversation(org_id, conversation_id);
+
+ALTER TABLE ONLY public.slack_reply
+    ADD CONSTRAINT slack_reply_org_id_execution_id_conversation_id_fkey FOREIGN KEY (org_id, execution_id, conversation_id) REFERENCES public.agent_execution(org_id, execution_id, conversation_id);
 
 ALTER TABLE ONLY public.webhook_delivery
     ADD CONSTRAINT webhook_delivery_is_in_the_same_org FOREIGN KEY (org_id, integration_id) REFERENCES public.integration(org_id, integration_id);
