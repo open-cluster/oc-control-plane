@@ -9,6 +9,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var ErrAgentCheckpoint = errors.New("agent checkpoint is invalid")
@@ -40,7 +41,7 @@ func (s *AgentStateSaver) SaveState(ctx context.Context, session string, state *
 		if err != nil {
 			return err
 		}
-		return writeAgentCheckpoint(ctx, tx, s.organization, s.execution, checkpoint)
+		return writeAgentCheckpoint(ctx, s.database.queries.WithTx(tx), s.organization, s.execution, checkpoint)
 	})
 	if err == nil && consumed {
 		s.execution.pendingInput.Answer = nil
@@ -59,15 +60,13 @@ func encodeAgentCheckpoint(session string, state *agent.AgentState) ([]byte, err
 	return checkpoint, nil
 }
 
-func writeAgentCheckpoint(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, checkpoint []byte) error {
-	written, err := tx.Exec(ctx, `
-		INSERT INTO agent_checkpoint AS c (org_id, session_id, writer_execution_id, conversation_id, state)
-		VALUES ($1, $2, $3, $4, $5::jsonb)
-		ON CONFLICT (org_id, session_id, committed)
-		DO UPDATE SET state = excluded.state
-		 WHERE c.writer_execution_id = excluded.writer_execution_id`,
-		org, execution.SessionID(), execution.ID, nullableUUID(execution.ConversationID), checkpoint)
-	if err == nil && written.RowsAffected() != 1 {
+func writeAgentCheckpoint(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, execution AgentExecution, checkpoint []byte) error {
+	written, err := queries.SaveAgentCheckpoint(ctx, dbgen.SaveAgentCheckpointParams{
+		OrgID: org, SessionID: execution.SessionID(), ExecutionID: execution.ID,
+		ConversationID: optionalUUID(execution.ConversationID),
+		State:          checkpoint,
+	})
+	if err == nil && written != 1 {
 		return ErrAgentLeaseLost
 	}
 	return err
@@ -85,30 +84,28 @@ func (s *AgentStateSaver) LoadState(ctx context.Context, session string) (*agent
 func (s *AgentStateSaver) Restore(ctx context.Context) (*agent.AgentState, uuid.UUID, error) {
 	session := s.execution.SessionID()
 	var state *agent.AgentState
-	var writer uuid.NullUUID
+	var writer uuid.UUID
 	err := s.database.withAgentLease(ctx, s.organization, s.execution, func(tx pgx.Tx) error {
-		var checkpoint []byte
-		err := tx.QueryRow(ctx, `
-			SELECT state, writer_execution_id FROM agent_checkpoint
-			 WHERE org_id = $1 AND session_id = $2
-			   AND (writer_execution_id = $3 OR (writer_execution_id IS NULL AND conversation_id = $4))
-			 ORDER BY writer_execution_id NULLS LAST LIMIT 1`,
-			s.organization, session, s.execution.ID, nullableUUID(s.execution.ConversationID)).Scan(&checkpoint, &writer)
+		row, err := s.database.queries.WithTx(tx).RestoreAgentCheckpoint(ctx, dbgen.RestoreAgentCheckpointParams{
+			OrgID: s.organization, SessionID: session, ExecutionID: s.execution.ID,
+			ConversationID: optionalUUID(s.execution.ConversationID),
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if json.Unmarshal(checkpoint, &state) != nil || !validAgentCheckpoint(session, state) {
+		if json.Unmarshal(row.State, &state) != nil || !validAgentCheckpoint(session, state) {
 			return ErrAgentCheckpoint
 		}
+		writer = uuid.UUID(row.WriterExecutionID.Bytes)
 		return nil
 	})
 	if err != nil {
 		return nil, uuid.Nil, err
 	}
-	return state, writer.UUID, nil
+	return state, writer, nil
 }
 
 func (s *AgentStateSaver) ListSessions(ctx context.Context) ([]agent.SessionInfo, error) {
@@ -124,34 +121,32 @@ func (s *AgentStateSaver) DeleteSession(ctx context.Context, session string) err
 		return ErrAgentCheckpoint
 	}
 	return s.database.withAgentLease(ctx, s.organization, s.execution, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `DELETE FROM agent_checkpoint WHERE org_id = $1 AND session_id = $2 AND writer_execution_id = $3`,
-			s.organization, session, s.execution.ID)
-		return err
+		return s.database.queries.WithTx(tx).DeleteAgentSessionCheckpoint(ctx, dbgen.DeleteAgentSessionCheckpointParams{
+			OrgID: s.organization, SessionID: session, ExecutionID: s.execution.ID,
+		})
 	})
 }
 
-func finishAgentCheckpoint(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, status AgentExecutionStatus) error {
+func finishAgentCheckpoint(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, execution AgentExecution, status AgentExecutionStatus) error {
 	switch status {
 	case AgentExecutionCompleted:
-		conversationID := execution.ConversationID
-		if conversationID == uuid.Nil {
+		if execution.ConversationID == uuid.Nil {
 			return nil
 		}
 		// Promotion and removal of the previous Conversation snapshot commit with the outcome.
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM agent_checkpoint WHERE org_id = $1 AND conversation_id = $2
-			  AND writer_execution_id IS NULL AND EXISTS (
-			      SELECT 1 FROM agent_checkpoint WHERE org_id = $1 AND session_id = $3 AND writer_execution_id = $4)`,
-			org, conversationID, execution.SessionID(), execution.ID); err != nil {
+		if err := queries.DeletePreviousConversationCheckpoint(ctx, dbgen.DeletePreviousConversationCheckpointParams{
+			OrgID: org, ConversationID: execution.ConversationID,
+			SessionID: execution.SessionID(), ExecutionID: execution.ID,
+		}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE agent_checkpoint SET writer_execution_id = NULL, committed = true
-			WHERE org_id = $1 AND session_id = $2 AND writer_execution_id = $3`,
-			org, execution.SessionID(), execution.ID)
-		return err
+		return queries.PromoteConversationCheckpoint(ctx, dbgen.PromoteConversationCheckpointParams{
+			OrgID: org, SessionID: execution.SessionID(), ExecutionID: execution.ID,
+		})
 	case AgentExecutionFailed, AgentExecutionCancelled:
-		_, err := tx.Exec(ctx, `DELETE FROM agent_checkpoint WHERE org_id = $1 AND writer_execution_id = $2`, org, execution.ID)
-		return err
+		return queries.DeleteExecutionCheckpoint(ctx, dbgen.DeleteExecutionCheckpointParams{
+			OrgID: org, ExecutionID: execution.ID,
+		})
 	default:
 		return nil
 	}

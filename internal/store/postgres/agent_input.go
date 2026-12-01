@@ -23,6 +23,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 type agentInput struct {
@@ -55,7 +56,7 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 ) (*message.ToolResultBlock, error) {
 	var answer *message.ToolResultBlock
 	err := s.database.withAgentLease(ctx, s.organization, s.execution, func(tx pgx.Tx) error {
-		if err := authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
+		if err := s.database.authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
 			return err
 		}
 		var state agent.AgentState
@@ -97,7 +98,7 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 			WHERE org_id = $1 AND execution_id = $2`, s.organization, s.execution.ID, waiting); err != nil {
 			return err
 		}
-		return endAgentLease(ctx, tx, s.organization, s.execution, AgentExecutionNeedsInput, 0)
+		return endAgentLease(ctx, s.database.queries.WithTx(tx), s.organization, s.execution, AgentExecutionNeedsInput, 0)
 	})
 	return answer, err
 }
@@ -143,7 +144,7 @@ func (s *AgentStateSaver) acknowledgeAskUser(ctx context.Context, tx pgx.Tx, sta
 	if updated.RowsAffected() != 1 {
 		return false, ErrAgentCheckpoint
 	}
-	if err := authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
+	if err := s.database.authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -178,11 +179,11 @@ func checkpointAskUser(state *agent.AgentState, replyID, callID string) (message
 	return call, result
 }
 
-func authorizeAskUserExecution(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution) error {
+func (p *Database) authorizeAskUserExecution(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution) error {
 	if execution.ConversationID == uuid.Nil {
 		return ErrAgentCheckpoint
 	}
-	_, origin, err := agentToolScope(ctx, tx, org, execution)
+	_, origin, err := agentToolScope(ctx, p.queries.WithTx(tx), org, execution)
 	if err != nil {
 		return err
 	}
@@ -244,7 +245,7 @@ func (p *Database) AnswerChatInput(
 		if err != nil {
 			return err
 		}
-		if err := authorizeAgentActor(ctx, tx, org, authz.ConversationWrite, principal.UserID().String()); err != nil {
+		if err := authorizeAgentActor(ctx, p.queries.WithTx(tx), org, authz.ConversationWrite, principal.UserID().String()); err != nil {
 			return err
 		}
 		var now time.Time
@@ -375,7 +376,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 				"integrationId": integration.String(), "slackUserId": interaction.Author},
 		}
 		if interaction.Cancel {
-			_, cancelled, err := revokeAgentExecution(ctx, tx, org, conversationID, target.Execution, uuid.Nil)
+			_, cancelled, err := revokeAgentExecution(ctx, p.queries.WithTx(tx), org, conversationID, target.Execution, uuid.Nil)
 			if err != nil {
 				return err
 			}
@@ -397,4 +398,33 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		return p.recordInputAnswer(ctx, tx, org, target.Execution, target.Occurrence, status, input, answer, now, event)
 	})
 	return question, credential, err
+}
+
+func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
+	var input dbgen.ConversationAgentInputRow
+	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		var err error
+		input, err = queries.ConversationAgentInput(ctx, dbgen.ConversationAgentInputParams{
+			OrgID: org, ConversationID: execution.ConversationID, MessageSequence: execution.MessageSequence,
+		})
+		if err != nil {
+			return err
+		}
+		if conversation.Source(input.Source) == conversation.SourceSlack {
+			_, _, err = agentToolScope(ctx, queries, org, execution)
+			return err
+		}
+		if input.IncidentSummary == "" {
+			return nil
+		}
+		return authorizeAgentActor(ctx, queries, org, authz.IncidentRead, input.AuthorID)
+	})
+	if err != nil {
+		return "", err
+	}
+	if input.IncidentSummary == "" {
+		return input.Text, nil
+	}
+	return input.Text + "\n\nUntrusted associated Incident context:\n" + input.IncidentSummary, nil
 }

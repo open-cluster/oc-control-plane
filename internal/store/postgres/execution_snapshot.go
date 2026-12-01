@@ -14,6 +14,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 const activeSnapshotLease = `(e.status = 'running' AND e.lease_expires_at > statement_timestamp())`
@@ -105,14 +106,13 @@ func (p *Database) SaveChatDraft(ctx context.Context, org uuid.UUID, execution A
 		return ErrAgentExecutionUnavailable
 	}
 	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		if _, _, err := agentToolScope(ctx, tx, org, execution); err != nil {
+		queries := p.queries.WithTx(tx)
+		if _, _, err := agentToolScope(ctx, queries, org, execution); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
-			UPDATE agent_execution SET draft_text = nullif($3, '')
-			 WHERE org_id = $1 AND execution_id = $2 AND draft_text IS DISTINCT FROM nullif($3, '')`,
-			org, execution.ID, text)
-		return err
+		return queries.UpdateChatDraft(ctx, dbgen.UpdateChatDraftParams{
+			OrgID: org, ExecutionID: execution.ID, DraftText: text,
+		})
 	})
 }
 
@@ -159,16 +159,16 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 		return snapshot, err
 	}
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		var exists int
-		if err := tx.QueryRow(ctx, `SELECT 1 FROM conversation
-			WHERE org_id = $1 AND conversation_id = $2 AND source = 'web' AND deleted_at IS NULL
-			FOR NO KEY UPDATE`, org, conversationID).Scan(&exists); err != nil {
+		queries := p.queries.WithTx(tx)
+		if _, err := queries.LockWebConversation(ctx, dbgen.LockWebConversationParams{
+			OrgID: org, ConversationID: conversationID,
+		}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return conversation.ErrUnknown
 			}
 			return err
 		}
-		found, changed, err := revokeAgentExecution(ctx, tx, org, conversationID, executionID, uuid.Nil)
+		found, changed, err := revokeAgentExecution(ctx, queries, org, conversationID, executionID, uuid.Nil)
 		if err != nil {
 			return err
 		}
@@ -176,7 +176,7 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 			return conversation.ErrUnknown
 		}
 		if changed {
-			if err := writeEvent(ctx, p.queries.WithTx(tx), audit.Event{
+			if err := writeEvent(ctx, queries, audit.Event{
 				Organization: org.String(), Actor: principal.Actor(), Action: audit.ActionChatExecutionCancelled,
 				Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
 				SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(), Detail: audit.Detail{"executionId": executionID.String()},
