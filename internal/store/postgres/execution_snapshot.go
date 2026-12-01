@@ -176,7 +176,7 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 			return conversation.ErrUnknown
 		}
 		if changed {
-			if err := writeEvent(ctx, tx, audit.Event{
+			if err := writeEvent(ctx, p.queries.WithTx(tx), audit.Event{
 				Organization: org.String(), Actor: principal.Actor(), Action: audit.ActionChatExecutionCancelled,
 				Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
 				SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(), Detail: audit.Detail{"executionId": executionID.String()},

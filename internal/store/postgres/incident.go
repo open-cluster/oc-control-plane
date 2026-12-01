@@ -296,43 +296,51 @@ func (p *Database) MergeIncidents(
 	if err := merge.Validate(); err != nil {
 		return incident.Incident{}, fmt.Errorf("%w: %s", incident.ErrMerge, err.Error())
 	}
-	return audited(ctx, p, principal, organization, audit.ActionIncidentMerge,
-		func(ctx context.Context, transaction pgx.Tx) (
-			incident.Incident, audit.Target, audit.Detail, error,
-		) {
-			absorbed, err := lockIncident(ctx, transaction, organization, merge.Absorbed)
-			if err != nil {
-				return incident.Incident{}, audit.Target{}, nil, err
-			}
-			surviving, err := lockIncident(ctx, transaction, organization, merge.Into)
-			if err != nil {
-				return incident.Incident{}, audit.Target{}, nil, err
-			}
-			if err = mergeable(absorbed, surviving); err != nil {
-				return incident.Incident{}, audit.Target{}, nil, err
-			}
+	if principal.Organization() != organization {
+		return incident.Incident{}, ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(organization)
+	if err != nil {
+		return incident.Incident{}, err
+	}
+	var result incident.Incident
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		absorbed, err := lockIncident(ctx, transaction, organization, merge.Absorbed)
+		if err != nil {
+			return err
+		}
+		surviving, err := lockIncident(ctx, transaction, organization, merge.Into)
+		if err != nil {
+			return err
+		}
+		if err = mergeable(absorbed, surviving); err != nil {
+			return err
+		}
 
-			if _, err = transaction.Exec(ctx, `
+		if _, err = transaction.Exec(ctx, `
 				UPDATE incident
 				   SET superseded_by = $1, superseded_at = now(), supersede_reason = $2,
 				       updated_at = now()
 				 WHERE incident_id = $3 AND org_id = $4`,
-				surviving.ID, merge.Reason, absorbed.ID, organization); err != nil {
-				return incident.Incident{}, audit.Target{}, nil,
-					fmt.Errorf("merging incident incidents: %w", err)
-			}
+			surviving.ID, merge.Reason, absorbed.ID, organization); err != nil {
+			return fmt.Errorf("merging incident incidents: %w", err)
+		}
 
-			after, err := readIncident(ctx, transaction, organization, surviving.ID)
-			if err != nil {
-				return incident.Incident{}, audit.Target{}, nil, err
-			}
-			return after,
-				audit.Target{Kind: audit.TargetIncident, ID: absorbed.ID.String()},
-				audit.Detail{
-					"mergedInto": surviving.ID.String(),
-					"reason":     merge.Reason,
-				}, nil
-		})
+		after, err := readIncident(ctx, transaction, organization, surviving.ID)
+		if err != nil {
+			return err
+		}
+		result = after
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionIncidentMerge,
+			audit.Target{Kind: audit.TargetIncident, ID: absorbed.ID.String()}, audit.Detail{
+				"mergedInto": surviving.ID.String(),
+				"reason":     merge.Reason,
+			})
+	})
+	if err != nil {
+		return incident.Incident{}, err
+	}
+	return result, nil
 }
 
 func mergeable(absorbed, surviving incident.Incident) error {

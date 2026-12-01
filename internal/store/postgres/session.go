@@ -41,7 +41,7 @@ func (p *Database) IssueSession(
 		}
 	}()
 
-	issued, err := issueSessionIn(
+	issued, err := p.issueSessionIn(
 		ctx, transaction, organization, userID, digest, actor, sourceAddress, detail)
 	if err != nil {
 		return session.Session{}, err
@@ -81,7 +81,7 @@ func (p *Database) IssueLocalSession(
 	if err != nil {
 		return session.Session{}, fmt.Errorf("checking local sign-in: %w", err)
 	}
-	issued, err := issueSessionIn(ctx, transaction, organization, userID, digest, actor, sourceAddress, detail)
+	issued, err := p.issueSessionIn(ctx, transaction, organization, userID, digest, actor, sourceAddress, detail)
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -91,7 +91,7 @@ func (p *Database) IssueLocalSession(
 	return issued, nil
 }
 
-func issueSessionIn(
+func (p *Database) issueSessionIn(
 	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
 	userID uuid.UUID, digest []byte, actor audit.Actor, sourceAddress string, detail audit.Detail,
 ) (session.Session, error) {
@@ -104,7 +104,7 @@ func issueSessionIn(
 		detail = audit.Detail{}
 	}
 	detail["expiresAt"] = issued.ExpiresAt.UTC().Format(time.RFC3339)
-	if err := writeEvent(ctx, transaction, audit.Event{
+	if err := writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
 		Organization:  organization.String(),
 		Actor:         actor,
 		Action:        audit.ActionSignInCompleted,
@@ -248,7 +248,7 @@ func (p *Database) DeleteCurrentSession(ctx context.Context, principal authz.Pri
 	if tag.RowsAffected() != 1 {
 		return session.ErrUnknown
 	}
-	if err = writeEvent(ctx, transaction, audit.Event{
+	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
 		Actor: principal.Actor(), Action: audit.ActionSignedOut,
 		Target:  audit.Target{Kind: audit.TargetSession, ID: id.String()},
 		Outcome: audit.OutcomeAllowed, SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(),
@@ -301,36 +301,40 @@ func (p *Database) SetOrganizationAuditRetention(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	retentionDays int,
 ) error {
-	_, err := audited(ctx, p, principal, organization, audit.ActionPolicyChanged,
-		func(ctx context.Context, transaction pgx.Tx) (struct{}, audit.Target, audit.Detail, error) {
-			var beforeRetention int
-			err := transaction.QueryRow(ctx, `
+	if principal.Organization() != organization {
+		return ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(organization)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		var beforeRetention int
+		err := transaction.QueryRow(ctx, `
 				SELECT audit_retention_days
 				  FROM organization WHERE org_id = $1 FOR UPDATE`,
-				organization).Scan(&beforeRetention)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return struct{}{}, audit.Target{}, nil, ErrUnknownOrganization
-			}
-			if err != nil {
-				return struct{}{}, audit.Target{}, nil, fmt.Errorf("reading the policy: %w", err)
-			}
+			organization).Scan(&beforeRetention)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUnknownOrganization
+		}
+		if err != nil {
+			return fmt.Errorf("reading the policy: %w", err)
+		}
 
-			if _, err := transaction.Exec(ctx, `
+		if _, err := transaction.Exec(ctx, `
 				UPDATE organization SET audit_retention_days = $2
 				 WHERE org_id = $1`,
-				organization, retentionDays); err != nil {
-				return struct{}{}, audit.Target{}, nil, fmt.Errorf("writing the policy: %w", err)
-			}
-			return struct{}{},
-				audit.Target{Kind: audit.TargetOrganization, ID: organization.String()},
-				audit.Detail{
-					"before": map[string]any{
-						"auditRetentionDays": beforeRetention,
-					},
-					"after": map[string]any{
-						"auditRetentionDays": retentionDays,
-					},
-				}, nil
-		})
-	return err
+			organization, retentionDays); err != nil {
+			return fmt.Errorf("writing the policy: %w", err)
+		}
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionPolicyChanged,
+			audit.Target{Kind: audit.TargetOrganization, ID: organization.String()}, audit.Detail{
+				"before": map[string]any{
+					"auditRetentionDays": beforeRetention,
+				},
+				"after": map[string]any{
+					"auditRetentionDays": retentionDays,
+				},
+			})
+	})
 }

@@ -16,13 +16,21 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 	if !principal.HavePermission(authz.ConversationWrite) {
 		return ErrNotAMember
 	}
-	_, err := audited(ctx, p, principal, org, audit.ActionConversationDeleted, func(ctx context.Context, tx pgx.Tx) (
-		struct{}, audit.Target, audit.Detail, error,
-	) {
+	if principal.Organization() != org {
+		return ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(org)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		err := deleteWebConversation(ctx, tx, org, id)
-		return struct{}{}, audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil, err
+		if err != nil {
+			return err
+		}
+		return recordMutationAudit(ctx, p.queries.WithTx(tx), principal, audit.ActionConversationDeleted,
+			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
 	})
-	return err
 }
 
 func deleteWebConversation(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) error {

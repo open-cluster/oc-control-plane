@@ -195,6 +195,12 @@ remains configurable through `OC_AI_MAX_OUTPUT_SIZE`.
 
 ## Development
 
+After changing a named PostgreSQL query, run `make sqlc-generate` with the
+pinned tools from `make tools`. Run `make sqlc-check` to check generated
+code against the committed files.
+Use `pgx.BeginFunc` for new mutation transactions. Bind generated queries with
+`WithTx` so an audited mutation and its Audit Event commit together.
+
 ```bash
 make tools
 make test-short

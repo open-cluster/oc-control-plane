@@ -19,33 +19,40 @@ var ErrSlackMessageRecoveryUnavailable = errors.New("slack message work is not r
 func (d *Database) RecoverSlackMessage(
 	ctx context.Context, principal authz.Principal, org, conversationID uuid.UUID, sequence int64,
 ) error {
-	_, err := audited(ctx, d, principal, org, audit.ActionSlackMessageRecovered,
-		func(ctx context.Context, tx pgx.Tx) (struct{}, audit.Target, audit.Detail, error) {
-			target := audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}
-			if err := lockOrganizationAdmissions(ctx, tx, org); err != nil {
-				return struct{}{}, target, nil, err
-			}
-			if err := lockConversation(ctx, tx, org, conversationID); err != nil {
-				return struct{}{}, target, nil, err
-			}
-			var integrationID uuid.UUID
-			err := tx.QueryRow(ctx, recoverableSlackMessage, org, conversationID, sequence).Scan(&integrationID)
-			if err != nil {
-				return struct{}{}, target, nil, err
-			}
-			if err := lockSlackInstallation(ctx, tx, org, integrationID, nil); err != nil {
-				return struct{}{}, target, nil, err
-			}
-			if err := checkConversationQueueCapacity(ctx, tx, org); err != nil {
-				return struct{}{}, target, nil, err
-			}
-			if err := queueSlackChat(ctx, tx, org, conversationID, sequence); err != nil {
-				return struct{}{}, target, nil, err
-			}
-			// Keep the terminal receipt and diagnostics for historical provenance.
-			details := audit.Detail{"integrationId": integrationID.String(), "messageSequence": sequence}
-			return struct{}{}, target, details, nil
-		})
+	if principal.Organization() != org {
+		return ErrNotAMember
+	}
+	pool, err := d.poolForOrganization(org)
+	if err != nil {
+		return err
+	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		target := audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}
+		if err := lockOrganizationAdmissions(ctx, tx, org); err != nil {
+			return err
+		}
+		if err := lockConversation(ctx, tx, org, conversationID); err != nil {
+			return err
+		}
+		var integrationID uuid.UUID
+		err := tx.QueryRow(ctx, recoverableSlackMessage, org, conversationID, sequence).Scan(&integrationID)
+		if err != nil {
+			return err
+		}
+		if err := lockSlackInstallation(ctx, tx, org, integrationID, nil); err != nil {
+			return err
+		}
+		if err := checkConversationQueueCapacity(ctx, tx, org); err != nil {
+			return err
+		}
+		if err := queueSlackChat(ctx, tx, org, conversationID, sequence); err != nil {
+			return err
+		}
+		// Keep the terminal receipt and diagnostics for historical provenance.
+		details := audit.Detail{"integrationId": integrationID.String(), "messageSequence": sequence}
+		return recordMutationAudit(ctx, d.queries.WithTx(tx), principal, audit.ActionSlackMessageRecovered,
+			target, details)
+	})
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, conversation.ErrUnknown) ||
 		errors.Is(err, integrations.ErrUnknown) || errors.Is(err, integrations.ErrDisconnected) {
 		return ErrSlackMessageRecoveryUnavailable

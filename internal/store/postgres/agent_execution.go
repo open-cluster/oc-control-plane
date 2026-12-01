@@ -103,7 +103,7 @@ func (p *Database) admitChat(
 	var execution AgentExecution
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		execution, err = admitAgentChat(ctx, tx, principal, organization, conversationID, clientMessageID, input, replayOnly)
+		execution, err = p.admitAgentChat(ctx, tx, principal, organization, conversationID, clientMessageID, input, replayOnly)
 		return err
 	})
 	if err != nil {
@@ -127,7 +127,7 @@ func (p *Database) AdmitConversationMessage(
 	}, nil
 }
 
-func admitAgentChat(
+func (p *Database) admitAgentChat(
 	ctx context.Context, tx pgx.Tx, principal authz.Principal, organization, conversationID, clientMessageID uuid.UUID,
 	input conversation.NewMessage, replayOnly bool,
 ) (AgentExecution, error) {
@@ -204,7 +204,7 @@ func admitAgentChat(
 	if err != nil {
 		return AgentExecution{}, err
 	}
-	if err := writeEvent(ctx, tx, audit.Event{
+	if err := writeEvent(ctx, p.queries.WithTx(tx), audit.Event{
 		Organization:  organization.String(),
 		Actor:         principal.Actor(),
 		Action:        audit.ActionConversationMessage,

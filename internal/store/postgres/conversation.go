@@ -22,31 +22,38 @@ func (p *Database) OpenConversation(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	wanted conversation.NewConversation,
 ) (conversation.Conversation, error) {
-	return audited(ctx, p, principal, organization, audit.ActionConversationOpened,
-		func(ctx context.Context, transaction pgx.Tx) (
-			conversation.Conversation, audit.Target, audit.Detail, error,
-		) {
-			row := transaction.QueryRow(ctx, `
+	if principal.Organization() != organization {
+		return conversation.Conversation{}, ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(organization)
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	var result conversation.Conversation
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		row := transaction.QueryRow(ctx, `
 				INSERT INTO conversation (conversation_id, org_id, incident_id, source,
 				                          title, created_by, custom_title)
 				VALUES ($1, $2, $3, $4, $5, $6, $5 <> '')
 				RETURNING `+conversationColumns,
-				uuid.New(), organization, nullableUUID(wanted.IncidentID),
-				string(wanted.Source), wanted.Title, wanted.CreatedBy)
+			uuid.New(), organization, nullableUUID(wanted.IncidentID),
+			string(wanted.Source), wanted.Title, wanted.CreatedBy)
 
-			opened, err := scanConversation(row)
-			if err != nil {
-				if isForeignKeyViolation(err) {
-					return conversation.Conversation{}, audit.Target{}, nil,
-						conversation.ErrIncidentUnknown
-				}
-				return conversation.Conversation{}, audit.Target{}, nil,
-					fmt.Errorf("opening a conversation: %w", err)
+		opened, err := scanConversation(row)
+		if err != nil {
+			if isForeignKeyViolation(err) {
+				return conversation.ErrIncidentUnknown
 			}
-			return opened,
-				audit.Target{Kind: audit.TargetConversation, ID: opened.ID.String()},
-				nil, nil
-		})
+			return fmt.Errorf("opening a conversation: %w", err)
+		}
+		result = opened
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionConversationOpened,
+			audit.Target{Kind: audit.TargetConversation, ID: opened.ID.String()}, nil)
+	})
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	return result, nil
 }
 
 func (p *Database) conversationByID(

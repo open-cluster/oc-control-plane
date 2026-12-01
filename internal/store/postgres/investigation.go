@@ -275,41 +275,50 @@ func (p *Database) QueryInvestigations(
 func (p *Database) CancelInvestigation(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID, id uuid.UUID,
 ) (investigation.Investigation, error) {
-	return audited(ctx, p, principal, organization, audit.ActionInvestigationCancelled,
-		func(ctx context.Context, transaction pgx.Tx) (
-			investigation.Investigation, audit.Target, audit.Detail, error,
-		) {
-			row := transaction.QueryRow(ctx, `
+	if principal.Organization() != organization {
+		return investigation.Investigation{}, ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(organization)
+	if err != nil {
+		return investigation.Investigation{}, err
+	}
+	var result investigation.Investigation
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		row := transaction.QueryRow(ctx, `
 				UPDATE investigation AS i
 				   SET status = $3,
 				       concluded_at = now(),
 				       cancel_requested_at = now()
 				 WHERE investigation_id = $1 AND org_id = $2 AND status = 1 AND `+webInvestigationSource+`
 				RETURNING `+investigationColumns,
-				id, organization, int16(investigation.StatusCancelled))
-			ended, err := scanInvestigation(row)
-			if errors.Is(err, pgx.ErrNoRows) {
-				var exists bool
-				if checkErr := transaction.QueryRow(ctx,
-					`SELECT EXISTS (SELECT 1 FROM investigation i WHERE investigation_id = $1 AND org_id = $2 AND `+webInvestigationSource+`)`,
-					id, organization).Scan(&exists); checkErr != nil {
-					return investigation.Investigation{}, audit.Target{}, nil, checkErr
-				}
-				if exists {
-					return investigation.Investigation{}, audit.Target{}, nil, investigation.ErrAlreadyEnded
-				}
-				return investigation.Investigation{}, audit.Target{}, nil, investigation.ErrUnknown
+			id, organization, int16(investigation.StatusCancelled))
+		ended, err := scanInvestigation(row)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var exists bool
+			if checkErr := transaction.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM investigation i WHERE investigation_id = $1 AND org_id = $2 AND `+webInvestigationSource+`)`,
+				id, organization).Scan(&exists); checkErr != nil {
+				return checkErr
 			}
-			if err != nil {
-				return investigation.Investigation{}, audit.Target{}, nil,
-					fmt.Errorf("cancelling an investigation: %w", err)
+			if exists {
+				return investigation.ErrAlreadyEnded
 			}
-			if err := cancelInvestigationWork(ctx, transaction, organization, id); err != nil {
-				return investigation.Investigation{}, audit.Target{}, nil, err
-			}
-			return ended, audit.Target{Kind: audit.TargetInvestigation, ID: id.String()},
-				nil, nil
-		})
+			return investigation.ErrUnknown
+		}
+		if err != nil {
+			return fmt.Errorf("cancelling an investigation: %w", err)
+		}
+		if err := cancelInvestigationWork(ctx, transaction, organization, id); err != nil {
+			return err
+		}
+		result = ended
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionInvestigationCancelled,
+			audit.Target{Kind: audit.TargetInvestigation, ID: id.String()}, nil)
+	})
+	if err != nil {
+		return investigation.Investigation{}, err
+	}
+	return result, nil
 }
 
 func cancelInvestigationWork(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) error {

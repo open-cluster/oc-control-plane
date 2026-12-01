@@ -82,7 +82,7 @@ func (p *Database) BootstrapLocalUser(
 	if err != nil {
 		return User{}, session.Session{}, err
 	}
-	if err = writeEvent(ctx, transaction, audit.Event{
+	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
 		Actor: audit.System("deployment bootstrap"), Action: audit.ActionLocalBootstrapCompleted,
 		Target: audit.Target{Kind: audit.TargetUser, ID: user.ID.String()}, Outcome: audit.OutcomeAllowed,
 		SourceAddress: sourceAddress,
@@ -151,38 +151,49 @@ func (p *Database) CreateLocalMember(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	email, displayName, passwordHash string, role authz.Role,
 ) (Member, error) {
-	return audited(ctx, p, principal, organization, audit.ActionUserProvisioned,
-		func(ctx context.Context, transaction pgx.Tx) (Member, audit.Target, audit.Detail, error) {
-			normalized := strings.ToLower(strings.TrimSpace(email))
-			var userID uuid.UUID
-			if err := transaction.QueryRow(ctx, `
+	if principal.Organization() != organization {
+		return Member{}, ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(organization)
+	if err != nil {
+		return Member{}, err
+	}
+	var result Member
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		normalized := strings.ToLower(strings.TrimSpace(email))
+		var userID uuid.UUID
+		if err := transaction.QueryRow(ctx, `
 				INSERT INTO app_user (issuer, subject, email, display_name)
 				VALUES ($1, $2, $2, $3) RETURNING user_id`,
-				LocalIssuer, normalized, displayName).Scan(&userID); err != nil {
-				if isUniqueViolation(err, "app_user_identity_is_the_issuer_and_subject") {
-					return Member{}, audit.Target{}, nil, ErrLocalAccountExists
-				}
-				return Member{}, audit.Target{}, nil, fmt.Errorf("creating a local member: %w", err)
+			LocalIssuer, normalized, displayName).Scan(&userID); err != nil {
+			if isUniqueViolation(err, "app_user_identity_is_the_issuer_and_subject") {
+				return ErrLocalAccountExists
 			}
-			if _, err := transaction.Exec(ctx, `
+			return fmt.Errorf("creating a local member: %w", err)
+		}
+		if _, err := transaction.Exec(ctx, `
 				INSERT INTO local_password (user_id, password_hash) VALUES ($1, $2)`,
-				userID, passwordHash); err != nil {
-				return Member{}, audit.Target{}, nil, fmt.Errorf("storing a local password: %w", err)
-			}
-			var member Member
-			if err := transaction.QueryRow(ctx, `
+			userID, passwordHash); err != nil {
+			return fmt.Errorf("storing a local password: %w", err)
+		}
+		var member Member
+		if err := transaction.QueryRow(ctx, `
 				INSERT INTO organization_membership
 					(org_id, user_id, role)
 				VALUES ($1, $2, $3)
 				RETURNING user_id, role, created_at`,
-				organization, userID, string(role)).Scan(&member.UserID, &member.Role,
-				&member.CreatedAt); err != nil {
-				return Member{}, audit.Target{}, nil, fmt.Errorf("granting a local membership: %w", err)
-			}
-			member.Email = normalized
-			member.DisplayName = displayName
-			return member,
-				audit.Target{Kind: audit.TargetUser, ID: userID.String()},
-				audit.Detail{"email": normalized, "role": string(role)}, nil
-		})
+			organization, userID, string(role)).Scan(&member.UserID, &member.Role,
+			&member.CreatedAt); err != nil {
+			return fmt.Errorf("granting a local membership: %w", err)
+		}
+		member.Email = normalized
+		member.DisplayName = displayName
+		result = member
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionUserProvisioned,
+			audit.Target{Kind: audit.TargetUser, ID: userID.String()}, audit.Detail{"email": normalized, "role": string(role)})
+	})
+	if err != nil {
+		return Member{}, err
+	}
+	return result, nil
 }
