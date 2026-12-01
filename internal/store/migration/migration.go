@@ -7,19 +7,18 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"slices"
-	"strings"
+		"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-//go:embed migrations/*.sql migrations/legacy/*.sql
+//go:embed migrations/*.sql
 var files embed.FS
 
 const lockKey int64 = 7_263_041_998_120_001
-const baseline = "migrations/0025_schema_baseline.sql"
+const baseline = "migrations/0001_initial.sql"
 
 // Apply runs the pending migrations and records them in one transaction.
 func Apply(ctx context.Context, dsn string) ([]string, error) {
@@ -158,30 +157,16 @@ func ledgerVersions(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func migrationPath(applied []string) ([]string, error) {
-	current, err := fs.Glob(files, "migrations/*.sql")
-	if err != nil {
-		return nil, err
-	}
-	if len(current) == 0 || current[0] != baseline {
-		return nil, errors.New("the embedded baseline must precede all forward migrations")
-	}
-	if len(applied) == 0 || slices.Contains(applied, migrationVersion(baseline)) {
-		return current, nil
-	}
-	legacy, err := fs.Glob(files, "migrations/legacy/*.sql")
-	if err != nil {
-		return nil, err
-	}
-	// Both histories reach the same schema before the first forward migration.
-	return append(legacy, current[1:]...), nil
-}
-
+// pendingMigrations refuses unknown or incomplete histories before making schema changes.
 func pendingMigrations(applied []string) ([]string, error) {
-	migrations, err := migrationPath(applied)
+	migrations, err := fs.Glob(files, "migrations/*.sql")
 	if err != nil {
 		return nil, err
 	}
+	if len(migrations) == 0 || migrations[0] != baseline {
+		return nil, errors.New("the initial schema migration is missing")
+	}
+
 	present := make(map[string]struct{}, len(applied))
 	for _, version := range applied {
 		present[version] = struct{}{}
@@ -189,6 +174,7 @@ func pendingMigrations(applied []string) ([]string, error) {
 	if len(present) != len(applied) {
 		return nil, errors.New("duplicate versions in the migration ledger")
 	}
+
 	var pending []string
 	for _, file := range migrations {
 		version := migrationVersion(file)
@@ -203,7 +189,7 @@ func pendingMigrations(applied []string) ([]string, error) {
 		}
 	}
 	if len(present) != 0 {
-		return nil, errors.New("unrecognized version in the migration ledger; use a release that supports this history")
+		return nil, errors.New("unrecognized version in the migration ledger; pre-release schemas are not supported for in-place upgrade")
 	}
 	return pending, nil
 }
