@@ -71,12 +71,8 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	nativeReport := uuid.New()
 	base := time.Date(2026, 8, 27, 9, 0, 0, 0, time.UTC)
 	if _, err := pool.Exec(t.Context(), `
-		WITH ended AS (
-		    UPDATE investigation SET concluded_at = $3::timestamptz + interval '1 minute'
-		    WHERE org_id = $1 AND investigation_id = $2 RETURNING investigation_id
-		)
-		INSERT INTO agent_execution (org_id, execution_id, investigation_id, status, started_at)
-		SELECT $1, gen_random_uuid(), investigation_id, 'completed', $3 FROM ended`,
+		UPDATE investigation SET concluded_at = $3::timestamptz + interval '1 minute'
+		WHERE org_id = $1 AND investigation_id = $2`,
 		organization, legacyReport, base); err != nil {
 		t.Fatal(err)
 	}
@@ -113,21 +109,20 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		t.Fatalf("generation input = %+v err=%v", input, err)
 	}
 	draft := postmortem.DraftFrom(input)
-	if len(input.InvestigationTimeline) != 4 {
-		t.Fatalf("expected exactly two lifecycle entries per Investigation: %+v", input.InvestigationTimeline)
+	if len(input.InvestigationTimeline) != 3 {
+		t.Fatalf("expected three recorded lifecycle entries: %+v", input.InvestigationTimeline)
 	}
 	for index, expected := range []struct {
 		id          uuid.UUID
 		description string
 	}{
-		{legacyReport, "Investigation started"},
 		{legacyReport, "Investigation concluded"},
 		{nativeReport, "Investigation started"},
 		{nativeReport, "Investigation failed"},
 	} {
 		entry := input.InvestigationTimeline[index]
 		if entry.InvestigationID != expected.id.String() || entry.Description != expected.description ||
-			!entry.At.Equal(base.Add(time.Duration(index)*time.Minute)) {
+			!entry.At.Equal(base.Add(time.Duration(index+1)*time.Minute)) {
 			t.Fatalf("timeline entry %d did not preserve the lifecycle facts: %+v", index, entry)
 		}
 	}

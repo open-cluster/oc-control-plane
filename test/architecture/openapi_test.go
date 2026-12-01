@@ -458,12 +458,14 @@ func TestOpenAPITypesEveryInvestigationResult(t *testing.T) {
 		t.Fatalf("parse the canonical OpenAPI document: %v", err)
 	}
 
-	investigation := document.Components.Schemas["Investigation"]
-	for _, name := range []string{"Investigation", "ConversationTurn"} {
-		got := document.Components.Schemas[name].Properties["status"].Enum
-		if !slices.Equal(got, []string{"queued", "running", "concluded", "failed", "cancelled"}) {
-			t.Errorf("%s lifecycle statuses = %v", name, got)
+	for _, retired := range []string{"ConversationTurn", "ConversationTurnPage"} {
+		if _, present := document.Components.Schemas[retired]; present {
+			t.Errorf("retired schema %s remains documented", retired)
 		}
+	}
+	investigation := document.Components.Schemas["Investigation"]
+	if got := investigation.Properties["status"].Enum; !slices.Equal(got, []string{"queued", "running", "concluded", "failed", "cancelled"}) {
+		t.Errorf("Investigation lifecycle statuses = %v", got)
 	}
 	for _, retired := range []string{"integrationId", "spend"} {
 		if _, present := investigation.Properties[retired]; present {

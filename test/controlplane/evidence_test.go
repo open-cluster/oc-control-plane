@@ -195,7 +195,7 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		VALUES ($1, $2, 'slack', 'private conversation')`, surfaceOrg, privateChat); err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{"", "/turns", "/messages"} {
+	for _, suffix := range []string{"", "/messages"} {
 		path := plane.base(surfaceOrg) + "/conversations/" + privateChat.String() + suffix
 		if status, body := plane.call(t, http.MethodGet, path, nil); status != http.StatusNotFound {
 			t.Fatalf("web Conversation endpoint exposed Slack content: %d %s", status, body)
@@ -255,12 +255,12 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		surfaceOrg, webChat, ids[2]); err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{"", "/turns", "/messages"} {
+	for _, suffix := range []string{"", "/messages"} {
 		path := plane.base(surfaceOrg) + "/conversations/" + webChat.String() + suffix
 		status, body := plane.call(t, http.MethodGet, path, nil)
 		if status != http.StatusOK || strings.Contains(body, "prior restricted summary") ||
-			strings.Contains(body, ids[2].String()) || (suffix == "/turns" && !strings.Contains(body, current.String())) {
-			t.Errorf("web Conversation projection exposed restricted history or lost a visible turn: %d %s", status, body)
+			strings.Contains(body, ids[2].String()) {
+			t.Errorf("web Conversation projection exposed restricted history or failed: %d %s", status, body)
 		}
 	}
 

@@ -124,7 +124,7 @@ func TestExplicitInvestigationDoesNotOwnChatContext(t *testing.T) {
 	if status != http.StatusNoContent {
 		t.Fatalf("delete Chat = %d: %s", status, body)
 	}
-	for _, suffix := range []string{"", "/messages", "/turns"} {
+	for _, suffix := range []string{"", "/messages"} {
 		if status, body := plane.call(t, http.MethodGet, base+"/conversations/"+chat.ID+suffix, nil); status != http.StatusNotFound {
 			t.Fatalf("read deleted Chat at %q = %d: %s", suffix, status, body)
 		}
