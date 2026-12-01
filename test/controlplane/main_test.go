@@ -520,7 +520,7 @@ func TestControlPlane_RefusesAnIncompatibleDatabaseBeforeListening(t *testing.T)
 		want    string
 	}{
 		{name: "missing", want: "the migration ledger is missing; run the migration command"},
-		{name: "pending", version: "0001_current_schema", want: "schema migration 0002_"},
+		{name: "previous-development", version: "0001_current_schema", want: "unrecognized version in the migration ledger"},
 		{name: "newer", version: "9999_newer_schema", want: "unrecognized version in the migration ledger"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
