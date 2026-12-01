@@ -113,10 +113,11 @@ var (
 )
 
 var enumColumns = map[string]map[string][]int{
-	"integration.go": {"status": append(append(append([]int(nil), jobStatusValues...),
-		slackMessageStatusValues...), slackReplyValues...)},
-	"lease.go":  {"status": jobStatusValues},
-	"result.go": {"status": jobStatusValues},
+	"CancelIntegrationRelayJobs":       {"status": jobStatusValues},
+	"FailDisconnectedSlackMessageWork": {"status": slackMessageStatusValues},
+	"FailDisconnectedSlackReplies":     {"status": slackReplyValues},
+	"lease.go":                         {"status": jobStatusValues},
+	"result.go":                        {"status": jobStatusValues},
 	"job.go": {"status": append(append([]int(nil), jobStatusValues...),
 		investigationStatusValues...)},
 	"relays.go":             {"status": jobStatusValues},
@@ -156,34 +157,58 @@ func TestSQLComparesEnumColumnsOnlyToDeclaredValues(t *testing.T) {
 	inspected := 0
 	for name, file := range storageProductionFiles(t) {
 		for _, sql := range sqlLiterals(file) {
-			for _, column := range scannedColumns {
-				literals := enumLiteralsFor(sql, column)
-				if len(literals) == 0 {
-					continue
-				}
-				legal, declared := enumColumns[name][column]
-				if !declared {
-					t.Errorf("%s compares %s to %v, but no enum is recorded for that column in "+
-						"this file; add it to enumColumns so the values are checked",
-						name, column, literals)
-					continue
-				}
-				inspected += len(literals)
-				for _, literal := range literals {
-					if !containsValue(legal, literal) {
-						t.Errorf("%s compares %s to %d; the values recorded for that column are "+
-							"%v. If a constant was added, record it above — these values are a "+
-							"storage contract, and extending them is a decision",
-							name, column, literal, legal)
-					}
-				}
-			}
+			inspected += checkSQLEnumLiterals(t, name, sql)
+		}
+	}
+
+	directory := filepath.Join(moduleRoot, "internal", "store", "postgres", "queries")
+	files, err := filepath.Glob(filepath.Join(directory, "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("finding named SQL in %s: %v", directory, err)
+	}
+	for _, file := range files {
+		source, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("reading %s: %v", file, err)
+		}
+		for _, query := range strings.Split(string(source), "-- name: ")[1:] {
+			header, sql, _ := strings.Cut(query, "\n")
+			name, _, _ := strings.Cut(header, " ")
+			inspected += checkSQLEnumLiterals(t, name, sql)
 		}
 	}
 
 	if inspected == 0 {
 		t.Fatal("no enum literals were inspected; the gate would pass vacuously")
 	}
+}
+
+func checkSQLEnumLiterals(t *testing.T, name, sql string) int {
+	t.Helper()
+
+	inspected := 0
+	for _, column := range scannedColumns {
+		literals := enumLiteralsFor(sql, column)
+		if len(literals) == 0 {
+			continue
+		}
+		legal, declared := enumColumns[name][column]
+		if !declared {
+			t.Errorf("%s compares %s to %v, but no enum is recorded for that column. Add it to enumColumns.",
+				name, column, literals)
+			continue
+		}
+		inspected += len(literals)
+		for _, literal := range literals {
+			if !containsValue(legal, literal) {
+				t.Errorf("%s compares %s to %d; the values recorded for that column are "+
+					"%v. If a constant was added, record it above — these values are a "+
+					"storage contract, and extending them is a decision",
+					name, column, literal, legal)
+			}
+		}
+	}
+	return inspected
 }
 
 func TestEnumLiteralScannerCatchesAnUndeclaredValue(t *testing.T) {

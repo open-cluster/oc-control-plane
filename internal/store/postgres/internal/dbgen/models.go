@@ -3,3 +3,26 @@
 //   sqlc v1.31.1
 
 package dbgen
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type Integration struct {
+	IntegrationID       uuid.UUID
+	OrgID               uuid.UUID
+	Provider            string
+	Name                string
+	Configuration       []byte
+	RelayID             pgtype.UUID
+	CredentialSealed    []byte
+	WebhookSecretDigest []byte
+	VerificationStatus  pgtype.Text
+	VerifiedAt          pgtype.Timestamptz
+	VerificationGrants  []string
+	Disconnected        bool
+	CreatedAt           time.Time
+}

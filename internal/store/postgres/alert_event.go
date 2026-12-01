@@ -43,7 +43,7 @@ func (p *Database) RecordDelivery(
 		return DeliveryOutcome{}, fmt.Errorf("beginning delivery: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	if err := lockActiveIntegration(ctx, transaction, organization, delivery.Integration); err != nil {
+	if err := p.lockActiveIntegration(ctx, transaction, organization, delivery.Integration); err != nil {
 		return DeliveryOutcome{}, err
 	}
 
