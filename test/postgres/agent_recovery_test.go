@@ -307,7 +307,7 @@ func TestAgentExecutionCannotPublishAfterOwnershipEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	for _, change := range []string{"cancel", "reclaim", "delete"} {
+	for _, change := range []string{"cancel", "reclaim", "delete", "indefinite-expiry"} {
 		t.Run(change, func(t *testing.T) {
 			chat := openConversation(t, database, org, "Fence a stale product result")
 			queued, err := database.AdmitAgentChat(ctx, ownerOf(t, org), org, chat.ID, uuid.New(), conversation.NewMessage{Text: "one input"})
@@ -336,6 +336,14 @@ func TestAgentExecutionCannotPublishAfterOwnershipEnds(t *testing.T) {
 				expireAgentClaim(t, pool, org, stale.ID)
 				if _, err := database.ClaimAgentExecution(ctx, org, stale.ID, time.Minute); err != nil {
 					t.Fatal(err)
+				}
+			case "indefinite-expiry":
+				if _, err := pool.Exec(ctx, `UPDATE agent_execution SET lease_expires_at = 'infinity'::timestamptz
+					WHERE org_id = $1 AND execution_id = $2`, org, stale.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := database.RenewAgentExecution(ctx, org, stale, time.Minute); !errors.Is(err, storage.ErrAgentLeaseLost) {
+					t.Fatalf("indefinite lease renewal error = %v", err)
 				}
 			case "delete":
 				if _, err := pool.Exec(ctx, "DELETE FROM conversation_message WHERE org_id = $1 AND conversation_id = $2 AND sequence = $3", org, chat.ID, stale.MessageSequence); err != nil {
@@ -671,7 +679,7 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 	}
 
 	kill := startAgentRecoveryProcess(t, path)
-	awaitAgentDatabaseGate(t, ctx, pool, "UPDATE investigation SET status")
+	awaitAgentDatabaseGate(t, ctx, pool, "-- name: FinishAgentInvestigation")
 	kill()
 	interrupted, err := database.Investigation(ctx, org, opened)
 	if err != nil || interrupted.Status != investigation.StatusRunning || interrupted.Conclusion.Summary != "" {

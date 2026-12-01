@@ -99,7 +99,7 @@ WITH owned AS MATERIALIZED (
      FOR UPDATE)
 SELECT lease_expires_at, conversation_id, investigation_id, message_sequence
   FROM owned
- WHERE lease_expires_at > clock_timestamp();
+ WHERE isfinite(lease_expires_at) AND lease_expires_at > clock_timestamp();
 
 -- name: AgentLeaseIsCurrent :one
 SELECT sqlc.arg(expires_at)::timestamptz > clock_timestamp();
