@@ -1120,7 +1120,6 @@ func TestUnrecognizedMigrationLedgerIsRefusedWithoutMutation(t *testing.T) {
 	}
 }
 
-
 func TestOutOfOrderMigrationLedgerIsRefusedWithoutMutation(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
@@ -1161,8 +1160,8 @@ func TestOutOfOrderMigrationLedgerIsRefusedWithoutMutation(t *testing.T) {
 		`SELECT array_agg(version ORDER BY version) FROM schema_migration`).Scan(&versions); err != nil {
 		t.Fatal(err)
 	}
-	if marker != "preserve me" || !reflect.DeepEqual(versions,
-		[]string{"0001_current_schema", "0003_cleanup_conversation_schema"}) {
+	want := []string{"0001_current_schema", "0003_cleanup_conversation_schema"}
+	if marker != "preserve me" || !reflect.DeepEqual(versions, want) {
 		t.Fatalf("refusal mutated database: marker=%q versions=%v", marker, versions)
 	}
 }
