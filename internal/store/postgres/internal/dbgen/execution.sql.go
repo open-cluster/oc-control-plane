@@ -560,6 +560,37 @@ func (q *Queries) PromoteConversationCheckpoint(ctx context.Context, arg Promote
 	return err
 }
 
+const queueChatExecution = `-- name: QueueChatExecution :one
+INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence)
+VALUES ($1, $2, $3::uuid,
+        $4::bigint)
+RETURNING execution_id, status
+`
+
+type QueueChatExecutionParams struct {
+	OrgID           uuid.UUID
+	ExecutionID     uuid.UUID
+	ConversationID  uuid.UUID
+	MessageSequence int64
+}
+
+type QueueChatExecutionRow struct {
+	ExecutionID uuid.UUID
+	Status      string
+}
+
+func (q *Queries) QueueChatExecution(ctx context.Context, arg QueueChatExecutionParams) (QueueChatExecutionRow, error) {
+	row := q.db.QueryRow(ctx, queueChatExecution,
+		arg.OrgID,
+		arg.ExecutionID,
+		arg.ConversationID,
+		arg.MessageSequence,
+	)
+	var i QueueChatExecutionRow
+	err := row.Scan(&i.ExecutionID, &i.Status)
+	return i, err
+}
+
 const queueInvestigationExecution = `-- name: QueueInvestigationExecution :one
 INSERT INTO agent_execution (org_id, execution_id, investigation_id)
 VALUES ($1, gen_random_uuid(), $2::uuid)
@@ -576,6 +607,22 @@ func (q *Queries) QueueInvestigationExecution(ctx context.Context, arg QueueInve
 	var execution_id uuid.UUID
 	err := row.Scan(&execution_id)
 	return execution_id, err
+}
+
+const queueSlackReply = `-- name: QueueSlackReply :exec
+INSERT INTO slack_reply (org_id, reply_id, execution_id, conversation_id, updated_at)
+VALUES ($1, $2, $2, $3, now())
+`
+
+type QueueSlackReplyParams struct {
+	OrgID          uuid.UUID
+	ReplyID        uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) QueueSlackReply(ctx context.Context, arg QueueSlackReplyParams) error {
+	_, err := q.db.Exec(ctx, queueSlackReply, arg.OrgID, arg.ReplyID, arg.ConversationID)
+	return err
 }
 
 const renewAgentLease = `-- name: RenewAgentLease :exec

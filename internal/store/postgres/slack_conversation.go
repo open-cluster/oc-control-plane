@@ -82,7 +82,8 @@ func (p *Database) RecordSlackMessage(
 		return SlackMessageOutcome{}, fmt.Errorf("beginning a slack message: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	if err := lockOrganizationAdmissions(ctx, p.queries.WithTx(transaction), organization); err != nil {
+	queries := p.queries.WithTx(transaction)
+	if err := lockOrganizationAdmissions(ctx, queries, organization); err != nil {
 		return SlackMessageOutcome{}, err
 	}
 	conversationID, opened, err := bindThread(ctx, transaction, organization, said)
@@ -121,18 +122,18 @@ func (p *Database) RecordSlackMessage(
 			return SlackMessageOutcome{Duplicate: true}, nil
 		}
 	}
-	if err := checkConversationQueueCapacity(ctx, p.queries.WithTx(transaction), organization); err != nil {
+	if err := checkConversationQueueCapacity(ctx, queries, organization); err != nil {
 		return SlackMessageOutcome{}, err
 	}
 	now := time.Now().UTC()
 	window := conversation.Window{From: now.Add(-conversation.QuestionWindow(conversation.DefaultIncidentWindowLead)), Until: now}
-	message, err := insertConversationMessage(ctx, transaction, organization, conversationID, conversation.NewMessage{
+	message, err := insertConversationMessage(ctx, queries, organization, conversationID, conversation.NewMessage{
 		Role: conversation.RoleUser, AuthorID: said.AuthorID, AuthorName: said.AuthorName, Text: said.Text,
 	}, window, nil, said.MessageID)
 	if err != nil {
 		return SlackMessageOutcome{}, err
 	}
-	if err := queueSlackChat(ctx, transaction, organization, conversationID, message.Sequence); err != nil {
+	if err := queueSlackChat(ctx, queries, organization, conversationID, message.Sequence); err != nil {
 		return SlackMessageOutcome{}, err
 	}
 	if err := writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{

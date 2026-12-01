@@ -176,3 +176,13 @@ SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(org_id)::uuid::text, 0));
 SELECT count(*)
 FROM agent_execution
 WHERE org_id = sqlc.arg(org_id) AND status = 'queued' AND conversation_id IS NOT NULL;
+
+-- name: QueueChatExecution :one
+INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence)
+VALUES (sqlc.arg(org_id), sqlc.arg(execution_id), sqlc.arg(conversation_id)::uuid,
+        sqlc.arg(message_sequence)::bigint)
+RETURNING execution_id, status;
+
+-- name: QueueSlackReply :exec
+INSERT INTO slack_reply (org_id, reply_id, execution_id, conversation_id, updated_at)
+VALUES (sqlc.arg(org_id), sqlc.arg(reply_id), sqlc.arg(reply_id), sqlc.arg(conversation_id), now());

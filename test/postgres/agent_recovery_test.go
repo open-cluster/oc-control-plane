@@ -547,7 +547,7 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 	kill()
 	expireAgentClaim(t, pool, org, execution.ID)
 	kill = startAgentRecoveryProcess(t, path)
-	awaitAgentDatabaseGate(t, ctx, pool, "INSERT INTO conversation_message")
+	awaitAgentDatabaseGate(t, ctx, pool, "-- name: InsertConversationMessage")
 	kill()
 	if toolCalls.Load() != 2 || modelCalls.Load() != 3 {
 		t.Fatalf("mid-step recovery used %d model calls and %d tools", modelCalls.Load(), toolCalls.Load())

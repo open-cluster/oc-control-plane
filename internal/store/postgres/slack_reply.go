@@ -11,6 +11,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 const (
@@ -20,14 +21,14 @@ const (
 	SlackReplyFailed     = 4
 )
 
-func queueSlackChat(ctx context.Context, tx pgx.Tx, org, conversationID uuid.UUID, sequence int64) error {
-	chat, err := queueAgentChat(ctx, tx, org, conversationID, sequence)
+func queueSlackChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64) error {
+	chat, err := queueAgentChat(ctx, queries, org, conversationID, sequence)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO slack_reply (org_id, reply_id, execution_id, conversation_id, updated_at)
-		VALUES ($1, $2, $2, $3, now())`, org, chat.ID, conversationID)
-	return err
+	return queries.QueueSlackReply(ctx, dbgen.QueueSlackReplyParams{
+		OrgID: org, ReplyID: chat.ID, ConversationID: conversationID,
+	})
 }
 
 func (p *Database) ClaimSlackReplies(
