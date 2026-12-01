@@ -193,6 +193,10 @@ func pendingMigrations(applied []string) ([]string, error) {
 	for _, file := range migrations {
 		version := migrationVersion(file)
 		if _, done := present[version]; done {
+			if len(pending) != 0 {
+				return nil, fmt.Errorf("out-of-order migration history: %s is recorded after missing %s",
+					version, migrationVersion(pending[0]))
+			}
 			delete(present, version)
 		} else {
 			pending = append(pending, file)
