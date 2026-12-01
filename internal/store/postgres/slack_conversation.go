@@ -82,7 +82,7 @@ func (p *Database) RecordSlackMessage(
 		return SlackMessageOutcome{}, fmt.Errorf("beginning a slack message: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	if err := lockOrganizationAdmissions(ctx, transaction, organization); err != nil {
+	if err := lockOrganizationAdmissions(ctx, p.queries.WithTx(transaction), organization); err != nil {
 		return SlackMessageOutcome{}, err
 	}
 	conversationID, opened, err := bindThread(ctx, transaction, organization, said)
@@ -121,7 +121,7 @@ func (p *Database) RecordSlackMessage(
 			return SlackMessageOutcome{Duplicate: true}, nil
 		}
 	}
-	if err := checkConversationQueueCapacity(ctx, transaction, organization); err != nil {
+	if err := checkConversationQueueCapacity(ctx, p.queries.WithTx(transaction), organization); err != nil {
 		return SlackMessageOutcome{}, err
 	}
 	now := time.Now().UTC()

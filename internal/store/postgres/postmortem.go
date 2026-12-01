@@ -16,6 +16,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var _ postmortem.Store = (*Database)(nil)
@@ -41,25 +42,22 @@ func (p *Database) GenerationInput(
 	if err != nil {
 		return postmortem.GenerationInput{}, err
 	}
-	input := postmortem.GenerationInput{IncidentID: incidentID}
-	var status int16
-	var resolvedAt *time.Time
-	err = pool.QueryRow(ctx, `
-		SELECT title, status, first_seen_at, resolved_at
-		  FROM incident
-		 WHERE incident_id = $1 AND org_id = $2`, incidentID, organization).Scan(
-		&input.Title, &status, &input.FirstSeenAt, &resolvedAt)
+	record, err := p.queries.PostmortemIncident(ctx, dbgen.PostmortemIncidentParams{
+		OrgID: organization, IncidentID: incidentID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return postmortem.GenerationInput{}, postmortem.ErrUnknown
 	}
 	if err != nil {
-		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem incident: %w", err)
+		return postmortem.GenerationInput{}, fmt.Errorf("reading Postmortem Incident: %w", err)
 	}
-	if incident.Status(status) != incident.StatusResolved || resolvedAt == nil {
+	if incident.Status(record.Status) != incident.StatusResolved || !record.ResolvedAt.Valid {
 		return postmortem.GenerationInput{}, postmortem.ErrNotEligible
 	}
-	input.ResolvedAt = *resolvedAt
-
+	input := postmortem.GenerationInput{
+		IncidentID: incidentID, Title: record.Title,
+		FirstSeenAt: record.FirstSeenAt, ResolvedAt: record.ResolvedAt.Time,
+	}
 	alerts, err := pool.Query(ctx, `
 		SELECT title, summary, started_at
 		  FROM alert_event
@@ -239,9 +237,16 @@ func (p *Database) Postmortem(
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
-	return scanPostmortem(pool.QueryRow(ctx, `SELECT `+postmortemColumns+`
-		FROM postmortem p WHERE incident_id = $1 AND org_id = $2 AND `+webPostmortemSource,
-		incidentID, organization))
+	return readWebPostmortem(ctx, pool, organization, incidentID, false)
+}
+
+func readWebPostmortem(ctx context.Context, queries querier, organization, incidentID uuid.UUID, lock bool) (postmortem.Postmortem, error) {
+	query := `SELECT ` + postmortemColumns + `
+		FROM postmortem p WHERE incident_id = $1 AND org_id = $2 AND ` + webPostmortemSource
+	if lock {
+		query += " FOR UPDATE"
+	}
+	return scanPostmortem(queries.QueryRow(ctx, query, incidentID, organization))
 }
 
 func (p *Database) CreateDraft(
@@ -261,20 +266,22 @@ func (p *Database) CreateDraft(
 		if err != nil {
 			return err
 		}
-		row := tx.QueryRow(ctx, `
-				INSERT INTO postmortem (incident_id, org_id, status, revision, document, updated_at)
-				VALUES ($1, $2, $3, $4, $5, now())
-				RETURNING `+postmortemColumns,
-			draft.IncidentID, organization, postmortem.StatusDraft, 1, document)
-		created, err := scanPostmortem(row)
+		queries := p.queries.WithTx(tx)
+		row, err := queries.CreatePostmortemDraft(ctx, dbgen.CreatePostmortemDraftParams{
+			OrgID: organization, IncidentID: draft.IncidentID, Status: string(postmortem.StatusDraft), Document: document,
+		})
 		if isUniqueViolation(err, "postmortem_pkey") {
 			return postmortem.ErrAlreadyExists
 		}
 		if err != nil {
 			return err
 		}
+		created, err := postmortemFromRow(row)
+		if err != nil {
+			return err
+		}
 		result = created
-		return recordMutationAudit(ctx, p.queries.WithTx(tx), principal, audit.ActionPostmortemCreated,
+		return recordMutationAudit(ctx, queries, principal, audit.ActionPostmortemCreated,
 			audit.Target{Kind: audit.TargetPostmortem, ID: created.IncidentID.String()}, audit.Detail{"revision": created.Revision})
 	})
 	if err != nil {
@@ -336,9 +343,7 @@ func (p *Database) Correct(
 	}
 	var result postmortem.Postmortem
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		current, err := scanPostmortem(tx.QueryRow(ctx, `SELECT `+postmortemColumns+`
-				FROM postmortem p WHERE incident_id = $1 AND org_id = $2 AND `+webPostmortemSource+` FOR UPDATE`,
-			incidentID, organization))
+		current, err := readWebPostmortem(ctx, tx, organization, incidentID, true)
 		if err != nil {
 			return err
 		}
@@ -428,9 +433,7 @@ func (p *Database) Review(
 			incidentID, organization, postmortem.StatusReviewed,
 			principal.UserID(), postmortem.StatusDraft))
 		if errors.Is(err, postmortem.ErrUnknown) {
-			current, readErr := scanPostmortem(tx.QueryRow(ctx, `SELECT `+postmortemColumns+`
-					FROM postmortem p WHERE incident_id = $1 AND org_id = $2 AND `+webPostmortemSource,
-				incidentID, organization))
+			current, readErr := readWebPostmortem(ctx, tx, organization, incidentID, false)
 			if readErr == nil && current.Status == postmortem.StatusReviewed {
 				return postmortem.ErrAlreadyReviewed
 			}
@@ -449,35 +452,34 @@ func (p *Database) Review(
 }
 
 func scanPostmortem(row scanned) (postmortem.Postmortem, error) {
-	var (
-		found            postmortem.Postmortem
-		incidentID       uuid.UUID
-		status           string
-		revision         int
-		document         []byte
-		createdAt        time.Time
-		updatedAt        time.Time
-		reviewedAt       *time.Time
-		reviewedByUserID *uuid.UUID
-	)
-	if err := row.Scan(&incidentID, &status, &revision, &document,
-		&createdAt, &updatedAt, &reviewedAt, &reviewedByUserID); err != nil {
+	var stored dbgen.Postmortem
+	if err := row.Scan(&stored.IncidentID, &stored.Status, &stored.Revision, &stored.Document,
+		&stored.CreatedAt, &stored.UpdatedAt, &stored.ReviewedAt, &stored.ReviewedByUserID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return postmortem.Postmortem{}, postmortem.ErrUnknown
 		}
 		return postmortem.Postmortem{}, err
 	}
-	if err := json.Unmarshal(document, &found); err != nil {
-		return postmortem.Postmortem{}, fmt.Errorf("decoding postmortem: %w", err)
+	return postmortemFromRow(stored)
+}
+
+func postmortemFromRow(row dbgen.Postmortem) (postmortem.Postmortem, error) {
+	var found postmortem.Postmortem
+	if err := json.Unmarshal(row.Document, &found); err != nil {
+		return postmortem.Postmortem{}, fmt.Errorf("decoding Postmortem: %w", err)
 	}
-	found.IncidentID = incidentID
-	found.Status = postmortem.Status(status)
-	found.Revision = revision
-	found.CreatedAt = createdAt
-	found.UpdatedAt = updatedAt
-	found.ReviewedByUserID = reviewedByUserID
-	if reviewedAt != nil {
-		found.ReviewedAt = *reviewedAt
+	found.IncidentID = row.IncidentID
+	found.Status = postmortem.Status(row.Status)
+	found.Revision = int(row.Revision)
+	found.CreatedAt = row.CreatedAt
+	found.UpdatedAt = row.UpdatedAt
+	found.ReviewedByUserID = nil
+	if row.ReviewedByUserID.Valid {
+		userID := uuid.UUID(row.ReviewedByUserID.Bytes)
+		found.ReviewedByUserID = &userID
+	}
+	if row.ReviewedAt.Valid {
+		found.ReviewedAt = row.ReviewedAt.Time
 	}
 	return found, nil
 }

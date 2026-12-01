@@ -91,7 +91,7 @@ func (p *Database) RecordDelivery(
 			return DeliveryOutcome{}, err
 		}
 	}
-	if err := openAlertInvestigations(ctx, transaction, organization, openedIncidents, policy); err != nil {
+	if err := openAlertInvestigations(ctx, queries, organization, openedIncidents, policy); err != nil {
 		return DeliveryOutcome{}, err
 	}
 	if err = transaction.Commit(ctx); err != nil {
@@ -236,7 +236,7 @@ func (AlertBatchTooLargeError) Error() string {
 }
 
 func openAlertInvestigations(
-	ctx context.Context, tx pgx.Tx, organization uuid.UUID,
+	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
 	incidents []uuid.UUID, policy AlertAdmissionPolicy,
 ) error {
 	if len(incidents) == 0 || !policy.AgentAvailable {
@@ -245,26 +245,15 @@ func openAlertInvestigations(
 	if policy.MaximumPending > 0 && len(incidents) > policy.MaximumPending {
 		return AlertBatchTooLargeError{}
 	}
-	if err := reserveWaitingInvestigations(ctx, tx, organization, policy.MaximumPending, len(incidents)); err != nil {
+	if err := reserveWaitingInvestigations(ctx, queries, organization, policy.MaximumPending, len(incidents)); err != nil {
 		if errors.Is(err, ErrInvestigationCapacity) {
 			return AlertCapacityError{}
 		}
 		return err
 	}
-	_, err := tx.Exec(ctx, `
-		WITH opened AS (
-		    INSERT INTO investigation
-		        (investigation_id, org_id, incident_id, subject, window_from,
-		         window_until, automatic_incident)
-		    SELECT gen_random_uuid(), org_id, incident_id, title,
-		           first_seen_at - ($3 * interval '1 microsecond'), last_seen_at, true
-		      FROM incident
-		     WHERE org_id = $1 AND incident_id = ANY($2::uuid[])
-		    RETURNING org_id, investigation_id
-		)
-		INSERT INTO agent_execution (org_id, execution_id, investigation_id)
-		SELECT org_id, gen_random_uuid(), investigation_id FROM opened`,
-		organization, incidents, policy.WindowLead.Microseconds())
+	err := queries.OpenAutomaticInvestigations(ctx, dbgen.OpenAutomaticInvestigationsParams{
+		OrgID: organization, IncidentIds: incidents, WindowLeadMicros: policy.WindowLead.Microseconds(),
+	})
 	if err != nil {
 		return fmt.Errorf("opening automatic Incident Investigations: %w", err)
 	}

@@ -54,3 +54,40 @@ type Integration struct {
 	Disconnected        bool
 	CreatedAt           time.Time
 }
+
+type Investigation struct {
+	InvestigationID   uuid.UUID
+	OrgID             uuid.UUID
+	IncidentID        pgtype.UUID
+	Subject           string
+	WindowFrom        time.Time
+	WindowUntil       time.Time
+	Status            int16
+	Conclusion        []byte
+	Error             string
+	SpendInputTokens  int64
+	SpendOutputTokens int64
+	CreatedAt         time.Time
+	ConcludedAt       pgtype.Timestamptz
+	StoppedBy         string
+	ConversationID    pgtype.UUID
+	Turn              pgtype.Int2
+	CancelRequestedAt pgtype.Timestamptz
+	AutomaticIncident bool
+	RequestedBy       pgtype.UUID
+	RequestKey        pgtype.Text
+	RequestHash       []byte
+}
+
+type Postmortem struct {
+	IncidentID       uuid.UUID
+	OrgID            uuid.UUID
+	Status           string
+	Revision         int32
+	Document         []byte
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	ReviewedAt       pgtype.Timestamptz
+	ReviewedByUserID pgtype.UUID
+	SourceRestricted bool
+}

@@ -168,3 +168,11 @@ SET status = sqlc.arg(status), conclusion = sqlc.arg(conclusion),
     spend_input_tokens = sqlc.arg(input_tokens), spend_output_tokens = sqlc.arg(output_tokens)
 WHERE org_id = sqlc.arg(org_id) AND investigation_id = sqlc.arg(investigation_id)
   AND status = sqlc.arg(running_status)::smallint;
+
+-- name: LockOrganizationAdmissions :exec
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(org_id)::uuid::text, 0));
+
+-- name: CountQueuedConversationExecutions :one
+SELECT count(*)
+FROM agent_execution
+WHERE org_id = sqlc.arg(org_id) AND status = 'queued' AND conversation_id IS NOT NULL;

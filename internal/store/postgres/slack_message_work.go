@@ -28,7 +28,7 @@ func (d *Database) RecoverSlackMessage(
 	}
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		target := audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}
-		if err := lockOrganizationAdmissions(ctx, tx, org); err != nil {
+		if err := lockOrganizationAdmissions(ctx, d.queries.WithTx(tx), org); err != nil {
 			return err
 		}
 		if err := d.lockConversation(ctx, tx, org, conversationID); err != nil {
@@ -42,7 +42,7 @@ func (d *Database) RecoverSlackMessage(
 		if err := lockSlackInstallation(ctx, tx, org, integrationID, nil); err != nil {
 			return err
 		}
-		if err := checkConversationQueueCapacity(ctx, tx, org); err != nil {
+		if err := checkConversationQueueCapacity(ctx, d.queries.WithTx(tx), org); err != nil {
 			return err
 		}
 		if err := queueSlackChat(ctx, tx, org, conversationID, sequence); err != nil {

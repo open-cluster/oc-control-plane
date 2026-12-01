@@ -263,6 +263,19 @@ func (q *Queries) ConversationToolScope(ctx context.Context, arg ConversationToo
 	return i, err
 }
 
+const countQueuedConversationExecutions = `-- name: CountQueuedConversationExecutions :one
+SELECT count(*)
+FROM agent_execution
+WHERE org_id = $1 AND status = 'queued' AND conversation_id IS NOT NULL
+`
+
+func (q *Queries) CountQueuedConversationExecutions(ctx context.Context, orgID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countQueuedConversationExecutions, orgID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteAgentSessionCheckpoint = `-- name: DeleteAgentSessionCheckpoint :exec
 DELETE FROM agent_checkpoint WHERE org_id = $1 AND session_id = $2 AND writer_execution_id = $3::uuid
 `
@@ -499,6 +512,15 @@ func (q *Queries) LockCurrentExecutionLease(ctx context.Context, arg LockCurrent
 		&i.MessageSequence,
 	)
 	return i, err
+}
+
+const lockOrganizationAdmissions = `-- name: LockOrganizationAdmissions :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))
+`
+
+func (q *Queries) LockOrganizationAdmissions(ctx context.Context, orgID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockOrganizationAdmissions, orgID)
+	return err
 }
 
 const lockToolSourceIntegrations = `-- name: LockToolSourceIntegrations :one

@@ -372,18 +372,16 @@ func scanMessage(row scanned, extra ...any) (conversation.Message, error) {
 
 const maxQueuedMessages = 100
 
-func lockOrganizationAdmissions(ctx context.Context, tx pgx.Tx, org uuid.UUID) error {
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, org.String()); err != nil {
+func lockOrganizationAdmissions(ctx context.Context, queries *dbgen.Queries, org uuid.UUID) error {
+	if err := queries.LockOrganizationAdmissions(ctx, org); err != nil {
 		return fmt.Errorf("locking Organization work admission: %w", err)
 	}
 	return nil
 }
 
-func checkConversationQueueCapacity(ctx context.Context, tx pgx.Tx, organization uuid.UUID) error {
-	var queued int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent_execution
-	    WHERE org_id = $1 AND status = 'queued' AND conversation_id IS NOT NULL`,
-		organization).Scan(&queued); err != nil {
+func checkConversationQueueCapacity(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID) error {
+	queued, err := queries.CountQueuedConversationExecutions(ctx, organization)
+	if err != nil {
 		return fmt.Errorf("counting queued Messages: %w", err)
 	}
 	if queued >= maxQueuedMessages {

@@ -113,6 +113,8 @@ var (
 )
 
 var enumColumns = map[string]map[string][]int{
+	"CountWaitingInvestigations":       {"status": investigationStatusValues},
+	"CancelInvestigationRelayJobs":     {"status": jobStatusValues},
 	"CancelIntegrationRelayJobs":       {"status": jobStatusValues},
 	"FailDisconnectedSlackMessageWork": {"status": slackMessageStatusValues},
 	"FailDisconnectedSlackReplies":     {"status": slackReplyValues},
@@ -132,9 +134,6 @@ var enumColumns = map[string]map[string][]int{
 	"slack_reply.go":        {"status": append(append([]int(nil), slackReplyValues...), investigationStatusValues...), "role": conversationRoleValues},
 	"investigation.go": {"status": append(append(append([]int(nil), investigationStatusValues...),
 		incidentStatusValues...), jobStatusValues...)},
-	"conversation_context.go": {
-		"status": investigationStatusValues, "role": conversationRoleValues,
-	},
 	"agent_execution.go":       {"status": investigationStatusValues, "role": conversationRoleValues},
 	"execution_snapshot.go":    {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "role": conversationRoleValues},
 	"conversation_messages.go": {"role": conversationRoleValues},

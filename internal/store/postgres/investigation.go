@@ -11,9 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var _ investigation.HTTPStore = (*Database)(nil)
@@ -42,21 +44,29 @@ func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, e
 	}{InvestigationID: execution.InvestigationID}
 	var trigger investigation.Trigger
 	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		window, _, err := agentToolScope(ctx, p.queries.WithTx(tx), org, execution)
+		queries := p.queries.WithTx(tx)
+		window, _, err := agentToolScope(ctx, queries, org, execution)
 		if err != nil {
 			return err
 		}
 		input.WindowFrom, input.WindowUntil = window.From, window.Until
-		var incidentID uuid.NullUUID
-		err = tx.QueryRow(ctx, `SELECT subject, incident_id FROM investigation
-			WHERE org_id = $1 AND investigation_id = $2`, org, execution.InvestigationID).
-			Scan(&input.Subject, &incidentID)
-		if err != nil || !incidentID.Valid {
+		row, err := queries.InvestigationAgentInput(ctx, dbgen.InvestigationAgentInputParams{
+			OrgID: org, InvestigationID: execution.InvestigationID,
+		})
+		if err != nil {
 			return err
 		}
-		trigger, err = scanTrigger(tx.QueryRow(ctx, `
-			SELECT `+triggerColumns+`
-			 WHERE e.incident_id = $1 AND e.org_id = $2`, incidentID.UUID, org))
+		input.Subject = row.Subject
+		if !row.IncidentID.Valid {
+			return nil
+		}
+		inspection, err := queries.InvestigationTrigger(ctx, dbgen.InvestigationTriggerParams{
+			OrgID: org, IncidentID: uuid.UUID(row.IncidentID.Bytes),
+		})
+		if err != nil {
+			return err
+		}
+		trigger, err = investigationTriggerFromRow(inspection)
 		return err
 	})
 	if err != nil {
@@ -272,6 +282,120 @@ func (p *Database) QueryInvestigations(
 	return list, nil
 }
 
+func (p *Database) CreateInvestigation(
+	ctx context.Context, principal authz.Principal, org uuid.UUID,
+	request investigation.NewInvestigation, maxPending int,
+) (investigation.Investigation, error) {
+	if principal.Organization() != org || !principal.HavePermission(authz.InvestigationOpen) {
+		return investigation.Investigation{}, ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(org)
+	if err != nil {
+		return investigation.Investigation{}, err
+	}
+	var created investigation.Investigation
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		created, err = p.createInvestigation(ctx, tx, principal, org, request, maxPending)
+		return err
+	})
+	if err != nil {
+		return investigation.Investigation{}, err
+	}
+	return created, nil
+}
+
+func (p *Database) createInvestigation(ctx context.Context, tx pgx.Tx, principal authz.Principal, org uuid.UUID,
+	request investigation.NewInvestigation, maxPending int,
+) (investigation.Investigation, error) {
+	queries := p.queries.WithTx(tx)
+	if request.RequestKey != "" || request.ConversationID != uuid.Nil || maxPending > 0 {
+		if err := lockOrganizationAdmissions(ctx, queries, org); err != nil {
+			return investigation.Investigation{}, err
+		}
+	}
+	var hash []byte
+	if request.RequestKey != "" {
+		hash = request.RequestHash[:]
+		prior, err := p.replayInvestigation(ctx, tx, org, principal.UserID(), request.RequestKey, hash)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return prior, err
+		}
+	}
+	if request.ConversationID != uuid.Nil {
+		_, err := queries.LockInvestigationConversation(ctx, dbgen.LockInvestigationConversationParams{
+			OrgID: org, ConversationID: request.ConversationID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return investigation.Investigation{}, conversation.ErrUnknown
+		}
+		if err != nil {
+			return investigation.Investigation{}, err
+		}
+	}
+	if request.ReplayOnly {
+		return investigation.Investigation{}, investigation.ErrAgentUnavailable
+	}
+	if err := checkWaitingInvestigationCapacity(ctx, queries, org, maxPending, 1); err != nil {
+		if errors.Is(err, ErrInvestigationCapacity) {
+			return investigation.Investigation{}, investigation.ErrQueueFull
+		}
+		return investigation.Investigation{}, err
+	}
+	row, err := queries.CreateManualInvestigation(ctx, dbgen.CreateManualInvestigationParams{
+		InvestigationID: uuid.New(), OrgID: org, IncidentID: optionalUUID(request.IncidentID),
+		ConversationID: optionalUUID(request.ConversationID), Subject: request.Subject,
+		WindowFrom: request.WindowFrom, WindowUntil: request.WindowUntil,
+		RequestedBy: optionalUUID(principal.UserID()), RequestKey: request.RequestKey, RequestHash: hash,
+	})
+	if isForeignKeyViolation(err) {
+		return investigation.Investigation{}, investigation.ErrIncidentUnknown
+	}
+	if err != nil {
+		return investigation.Investigation{}, fmt.Errorf("creating an Investigation: %w", err)
+	}
+	created, err := investigationFromRow(row, false)
+	if err != nil {
+		return investigation.Investigation{}, fmt.Errorf("creating an Investigation: %w", err)
+	}
+	created.ExecutionID, err = queries.QueueInvestigationExecution(ctx, dbgen.QueueInvestigationExecutionParams{OrgID: org, InvestigationID: created.ID})
+	if err != nil {
+		return investigation.Investigation{}, err
+	}
+	err = writeEvent(ctx, queries, audit.Event{
+		Organization:  org.String(),
+		Actor:         principal.Actor(),
+		Action:        audit.ActionInvestigationOpened,
+		Target:        audit.Target{Kind: audit.TargetInvestigation, ID: created.ID.String()},
+		Outcome:       audit.OutcomeAllowed,
+		SourceAddress: principal.SourceAddress(),
+		RequestID:     principal.RequestID(),
+	})
+	return created, err
+}
+
+func (p *Database) replayInvestigation(ctx context.Context, tx pgx.Tx, org, requester uuid.UUID, key string,
+	hash []byte,
+) (investigation.Investigation, error) {
+	match, err := p.queries.WithTx(tx).MatchInvestigationRequest(ctx, dbgen.MatchInvestigationRequestParams{
+		OrgID: org, RequestedBy: requester, RequestKey: key, RequestHash: hash,
+	})
+	if err != nil {
+		return investigation.Investigation{}, err
+	}
+	if !match.Identical {
+		return investigation.Investigation{}, investigation.ErrRequestConflict
+	}
+	prior, err := scanInvestigation(tx.QueryRow(ctx, `SELECT `+investigationColumns+`
+		FROM investigation i WHERE i.org_id = $1 AND i.investigation_id = $2 AND `+webInvestigationSource,
+		org, match.InvestigationID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return investigation.Investigation{}, investigation.ErrUnknown
+	}
+	prior.ExecutionID = match.ExecutionID
+	return prior, err
+}
+
 func (p *Database) CancelInvestigation(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID, id uuid.UUID,
 ) (investigation.Investigation, error) {
@@ -308,11 +432,12 @@ func (p *Database) CancelInvestigation(
 		if err != nil {
 			return fmt.Errorf("cancelling an investigation: %w", err)
 		}
-		if err := p.cancelInvestigationWork(ctx, transaction, organization, id); err != nil {
+		queries := p.queries.WithTx(transaction)
+		if err := cancelInvestigationWork(ctx, queries, organization, id); err != nil {
 			return err
 		}
 		result = ended
-		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionInvestigationCancelled,
+		return recordMutationAudit(ctx, queries, principal, audit.ActionInvestigationCancelled,
 			audit.Target{Kind: audit.TargetInvestigation, ID: id.String()}, nil)
 	})
 	if err != nil {
@@ -321,112 +446,75 @@ func (p *Database) CancelInvestigation(
 	return result, nil
 }
 
-func (p *Database) cancelInvestigationWork(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) error {
-	if _, _, err := revokeAgentExecution(ctx, p.queries.WithTx(tx), org, uuid.Nil, uuid.Nil, id); err != nil {
+func cancelInvestigationWork(ctx context.Context, queries *dbgen.Queries, org, id uuid.UUID) error {
+	if _, _, err := revokeAgentExecution(ctx, queries, org, uuid.Nil, uuid.Nil, id); err != nil {
 		return fmt.Errorf("revoking the Investigation lease: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE relay_job
-		   SET status = CASE WHEN status = 0 THEN 4 ELSE status END,
-		       terminal_at = CASE WHEN status = 0 THEN now() ELSE terminal_at END,
-		       cancel_requested_at = coalesce(cancel_requested_at, now())
-		 WHERE org_id = $1 AND investigation_id = $2 AND status IN (0, 1)`, org, id); err != nil {
+	if err := queries.CancelInvestigationRelayJobs(ctx, dbgen.CancelInvestigationRelayJobsParams{
+		OrgID: org, InvestigationID: id,
+	}); err != nil {
 		return fmt.Errorf("cancelling Investigation-owned Relay work: %w", err)
 	}
 	return nil
 }
 
-const triggerColumns = `e.incident_id, e.integration_id, e.title, e.status,
-	       e.first_seen_at, e.last_seen_at, coalesce(s.labels, '{}'::jsonb),
-	       coalesce(s.annotations, '{}'::jsonb), coalesce(s.generator_url, '')
-	  FROM incident e
-	  LEFT JOIN LATERAL (
-	      SELECT labels, annotations, generator_url FROM alert_event
-	       WHERE alert_event.org_id = e.org_id AND alert_event.incident_id = e.incident_id
-	       ORDER BY started_at DESC
-	       LIMIT 1
-	  ) s ON true`
-
-func (p *Database) TriggerIncident(
-	ctx context.Context, organization uuid.UUID, incident uuid.UUID,
-) (investigation.Trigger, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+func (p *Database) TriggerIncident(ctx context.Context, organization, id uuid.UUID) (investigation.Trigger, error) {
+	if _, err := p.poolForOrganization(organization); err != nil {
 		return investigation.Trigger{}, err
 	}
-	row := pool.QueryRow(ctx, `
-		SELECT `+triggerColumns+`
-		 WHERE e.incident_id = $1 AND e.org_id = $2`, incident, organization)
-	trigger, err := scanTrigger(row)
+	row, err := p.queries.InvestigationTrigger(ctx, dbgen.InvestigationTriggerParams{OrgID: organization, IncidentID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return investigation.Trigger{}, investigation.ErrIncidentUnknown
 	}
 	if err != nil {
-		return investigation.Trigger{}, fmt.Errorf("reading a trigger incident: %w", err)
+		return investigation.Trigger{}, fmt.Errorf("reading a trigger Incident: %w", err)
 	}
-	return trigger, nil
+	return investigationTriggerFromRow(row)
 }
 
 func (p *Database) InvestigationCandidates(
 	ctx context.Context, organization uuid.UUID,
 ) ([]integrations.Integration, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+	if _, err := p.poolForOrganization(organization); err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `
-		SELECT `+integrationColumns+`
-		  FROM integration
-		 WHERE org_id = $1 AND NOT disconnected
-		 ORDER BY name`, organization)
+	rows, err := p.queries.InvestigationCandidates(ctx, organization)
 	if err != nil {
 		return nil, fmt.Errorf("listing investigation candidates: %w", err)
 	}
-	defer rows.Close()
-
-	candidates := make([]integrations.Integration, 0, 8)
-	for rows.Next() {
-		candidate, scanErr := scanIntegration(rows, organization)
-		if scanErr != nil {
-			return nil, scanErr
+	candidates := make([]integrations.Integration, 0, len(rows))
+	for _, row := range rows {
+		candidate, err := integrationFromRow(row.Integration, row.Installation)
+		if err != nil {
+			return nil, err
 		}
 		candidates = append(candidates, candidate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing investigation candidates: %w", err)
 	}
 	return candidates, nil
 }
 
 func scanInvestigation(row scanned) (investigation.Investigation, error) {
-	var (
-		found          investigation.Investigation
-		incidentID     *uuid.UUID
-		conversationID *uuid.UUID
-		turn           *int
-		conclusion     []byte
-		concludedAt    *time.Time
-	)
-	if err := row.Scan(&found.ID, &incidentID, &conversationID, &turn,
-		&found.Subject, &found.WindowFrom, &found.WindowUntil,
-		&found.Status, &conclusion, &found.StoppedBy,
-		&found.Error, &found.Usage.InputTokens,
-		&found.Usage.OutputTokens, &found.CreatedAt, &concludedAt,
-		&found.Claimed); err != nil {
+	var stored dbgen.Investigation
+	var claimed bool
+	if err := row.Scan(&stored.InvestigationID, &stored.IncidentID, &stored.ConversationID, &stored.Turn,
+		&stored.Subject, &stored.WindowFrom, &stored.WindowUntil, &stored.Status, &stored.Conclusion,
+		&stored.StoppedBy, &stored.Error, &stored.SpendInputTokens, &stored.SpendOutputTokens,
+		&stored.CreatedAt, &stored.ConcludedAt, &claimed); err != nil {
 		return investigation.Investigation{}, err
 	}
-	if conversationID != nil {
-		found.ConversationID = *conversationID
+	return investigationFromRow(stored, claimed)
+}
+
+func investigationFromRow(row dbgen.Investigation, claimed bool) (investigation.Investigation, error) {
+	found := investigation.Investigation{
+		ID: row.InvestigationID, IncidentID: uuid.UUID(row.IncidentID.Bytes),
+		ConversationID: uuid.UUID(row.ConversationID.Bytes), Turn: int(row.Turn.Int16),
+		Subject: row.Subject, WindowFrom: row.WindowFrom, WindowUntil: row.WindowUntil,
+		Status: investigation.Status(row.Status), Claimed: claimed, StoppedBy: row.StoppedBy, Error: row.Error,
+		Usage:     investigation.Usage{InputTokens: row.SpendInputTokens, OutputTokens: row.SpendOutputTokens},
+		CreatedAt: row.CreatedAt, ConcludedAt: row.ConcludedAt.Time,
 	}
-	if turn != nil {
-		found.Turn = *turn
-	}
-	if incidentID != nil {
-		found.IncidentID = *incidentID
-	}
-	if concludedAt != nil {
-		found.ConcludedAt = *concludedAt
-	}
+	conclusion := row.Conclusion
 	if len(conclusion) > 0 && string(conclusion) != "{}" {
 		if err := json.Unmarshal(conclusion, &found.Conclusion); err != nil {
 			return investigation.Investigation{}, fmt.Errorf("decoding conclusion: %w", err)
@@ -440,28 +528,17 @@ func scanInvestigation(row scanned) (investigation.Investigation, error) {
 	return found, nil
 }
 
-func scanTrigger(row scanned) (investigation.Trigger, error) {
-	var (
-		trigger     investigation.Trigger
-		status      int16
-		labels      []byte
-		annotations []byte
-	)
-	if err := row.Scan(&trigger.IncidentID, &trigger.IntegrationID, &trigger.Title,
-		&status, &trigger.FirstSeenAt, &trigger.LastSeenAt, &labels, &annotations,
-		&trigger.GeneratorURL); err != nil {
-		return investigation.Trigger{}, err
+func investigationTriggerFromRow(row dbgen.InvestigationTriggerRow) (investigation.Trigger, error) {
+	trigger := investigation.Trigger{
+		IncidentID: row.IncidentID, IntegrationID: row.IntegrationID, Title: row.Title,
+		Resolved: row.Status == int16(incident.StatusResolved), FirstSeenAt: row.FirstSeenAt,
+		LastSeenAt: row.LastSeenAt, GeneratorURL: row.GeneratorUrl,
 	}
-	trigger.Resolved = status == int16(incident.StatusResolved)
-	if len(labels) > 0 {
-		if err := json.Unmarshal(labels, &trigger.Labels); err != nil {
-			return investigation.Trigger{}, fmt.Errorf("decoding trigger labels: %w", err)
-		}
+	if err := json.Unmarshal(row.Labels, &trigger.Labels); err != nil {
+		return investigation.Trigger{}, fmt.Errorf("decoding trigger labels: %w", err)
 	}
-	if len(annotations) > 0 {
-		if err := json.Unmarshal(annotations, &trigger.Annotations); err != nil {
-			return investigation.Trigger{}, fmt.Errorf("decoding trigger annotations: %w", err)
-		}
+	if err := json.Unmarshal(row.Annotations, &trigger.Annotations); err != nil {
+		return investigation.Trigger{}, fmt.Errorf("decoding trigger annotations: %w", err)
 	}
 	return trigger, nil
 }
@@ -476,37 +553,35 @@ func orEmptyStrings(values []string) []string {
 var ErrInvestigationCapacity = errors.New("organization has reached its waiting investigation limit")
 
 func reserveWaitingInvestigations(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID, maximum, requested int,
+	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID, maximum, requested int,
 ) error {
 	if maximum <= 0 {
 		return nil
 	}
-	if err := lockOrganizationAdmissions(ctx, transaction, organization); err != nil {
+	if err := lockOrganizationAdmissions(ctx, queries, organization); err != nil {
 		return err
 	}
-	return checkWaitingInvestigationCapacity(ctx, transaction, organization, maximum, requested)
+	return checkWaitingInvestigationCapacity(ctx, queries, organization, maximum, requested)
 }
 
-func checkWaitingInvestigationCapacity(ctx context.Context, tx pgx.Tx, org uuid.UUID, maximum, requested int) error {
+func checkWaitingInvestigationCapacity(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, maximum, requested int) error {
 	if maximum <= 0 {
 		return nil
 	}
-	var waiting int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM investigation i
-		 WHERE i.org_id = $1 AND i.status = 1 AND NOT `+runningAgentInvestigation,
-		org).Scan(&waiting); err != nil {
+	waiting, err := queries.CountWaitingInvestigations(ctx, org)
+	if err != nil {
 		return fmt.Errorf("counting organization waiting investigations: %w", err)
 	}
-	if requested > maximum-waiting {
+	if int64(requested) > int64(maximum)-waiting {
 		return ErrInvestigationCapacity
 	}
 	return nil
 }
 
-func lockInvestigation(ctx context.Context, tx pgx.Tx, org uuid.UUID, id uuid.UUID) error {
-	var found int
-	err := tx.QueryRow(ctx, `SELECT 1 FROM investigation WHERE org_id = $1 AND investigation_id = $2 FOR NO KEY UPDATE`, org, id).Scan(&found)
+func lockInvestigation(ctx context.Context, queries *dbgen.Queries, org, id uuid.UUID) error {
+	_, err := queries.LockInvestigation(ctx, dbgen.LockInvestigationParams{
+		OrgID: org, InvestigationID: id,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return investigation.ErrUnknown
 	}

@@ -132,7 +132,7 @@ func (p *Database) admitAgentChat(
 	ctx context.Context, tx pgx.Tx, principal authz.Principal, organization, conversationID, clientMessageID uuid.UUID,
 	input conversation.NewMessage, replayOnly bool,
 ) (AgentExecution, error) {
-	if err := lockOrganizationAdmissions(ctx, tx, organization); err != nil {
+	if err := lockOrganizationAdmissions(ctx, p.queries.WithTx(tx), organization); err != nil {
 		return AgentExecution{}, err
 	}
 	var now time.Time
@@ -191,7 +191,7 @@ func (p *Database) admitAgentChat(
 		return AgentExecution{}, conversation.ErrChatUnavailable
 	}
 
-	if err := checkConversationQueueCapacity(ctx, tx, organization); err != nil {
+	if err := checkConversationQueueCapacity(ctx, p.queries.WithTx(tx), organization); err != nil {
 		return AgentExecution{}, err
 	}
 	input.Role = conversation.RoleUser
@@ -309,7 +309,7 @@ func (p *Database) ClaimAgentExecution(
 			if err := p.lockConversation(ctx, tx, organization, uuid.UUID(owner.ConversationID.Bytes)); err != nil {
 				return err
 			}
-		} else if err := lockInvestigation(ctx, tx, organization, uuid.UUID(owner.InvestigationID.Bytes)); err != nil {
+		} else if err := lockInvestigation(ctx, p.queries.WithTx(tx), organization, uuid.UUID(owner.InvestigationID.Bytes)); err != nil {
 			return err
 		}
 		execution, err = p.claimEligibleAgentExecution(ctx, tx, organization, id, leaseFor)
@@ -499,7 +499,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			err = p.lockConversation(ctx, tx, org, conversationID)
 		}
 		if err == nil && execution.InvestigationID != uuid.Nil {
-			err = lockInvestigation(ctx, tx, org, execution.InvestigationID)
+			err = lockInvestigation(ctx, p.queries.WithTx(tx), org, execution.InvestigationID)
 		}
 		if errors.Is(err, conversation.ErrUnknown) || errors.Is(err, investigation.ErrUnknown) {
 			return ErrAgentLeaseLost
