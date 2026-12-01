@@ -237,28 +237,44 @@ func (q *Queries) ListIncidentAlertEvents(ctx context.Context, arg ListIncidentA
 	return items, nil
 }
 
-const lockIncidentForMerge = `-- name: LockIncidentForMerge :one
+const lockIncidentsForMerge = `-- name: LockIncidentsForMerge :many
 SELECT incident_id, superseded_by
 FROM incident
-WHERE org_id = $1 AND incident_id = $2
+WHERE org_id = $1
+  AND incident_id IN ($2, $3)
+ORDER BY incident_id
 FOR UPDATE
 `
 
-type LockIncidentForMergeParams struct {
+type LockIncidentsForMergeParams struct {
 	OrgID      uuid.UUID
-	IncidentID uuid.UUID
+	AbsorbedID uuid.UUID
+	TargetID   uuid.UUID
 }
 
-type LockIncidentForMergeRow struct {
+type LockIncidentsForMergeRow struct {
 	IncidentID   uuid.UUID
 	SupersededBy pgtype.UUID
 }
 
-func (q *Queries) LockIncidentForMerge(ctx context.Context, arg LockIncidentForMergeParams) (LockIncidentForMergeRow, error) {
-	row := q.db.QueryRow(ctx, lockIncidentForMerge, arg.OrgID, arg.IncidentID)
-	var i LockIncidentForMergeRow
-	err := row.Scan(&i.IncidentID, &i.SupersededBy)
-	return i, err
+func (q *Queries) LockIncidentsForMerge(ctx context.Context, arg LockIncidentsForMergeParams) ([]LockIncidentsForMergeRow, error) {
+	rows, err := q.db.Query(ctx, lockIncidentsForMerge, arg.OrgID, arg.AbsorbedID, arg.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockIncidentsForMergeRow
+	for rows.Next() {
+		var i LockIncidentsForMergeRow
+		if err := rows.Scan(&i.IncidentID, &i.SupersededBy); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const openIncident = `-- name: OpenIncident :one

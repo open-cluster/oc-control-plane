@@ -144,7 +144,8 @@ Integrations, Investigations, or reports. Do not delete a volume or reuse an old
 database unless you have explicitly decided how to preserve its data.
 
 Future compatible releases will add new immutable migrations. Stop the old control
-plane and back up its database before applying those migrations. Do not run mixed
+plane and back up its database before applying those migrations. Run one migration
+command at a time per database. Repeating the command skips applied migrations. Do not run mixed
 application versions against one database.
 
 ## Failure states

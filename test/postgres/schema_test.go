@@ -4,12 +4,10 @@ import (
 	"context"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
 func TestOrganizationAuditRetentionUsesOrganizationValue(t *testing.T) {
@@ -327,35 +325,6 @@ func TestEmptyLedgerDoesNotMaskApplicationObjects(t *testing.T) {
 	}
 }
 
-func TestBaselineSerializesConcurrentMigrations(t *testing.T) {
-	ctx := context.Background()
-	dsn := postgresDSN(t)
-	first, second := openDatabaseForTest(t, dsn), openDatabaseForTest(t, dsn)
-	results := make(chan []string, 2)
-	errors := make(chan error, 2)
-	var started sync.WaitGroup
-	started.Add(2)
-	for _, database := range []*storage.Database{first, second} {
-		go func() {
-			started.Done()
-			started.Wait()
-			applied, err := migrateTestDatabase(database, ctx)
-			results <- applied
-			errors <- err
-		}()
-	}
-	applied := make([]int, 0, 2)
-	for range 2 {
-		if err := <-errors; err != nil {
-			t.Fatal(err)
-		}
-		applied = append(applied, len(<-results))
-	}
-	if (applied[0] == 0) == (applied[1] == 0) {
-		t.Fatalf("concurrent invocations applied migration batches of sizes %v, want exactly one initializer", applied)
-	}
-}
-
 func TestBaselineFailureRollsBackCompletely(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
@@ -364,16 +333,42 @@ func TestBaselineFailureRollsBackCompletely(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = connection.Close(ctx) }()
-	if _, err = connection.Exec(ctx, `CREATE TABLE organization (conflict boolean)`); err != nil {
+	if _, err = connection.Exec(ctx, `
+		CREATE SCHEMA migration_fixture;
+		CREATE TABLE public.schema_migration (
+			version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()
+		);
+		CREATE FUNCTION migration_fixture.reject_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.version = '0001_initial' AND to_regclass('public.organization') IS NOT NULL THEN
+				RAISE EXCEPTION 'reject migration fixture' USING ERRCODE = '23514';
+			END IF;
+			RAISE EXCEPTION 'migration fixture reached without the baseline';
+		END;
+		$$;
+		CREATE CONSTRAINT TRIGGER reject_migration_commit
+			AFTER INSERT ON public.schema_migration DEFERRABLE INITIALLY DEFERRED
+			FOR EACH ROW EXECUTE FUNCTION migration_fixture.reject_commit()`); err != nil {
 		t.Fatal(err)
 	}
 	database := openDatabaseForTest(t, dsn)
-	if _, err = migrateTestDatabase(database, ctx); err == nil {
-		t.Fatal("conflicting baseline unexpectedly succeeded")
+	if applied, err := migrateTestDatabase(database, ctx); len(applied) != 0 || err == nil ||
+		!strings.Contains(err.Error(), "committing migrations failed (SQLSTATE 23514)") {
+		t.Fatalf("migration = %v, %v, want failure at commit after applying and recording the baseline", applied, err)
 	}
-	var rolledBack bool
-	if err = connection.QueryRow(ctx, `SELECT to_regclass('alert_event') IS NULL
-		AND to_regclass('schema_migration') IS NULL`).Scan(&rolledBack); err != nil || !rolledBack {
-		t.Fatalf("failed baseline left partial schema: %v", err)
+	var tables, versions int
+	if err = connection.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migration'),
+		(SELECT count(*) FROM public.schema_migration)`).Scan(&tables, &versions); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 0 || versions != 0 {
+		t.Fatalf("failed migration left %d application tables and %d ledger versions", tables, versions)
+	}
+	if _, err := connection.Exec(ctx, `DROP TRIGGER reject_migration_commit ON public.schema_migration`); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, []string{"0001_initial"}) {
+		t.Fatalf("retry after failed migration = %v, %v", applied, err)
 	}
 }

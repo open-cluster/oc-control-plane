@@ -17,10 +17,10 @@ import (
 //go:embed migrations/*.sql
 var files embed.FS
 
-const lockKey int64 = 7_263_041_998_120_001
 const baseline = "migrations/0001_initial.sql"
 
 // Apply runs the pending migrations and records them in one transaction.
+// Deployments run one Apply at a time per database.
 func Apply(ctx context.Context, dsn string) ([]string, error) {
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -32,15 +32,11 @@ func Apply(ctx context.Context, dsn string) ([]string, error) {
 	}
 	defer func() { _ = conn.Close(ctx) }()
 
-	// A second invocation must see the first one's commit after waiting for the lock.
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return nil, databaseError("starting the migration transaction", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock($1)`, lockKey); err != nil {
-		return nil, databaseError("acquiring the migration lock", err)
-	}
 	applied, err := prepareLedger(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -57,13 +53,7 @@ func Apply(ctx context.Context, dsn string) ([]string, error) {
 			return nil, fmt.Errorf("reading %s: %w", version, err)
 		}
 		if _, err := tx.Exec(ctx, string(statements)); err != nil {
-			operation := "applying " + version
-			var postgresError *pgconn.PgError
-			if errors.As(err, &postgresError) && postgresError.Code == "P0001" {
-				// Migration preconditions raise fixed messages with the reason for refusal.
-				return nil, fmt.Errorf("%s: %s", operation, postgresError.Message)
-			}
-			return nil, databaseError(operation, err)
+			return nil, databaseError("applying "+version, err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO public.schema_migration (version) VALUES ($1)`, version); err != nil {
 			return nil, databaseError("recording "+version, err)
