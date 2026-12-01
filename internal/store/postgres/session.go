@@ -9,10 +9,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 type SignedIn struct {
@@ -29,27 +31,15 @@ func (p *Database) IssueSession(
 	if err != nil {
 		return session.Session{}, err
 	}
-
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		return session.Session{}, fmt.Errorf("begin: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = transaction.Rollback(ctx)
-		}
-	}()
-
-	issued, err := p.issueSessionIn(
-		ctx, transaction, organization, userID, digest, actor, sourceAddress, detail)
+	var issued session.Session
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		issued, err = issueSessionIn(ctx, p.queries.WithTx(tx), organization, userID, digest, actor, sourceAddress, detail)
+		return err
+	})
 	if err != nil {
 		return session.Session{}, err
 	}
-	if err := transaction.Commit(ctx); err != nil {
-		return session.Session{}, fmt.Errorf("commit: %w", err)
-	}
-	committed = true
 	return issued, nil
 }
 
@@ -67,35 +57,32 @@ func (p *Database) IssueLocalSession(
 	if err != nil {
 		return session.Session{}, err
 	}
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		return session.Session{}, fmt.Errorf("begin local sign-in: %w", err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	var current string
-	err = transaction.QueryRow(ctx, `SELECT c.password_hash FROM local_password c JOIN app_user u USING (user_id)
-		WHERE c.user_id = $1 AND u.issuer = $2 AND u.disabled_at IS NULL FOR SHARE OF c`, userID, LocalIssuer).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != previous) {
-		return session.Session{}, ErrLocalCredentialUnknown
-	}
-	if err != nil {
-		return session.Session{}, fmt.Errorf("checking local sign-in: %w", err)
-	}
-	issued, err := p.issueSessionIn(ctx, transaction, organization, userID, digest, actor, sourceAddress, detail)
+	var issued session.Session
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		current, err := queries.LockLocalPasswordForSignIn(ctx, dbgen.LockLocalPasswordForSignInParams{
+			UserID: userID, Issuer: LocalIssuer,
+		})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != previous) {
+			return ErrLocalCredentialUnknown
+		}
+		if err != nil {
+			return fmt.Errorf("checking local sign-in: %w", err)
+		}
+		issued, err = issueSessionIn(ctx, queries, organization, userID, digest, actor, sourceAddress, detail)
+		return err
+	})
 	if err != nil {
 		return session.Session{}, err
-	}
-	if err = transaction.Commit(ctx); err != nil {
-		return session.Session{}, fmt.Errorf("commit local sign-in: %w", err)
 	}
 	return issued, nil
 }
 
-func (p *Database) issueSessionIn(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
+func issueSessionIn(
+	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
 	userID uuid.UUID, digest []byte, actor audit.Actor, sourceAddress string, detail audit.Detail,
 ) (session.Session, error) {
-	issued, err := insertSession(ctx, transaction, userID, digest)
+	issued, err := insertSession(ctx, queries, userID, digest)
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -104,7 +91,7 @@ func (p *Database) issueSessionIn(
 		detail = audit.Detail{}
 	}
 	detail["expiresAt"] = issued.ExpiresAt.UTC().Format(time.RFC3339)
-	if err := writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
+	if err := writeEvent(ctx, queries, audit.Event{
 		Organization:  organization.String(),
 		Actor:         actor,
 		Action:        audit.ActionSignInCompleted,
@@ -118,47 +105,33 @@ func (p *Database) issueSessionIn(
 	return issued, nil
 }
 
-func insertSession(ctx context.Context, tx pgx.Tx, userID uuid.UUID, digest []byte) (session.Session, error) {
+func insertSession(ctx context.Context, queries *dbgen.Queries, userID uuid.UUID, digest []byte) (session.Session, error) {
 	idle, _ := session.Lifetimes()
-	var issued session.Session
-	err := tx.QueryRow(ctx, `
-		INSERT INTO session (credential_digest, user_id, created_at, expires_at)
-		SELECT $1, $2, started, started + $3::interval
-		FROM (SELECT date_trunc('second', clock_timestamp()) AS started) AS ts
-		RETURNING session_id, expires_at`, digest, userID, idle).
-		Scan(&issued.ID, &issued.ExpiresAt)
+	row, err := queries.IssueSession(ctx, dbgen.IssueSessionParams{
+		CredentialDigest: digest, UserID: userID, IdleLifetime: sessionInterval(idle),
+	})
 	if err != nil {
 		return session.Session{}, fmt.Errorf("issuing a session: %w", err)
 	}
-	return issued, nil
+	return session.Session{ID: row.SessionID, ExpiresAt: row.ExpiresAt}, nil
 }
 
 func (p *Database) SessionByToken(ctx context.Context, digest []byte) (SignedIn, error) {
-	var (
-		found    SignedIn
-		disabled *time.Time
-		expired  bool
-	)
 	_, maximum := session.Lifetimes()
-	err := p.pool.QueryRow(ctx, `
-		SELECT s.session_id, s.user_id, s.expires_at,
-		       LEAST(s.expires_at, s.created_at + $2::interval) <= clock_timestamp(),
-		       u.email, u.display_name, u.disabled_at
-		FROM session s JOIN app_user u ON u.user_id = s.user_id
-		WHERE s.credential_digest = $1`,
-		digest, maximum).Scan(&found.Session.ID, &found.User.ID, &found.Session.ExpiresAt, &expired,
-		&found.User.Email, &found.User.DisplayName, &disabled)
+	row, err := p.queries.SessionByToken(ctx, dbgen.SessionByTokenParams{
+		CredentialDigest: digest, MaximumLifetime: sessionInterval(maximum),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SignedIn{}, session.ErrUnknown
 	}
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("reading a session: %w", err)
 	}
-	if disabled != nil {
-		found.User.DisabledAt = *disabled
+	found := SignedIn{
+		Session: session.Session{ID: row.SessionID, ExpiresAt: row.ExpiresAt},
+		User:    User{ID: row.UserID, Email: row.Email, DisplayName: row.DisplayName, DisabledAt: row.DisabledAt.Time},
 	}
-
-	if expired {
+	if row.Expired {
 		return found, session.ErrExpired
 	}
 	if found.User.Disabled() {
@@ -182,33 +155,11 @@ func (p *Database) RefreshSession(ctx context.Context, principal authz.Principal
 	}
 	const renewalThreshold = 30 * time.Minute
 	idle, maximum := session.Lifetimes()
-	var expires time.Time
-	// Sample the clock again after acquiring the lock. A session can expire
-	// while a competing writer holds the row.
-	err := p.pool.QueryRow(ctx, `
-		WITH candidate AS MATERIALIZED (
-			SELECT s.session_id
-			FROM session s
-			JOIN app_user u USING (user_id)
-			JOIN organization_membership m USING (user_id)
-			WHERE s.session_id = $1 AND s.user_id = $2 AND s.credential_digest = $3
-			  AND m.org_id = $4 AND u.disabled_at IS NULL
-			  AND s.expires_at <= clock_timestamp() + $5::interval
-			  AND s.expires_at < s.created_at + $6::interval
-			  AND s.expires_at > clock_timestamp()
-			FOR NO KEY UPDATE OF s FOR SHARE OF u, m
-		), renewal AS MATERIALIZED (
-			SELECT session_id, clock_timestamp() AS checked_at FROM candidate
-		)
-		UPDATE session s
-		SET expires_at = LEAST(date_trunc('second', r.checked_at) + $7::interval, s.created_at + $6::interval)
-		FROM renewal r
-		WHERE s.session_id = r.session_id
-		  AND s.expires_at > r.checked_at
-		  AND s.expires_at < LEAST(date_trunc('second', r.checked_at) + $7::interval, s.created_at + $6::interval)
-		RETURNING s.expires_at`,
-		principal.SessionID(), principal.UserID(), digest, organization,
-		idle-renewalThreshold, maximum, idle).Scan(&expires)
+	expires, err := p.queries.RefreshSession(ctx, dbgen.RefreshSessionParams{
+		SessionID: principal.SessionID(), UserID: principal.UserID(), CredentialDigest: digest,
+		OrgID: organization, IdleLifetime: sessionInterval(idle),
+		MaximumLifetime: sessionInterval(maximum), RenewalWindow: sessionInterval(idle - renewalThreshold),
+	})
 	if err == nil {
 		return expires, true, nil
 	}
@@ -228,113 +179,39 @@ func (p *Database) RefreshSession(ctx context.Context, principal authz.Principal
 	return current.Session.ExpiresAt, false, nil
 }
 
+func sessionInterval(lifetime time.Duration) pgtype.Interval {
+	return pgtype.Interval{Microseconds: lifetime.Microseconds(), Valid: true}
+}
+
 func (p *Database) DeleteCurrentSession(ctx context.Context, principal authz.Principal) error {
 	userID := principal.UserID()
 	id := principal.SessionID()
 	if userID == uuid.Nil || id == uuid.Nil {
 		return session.ErrUnknown
 	}
-	transaction, err := p.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin: %w", err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	tag, err := transaction.Exec(ctx, `
-		DELETE FROM session
-		WHERE session_id = $1 AND user_id = $2::uuid`, id, userID.String())
-	if err != nil {
-		return fmt.Errorf("deleting session: %w", err)
-	}
-	if tag.RowsAffected() != 1 {
-		return session.ErrUnknown
-	}
-	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
-		Actor: principal.Actor(), Action: audit.ActionSignedOut,
-		Target:  audit.Target{Kind: audit.TargetSession, ID: id.String()},
-		Outcome: audit.OutcomeAllowed, SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(),
-	}); err != nil {
-		return err
-	}
-	if err = transaction.Commit(ctx); err != nil {
-		return fmt.Errorf("commit: %w", err)
-	}
-	return nil
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		deleted, err := queries.DeleteCurrentSession(ctx, dbgen.DeleteCurrentSessionParams{
+			SessionID: id, UserID: userID,
+		})
+		if err != nil {
+			return fmt.Errorf("deleting session: %w", err)
+		}
+		if deleted != 1 {
+			return session.ErrUnknown
+		}
+		return writeEvent(ctx, queries, audit.Event{
+			Actor: principal.Actor(), Action: audit.ActionSignedOut,
+			Target:  audit.Target{Kind: audit.TargetSession, ID: id.String()},
+			Outcome: audit.OutcomeAllowed, SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(),
+		})
+	})
 }
 
 func (p *Database) PruneSessions(ctx context.Context) (int64, error) {
-	tag, err := p.pool.Exec(ctx, `
-		DELETE FROM session
-		 WHERE session_id IN (
-		   SELECT session_id FROM session
-		    WHERE expires_at <= now()
-		    ORDER BY expires_at, session_id
-		    LIMIT 1000 FOR UPDATE SKIP LOCKED
-		 )`)
+	deleted, err := p.queries.PruneSessions(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("sweeping sessions: %w", err)
 	}
-	return tag.RowsAffected(), nil
-}
-
-func (p *Database) OrganizationAuditRetention(
-	ctx context.Context, organization uuid.UUID,
-) (int, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
-		return 0, err
-	}
-	var retention int
-	err = pool.QueryRow(ctx, `
-		SELECT audit_retention_days
-		  FROM organization WHERE org_id = $1`,
-		organization).Scan(&retention)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrUnknownOrganization
-	}
-	if err != nil {
-		return 0, fmt.Errorf("reading audit retention: %w", err)
-	}
-	return retention, nil
-}
-
-func (p *Database) SetOrganizationAuditRetention(
-	ctx context.Context, principal authz.Principal, organization uuid.UUID,
-	retentionDays int,
-) error {
-	if principal.Organization() != organization {
-		return ErrNotAMember
-	}
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
-		return err
-	}
-	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-		var beforeRetention int
-		err := transaction.QueryRow(ctx, `
-				SELECT audit_retention_days
-				  FROM organization WHERE org_id = $1 FOR UPDATE`,
-			organization).Scan(&beforeRetention)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUnknownOrganization
-		}
-		if err != nil {
-			return fmt.Errorf("reading the policy: %w", err)
-		}
-
-		if _, err := transaction.Exec(ctx, `
-				UPDATE organization SET audit_retention_days = $2
-				 WHERE org_id = $1`,
-			organization, retentionDays); err != nil {
-			return fmt.Errorf("writing the policy: %w", err)
-		}
-		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionPolicyChanged,
-			audit.Target{Kind: audit.TargetOrganization, ID: organization.String()}, audit.Detail{
-				"before": map[string]any{
-					"auditRetentionDays": beforeRetention,
-				},
-				"after": map[string]any{
-					"auditRetentionDays": retentionDays,
-				},
-			})
-	})
+	return deleted, nil
 }

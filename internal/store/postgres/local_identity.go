@@ -78,7 +78,7 @@ func (p *Database) BootstrapLocalUser(
 		user.ID, passwordHash); err != nil {
 		return User{}, session.Session{}, fmt.Errorf("storing the first local password: %w", err)
 	}
-	issued, err := insertSession(ctx, transaction, user.ID, digest)
+	issued, err := insertSession(ctx, p.queries.WithTx(transaction), user.ID, digest)
 	if err != nil {
 		return User{}, session.Session{}, err
 	}
