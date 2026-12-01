@@ -195,7 +195,7 @@ remains configurable through `OC_AI_MAX_OUTPUT_SIZE`.
 
 ## Development
 
-Conversation lifecycle statements live in `internal/store/postgres/queries/conversation.sql`.
+Named PostgreSQL queries live under `internal/store/postgres/queries/`, grouped by capability.
 After changing a named PostgreSQL query, run `make sqlc-generate` with the
 pinned tools from `make tools`. Run `make sqlc-check` to check generated
 code against the committed files.

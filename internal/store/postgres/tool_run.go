@@ -13,6 +13,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var ErrAgentToolRunUnavailable = errors.New("agent Tool Run is unavailable")
@@ -101,7 +102,7 @@ func authorizeAgentActor(ctx context.Context, tx pgx.Tx, org uuid.UUID, allowed 
 	return nil
 }
 
-func checkAgentToolAccess(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, id uuid.UUID, access *AgentToolAccess) error {
+func checkAgentToolAccess(ctx context.Context, queries *dbgen.Queries, tx pgx.Tx, org uuid.UUID, execution AgentExecution, id uuid.UUID, access *AgentToolAccess) error {
 	if access == nil {
 		return nil
 	}
@@ -131,7 +132,7 @@ func checkAgentToolAccess(ctx context.Context, tx pgx.Tx, org uuid.UUID, executi
 	if (origin == nil) != (access.Origin == nil) || (origin != nil && *origin != *access.Origin) {
 		return ErrAgentToolRunUnavailable
 	}
-	return checkExpectedIntegration(ctx, tx, org, access.Integration)
+	return checkExpectedIntegration(ctx, queries, org, access.Integration)
 }
 
 // BeginAgentToolRun records the approved, bounded input before dispatch assigns work to a provider.
@@ -148,7 +149,7 @@ func (p *Database) BeginAgentToolRun(
 	}
 	id := uuid.New()
 	err = p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		if err := checkAgentToolAccess(ctx, tx, org, execution, run.IntegrationID, access); err != nil {
+		if err := checkAgentToolAccess(ctx, p.queries.WithTx(tx), tx, org, execution, run.IntegrationID, access); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
@@ -179,7 +180,7 @@ func (p *Database) CompleteAgentToolRun(
 	}
 	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
 		if run.Outcome == investigation.RunSucceeded {
-			if err := checkAgentToolAccess(ctx, tx, org, execution, run.IntegrationID, access); err != nil {
+			if err := checkAgentToolAccess(ctx, p.queries.WithTx(tx), tx, org, execution, run.IntegrationID, access); err != nil {
 				return err
 			}
 		}

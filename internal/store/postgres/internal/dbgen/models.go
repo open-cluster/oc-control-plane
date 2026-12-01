@@ -3,3 +3,54 @@
 //   sqlc v1.31.1
 
 package dbgen
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type AppUser struct {
+	UserID      uuid.UUID
+	Issuer      string
+	Subject     string
+	Email       string
+	DisplayName string
+	DisabledAt  pgtype.Timestamptz
+	CreatedAt   time.Time
+}
+
+type Incident struct {
+	IncidentID      uuid.UUID
+	OrgID           uuid.UUID
+	IntegrationID   uuid.UUID
+	GroupingKey     string
+	GroupingBasis   int16
+	Title           string
+	Status          int16
+	FirstSeenAt     time.Time
+	LastSeenAt      time.Time
+	ResolvedAt      pgtype.Timestamptz
+	SupersededBy    pgtype.UUID
+	SupersededAt    pgtype.Timestamptz
+	SupersedeReason string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type Integration struct {
+	IntegrationID       uuid.UUID
+	OrgID               uuid.UUID
+	Provider            string
+	Name                string
+	Configuration       []byte
+	RelayID             pgtype.UUID
+	CredentialSealed    []byte
+	WebhookSecretDigest []byte
+	VerificationStatus  pgtype.Text
+	VerifiedAt          pgtype.Timestamptz
+	VerificationGrants  []string
+	Disconnected        bool
+	CreatedAt           time.Time
+}

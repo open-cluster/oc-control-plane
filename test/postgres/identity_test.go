@@ -762,4 +762,10 @@ func TestSessionLookupRejectsExpiredAndDisabledUsers(t *testing.T) {
 	if _, err = database.SessionByToken(ctx, digest); !errors.Is(err, session.ErrUnknown) {
 		t.Fatalf("disabled User session = %v", err)
 	}
+	if _, err = connection.Exec(ctx, `UPDATE app_user SET disabled_at='infinity'::timestamptz WHERE user_id=$1`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.SessionByToken(ctx, digest); !errors.Is(err, session.ErrUnknown) {
+		t.Fatalf("indefinitely disabled User session = %v", err)
+	}
 }

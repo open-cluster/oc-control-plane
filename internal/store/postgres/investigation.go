@@ -386,7 +386,7 @@ func (p *Database) InvestigationCandidates(
 
 	candidates := make([]integrations.Integration, 0, 8)
 	for rows.Next() {
-		candidate, scanErr := scanIntegration(rows, organization.String())
+		candidate, scanErr := scanIntegration(rows, organization)
 		if scanErr != nil {
 			return nil, scanErr
 		}

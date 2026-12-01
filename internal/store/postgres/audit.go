@@ -3,10 +3,13 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -83,8 +86,7 @@ func (p *Database) AuditEvents(
 	if principal.Organization() != organization {
 		return audit.List{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+	if _, err := p.poolForOrganization(organization); err != nil {
 		return audit.List{}, err
 	}
 	before, beforeID, err := decodeCursor(page.After, "-occurredAt")
@@ -93,62 +95,38 @@ func (p *Database) AuditEvents(
 	}
 
 	limit := pageLimit(page.Limit)
-	rows, err := pool.Query(ctx, `
-		SELECT event_id, actor_kind, actor_id, actor_display_name, action, target_kind,
-		       target_id, outcome, source_address, request_id, detail, occurred_at
-		  FROM audit_event
-		 WHERE org_id = $1
-		   AND ($2::TIMESTAMPTZ IS NULL
-		        OR (occurred_at, event_id) < ($2::TIMESTAMPTZ, $3::UUID))
-		 ORDER BY occurred_at DESC, event_id DESC
-		 LIMIT $4`,
-		organization, before, beforeID, limit+1)
+	params := dbgen.ListAuditEventsParams{OrgID: organization, PageSize: int32(limit + 1)}
+	if before != nil {
+		params.BeforeTime = pgtype.Timestamptz{Time: *before, Valid: true}
+		params.BeforeID = pgtype.UUID{Bytes: *beforeID, Valid: true}
+	}
+	rows, err := p.queries.ListAuditEvents(ctx, params)
 	if err != nil {
 		return audit.List{}, fmt.Errorf("reading the audit trail: %w", err)
 	}
-	defer rows.Close()
-
-	events := make([]audit.Recorded, 0, limit)
-	var (
-		next   string
-		lastAt time.Time
-		lastID uuid.UUID
-	)
-	for rows.Next() {
-		var (
-			id       uuid.UUID
-			recorded audit.Recorded
-			kind     int16
-			outcome  int16
-			action   string
-			target   string
-			detail   []byte
-		)
-		if err := rows.Scan(&id, &kind, &recorded.Actor.ID, &recorded.Actor.DisplayName,
-			&action, &target, &recorded.Target.ID, &outcome, &recorded.SourceAddress,
-			&recorded.RequestID, &detail, &recorded.OccurredAt); err != nil {
-			return audit.List{}, fmt.Errorf("scanning an audit event: %w", err)
+	list := audit.List{Events: make([]audit.Recorded, 0, min(len(rows), limit))}
+	if len(rows) > limit {
+		last := rows[limit-1]
+		list.Next = encodeCursor("-occurredAt", last.OccurredAt, last.EventID)
+		rows = rows[:limit]
+	}
+	for _, row := range rows {
+		recorded := audit.Recorded{
+			ID: row.EventID.String(),
+			Event: audit.Event{
+				Organization: organization.String(),
+				Actor:        audit.Actor{Kind: audit.ActorKind(row.ActorKind), ID: row.ActorID, DisplayName: row.ActorDisplayName},
+				Action:       audit.Action(row.Action), Target: audit.Target{Kind: audit.TargetKind(row.TargetKind), ID: row.TargetID},
+				Outcome: audit.Outcome(row.Outcome), SourceAddress: row.SourceAddress, RequestID: row.RequestID,
+				OccurredAt: row.OccurredAt,
+			},
 		}
-		if len(events) == limit {
-			next = encodeCursor("-occurredAt", lastAt, lastID)
-			break
-		}
-		recorded.ID = id.String()
-		recorded.Organization = organization.String()
-		recorded.Actor.Kind = audit.ActorKind(kind)
-		recorded.Action = audit.Action(action)
-		recorded.Target.Kind = audit.TargetKind(target)
-		recorded.Outcome = audit.Outcome(outcome)
-		if err := json.Unmarshal(detail, &recorded.Detail); err != nil {
+		if err := json.Unmarshal(row.Detail, &recorded.Detail); err != nil {
 			return audit.List{}, fmt.Errorf("decoding an audit detail: %w", err)
 		}
-		events = append(events, recorded)
-		lastAt, lastID = recorded.OccurredAt, id
+		list.Events = append(list.Events, recorded)
 	}
-	if err := rows.Err(); err != nil {
-		return audit.List{}, fmt.Errorf("reading the audit trail: %w", err)
-	}
-	return audit.List{Events: events, Next: next}, nil
+	return list, nil
 }
 
 func (p *Database) DeclaredRetentions(ctx context.Context) ([]audit.Retention, error) {
@@ -166,8 +144,6 @@ func (p *Database) DeclaredRetentions(ctx context.Context) ([]audit.Retention, e
 func (p *Database) PruneEventsBefore(
 	ctx context.Context, organization uuid.UUID, before time.Time, limit int,
 ) (int64, error) {
-	// The pruning permission is transaction-local; a session setting could leak through the
-	// connection pool and authorize unrelated deletes.
 	pool, err := p.poolForOrganization(organization)
 	if err != nil {
 		return 0, err
@@ -176,32 +152,68 @@ func (p *Database) PruneEventsBefore(
 		return 0, nil
 	}
 
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("beginning an audit prune: %w", err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-
-	if _, err = transaction.Exec(ctx,
-		`SELECT set_config('opencluster.audit_retention', 'pruning', TRUE)`); err != nil {
-		return 0, fmt.Errorf("declaring the audit prune: %w", err)
-	}
-
-	tag, err := transaction.Exec(ctx, `
-		DELETE FROM audit_event
-		 WHERE event_id IN (
-		       SELECT event_id
-		         FROM audit_event
-		        WHERE org_id = $1 AND occurred_at < $2
-		        ORDER BY occurred_at, event_id
-		        LIMIT $3
-		       )`,
-		organization, before, limit)
+	var deleted int64
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		// A session-level setting could leak through the pool and authorize unrelated deletes.
+		if err := queries.AllowAuditPruning(ctx); err != nil {
+			return fmt.Errorf("declaring the audit prune: %w", err)
+		}
+		var err error
+		deleted, err = queries.PruneAuditEvents(ctx, dbgen.PruneAuditEventsParams{
+			OrgID: organization, BeforeTime: before, BatchSize: int64(limit),
+		})
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("pruning audit events: %w", err)
 	}
-	if err = transaction.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("committing an audit prune: %w", err)
+	return deleted, nil
+}
+
+func (p *Database) OrganizationAuditRetention(ctx context.Context, organization uuid.UUID) (int, error) {
+	if _, err := p.poolForOrganization(organization); err != nil {
+		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	retention, err := p.queries.OrganizationAuditRetention(ctx, organization)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrUnknownOrganization
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading audit retention: %w", err)
+	}
+	return int(retention), nil
+}
+
+func (p *Database) SetOrganizationAuditRetention(
+	ctx context.Context, principal authz.Principal, organization uuid.UUID,
+	retentionDays int,
+) error {
+	if principal.Organization() != organization {
+		return ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(organization)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		beforeRetention, err := queries.LockOrganizationAuditRetention(ctx, organization)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUnknownOrganization
+		}
+		if err != nil {
+			return fmt.Errorf("reading the policy: %w", err)
+		}
+		if err := queries.SetOrganizationAuditRetention(ctx, dbgen.SetOrganizationAuditRetentionParams{
+			OrgID: organization, AuditRetentionDays: int64(retentionDays),
+		}); err != nil {
+			return fmt.Errorf("writing the policy: %w", err)
+		}
+		return recordMutationAudit(ctx, queries, principal, audit.ActionPolicyChanged,
+			audit.Target{Kind: audit.TargetOrganization, ID: organization.String()}, audit.Detail{
+				"before": map[string]any{"auditRetentionDays": int(beforeRetention)},
+				"after":  map[string]any{"auditRetentionDays": retentionDays},
+			})
+	})
 }

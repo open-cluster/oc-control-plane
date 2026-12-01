@@ -10,7 +10,348 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const cancelIntegrationRelayJobs = `-- name: CancelIntegrationRelayJobs :exec
+UPDATE relay_job
+SET status = CASE WHEN status = 0 THEN 4 ELSE status END,
+    terminal_at = CASE WHEN status = 0 THEN now() ELSE terminal_at END,
+    cancel_requested_at = coalesce(cancel_requested_at, now())
+WHERE org_id = $1 AND integration_id = $2
+  AND status IN (0, 1)
+`
+
+type CancelIntegrationRelayJobsParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+func (q *Queries) CancelIntegrationRelayJobs(ctx context.Context, arg CancelIntegrationRelayJobsParams) error {
+	_, err := q.db.Exec(ctx, cancelIntegrationRelayJobs, arg.OrgID, arg.IntegrationID)
+	return err
+}
+
+const clearExpiredConnectFlows = `-- name: ClearExpiredConnectFlows :exec
+DELETE FROM integration_connect_flow
+WHERE expires_at <= now()
+`
+
+func (q *Queries) ClearExpiredConnectFlows(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearExpiredConnectFlows)
+	return err
+}
+
+const createConnectFlow = `-- name: CreateConnectFlow :exec
+INSERT INTO integration_connect_flow (org_id, provider, principal, state_digest, return_to, expires_at)
+VALUES ($1, $2, $3, $4,
+        $5, $6)
+`
+
+type CreateConnectFlowParams struct {
+	OrgID       uuid.UUID
+	Provider    string
+	Principal   string
+	StateDigest []byte
+	ReturnTo    string
+	ExpiresAt   time.Time
+}
+
+func (q *Queries) CreateConnectFlow(ctx context.Context, arg CreateConnectFlowParams) error {
+	_, err := q.db.Exec(ctx, createConnectFlow,
+		arg.OrgID,
+		arg.Provider,
+		arg.Principal,
+		arg.StateDigest,
+		arg.ReturnTo,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const createIntegration = `-- name: CreateIntegration :one
+INSERT INTO integration (
+    integration_id, org_id, provider, name, configuration, relay_id,
+    webhook_secret_digest, credential_sealed, verification_status, verified_at, verification_grants
+) VALUES (
+    $1, $2, $3, $4,
+    $5, $6, $7,
+    $8, $9,
+    CASE WHEN $10::boolean THEN now() END, $11
+)
+RETURNING integration_id, org_id, provider, name, configuration, relay_id, credential_sealed, webhook_secret_digest, verification_status, verified_at, verification_grants, disconnected, created_at
+`
+
+type CreateIntegrationParams struct {
+	IntegrationID       uuid.UUID
+	OrgID               uuid.UUID
+	Provider            string
+	Name                string
+	Configuration       []byte
+	RelayID             pgtype.UUID
+	WebhookSecretDigest []byte
+	CredentialSealed    []byte
+	VerificationStatus  pgtype.Text
+	Verified            bool
+	VerificationGrants  []string
+}
+
+func (q *Queries) CreateIntegration(ctx context.Context, arg CreateIntegrationParams) (Integration, error) {
+	row := q.db.QueryRow(ctx, createIntegration,
+		arg.IntegrationID,
+		arg.OrgID,
+		arg.Provider,
+		arg.Name,
+		arg.Configuration,
+		arg.RelayID,
+		arg.WebhookSecretDigest,
+		arg.CredentialSealed,
+		arg.VerificationStatus,
+		arg.Verified,
+		arg.VerificationGrants,
+	)
+	var i Integration
+	err := row.Scan(
+		&i.IntegrationID,
+		&i.OrgID,
+		&i.Provider,
+		&i.Name,
+		&i.Configuration,
+		&i.RelayID,
+		&i.CredentialSealed,
+		&i.WebhookSecretDigest,
+		&i.VerificationStatus,
+		&i.VerifiedAt,
+		&i.VerificationGrants,
+		&i.Disconnected,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createIntegrationInstallation = `-- name: CreateIntegrationInstallation :exec
+INSERT INTO integration_installation (org_id, integration_id, provider, installation_key, provider_actor_id)
+VALUES ($1, $2, $3,
+        $4, $5)
+`
+
+type CreateIntegrationInstallationParams struct {
+	OrgID           uuid.UUID
+	IntegrationID   uuid.UUID
+	Provider        string
+	InstallationKey []string
+	ProviderActorID pgtype.Text
+}
+
+func (q *Queries) CreateIntegrationInstallation(ctx context.Context, arg CreateIntegrationInstallationParams) error {
+	_, err := q.db.Exec(ctx, createIntegrationInstallation,
+		arg.OrgID,
+		arg.IntegrationID,
+		arg.Provider,
+		arg.InstallationKey,
+		arg.ProviderActorID,
+	)
+	return err
+}
+
+const deleteIntegrationInstallation = `-- name: DeleteIntegrationInstallation :exec
+DELETE FROM integration_installation
+WHERE org_id = $1 AND integration_id = $2
+`
+
+type DeleteIntegrationInstallationParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+func (q *Queries) DeleteIntegrationInstallation(ctx context.Context, arg DeleteIntegrationInstallationParams) error {
+	_, err := q.db.Exec(ctx, deleteIntegrationInstallation, arg.OrgID, arg.IntegrationID)
+	return err
+}
+
+const failDisconnectedSlackMessageWork = `-- name: FailDisconnectedSlackMessageWork :exec
+UPDATE slack_message_work
+SET status = 4, lease_owner = '', lease_expires_at = NULL,
+    failure_class = 'integration-disconnected',
+    failure_message = 'the integration is disconnected', updated_at = now()
+WHERE org_id = $1 AND integration_id = $2
+  AND status IN (1, 2, 3)
+`
+
+type FailDisconnectedSlackMessageWorkParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+func (q *Queries) FailDisconnectedSlackMessageWork(ctx context.Context, arg FailDisconnectedSlackMessageWorkParams) error {
+	_, err := q.db.Exec(ctx, failDisconnectedSlackMessageWork, arg.OrgID, arg.IntegrationID)
+	return err
+}
+
+const failDisconnectedSlackReplies = `-- name: FailDisconnectedSlackReplies :exec
+UPDATE slack_reply reply
+SET status = 4, lease_owner = NULL, leased_until = NULL,
+    note = 'the integration is disconnected', updated_at = now()
+FROM slack_conversation conversation
+WHERE reply.org_id = $1
+  AND conversation.org_id = reply.org_id
+  AND conversation.conversation_id = reply.conversation_id
+  AND conversation.integration_id = $2
+  AND reply.status IN (1, 2)
+`
+
+type FailDisconnectedSlackRepliesParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+func (q *Queries) FailDisconnectedSlackReplies(ctx context.Context, arg FailDisconnectedSlackRepliesParams) error {
+	_, err := q.db.Exec(ctx, failDisconnectedSlackReplies, arg.OrgID, arg.IntegrationID)
+	return err
+}
+
+const findIntegrationInstallation = `-- name: FindIntegrationInstallation :one
+SELECT org_id, integration_id, installation_key, provider_actor_id
+FROM integration_installation
+WHERE provider = $1 AND installation_key = $2
+`
+
+type FindIntegrationInstallationParams struct {
+	Provider        string
+	InstallationKey []string
+}
+
+type FindIntegrationInstallationRow struct {
+	OrgID           uuid.UUID
+	IntegrationID   uuid.UUID
+	InstallationKey []string
+	ProviderActorID pgtype.Text
+}
+
+func (q *Queries) FindIntegrationInstallation(ctx context.Context, arg FindIntegrationInstallationParams) (FindIntegrationInstallationRow, error) {
+	row := q.db.QueryRow(ctx, findIntegrationInstallation, arg.Provider, arg.InstallationKey)
+	var i FindIntegrationInstallationRow
+	err := row.Scan(
+		&i.OrgID,
+		&i.IntegrationID,
+		&i.InstallationKey,
+		&i.ProviderActorID,
+	)
+	return i, err
+}
+
+const integrationByID = `-- name: IntegrationByID :one
+SELECT integration.integration_id, integration.org_id, integration.provider, integration.name, integration.configuration, integration.relay_id, integration.credential_sealed, integration.webhook_secret_digest, integration.verification_status, integration.verified_at, integration.verification_grants, integration.disconnected, integration.created_at,
+       (SELECT jsonb_build_object(
+           'key', installed.installation_key,
+           'providerActorId', installed.provider_actor_id)
+    FROM integration_installation installed
+    WHERE installed.org_id = integration.org_id
+      AND installed.integration_id = integration.integration_id)::jsonb AS installation
+FROM integration
+WHERE integration.integration_id = $1
+`
+
+type IntegrationByIDRow struct {
+	Integration  Integration
+	Installation []byte
+}
+
+func (q *Queries) IntegrationByID(ctx context.Context, integrationID uuid.UUID) (IntegrationByIDRow, error) {
+	row := q.db.QueryRow(ctx, integrationByID, integrationID)
+	var i IntegrationByIDRow
+	err := row.Scan(
+		&i.Integration.IntegrationID,
+		&i.Integration.OrgID,
+		&i.Integration.Provider,
+		&i.Integration.Name,
+		&i.Integration.Configuration,
+		&i.Integration.RelayID,
+		&i.Integration.CredentialSealed,
+		&i.Integration.WebhookSecretDigest,
+		&i.Integration.VerificationStatus,
+		&i.Integration.VerifiedAt,
+		&i.Integration.VerificationGrants,
+		&i.Integration.Disconnected,
+		&i.Integration.CreatedAt,
+		&i.Installation,
+	)
+	return i, err
+}
+
+const integrationByOrganization = `-- name: IntegrationByOrganization :one
+SELECT integration.integration_id, integration.org_id, integration.provider, integration.name, integration.configuration, integration.relay_id, integration.credential_sealed, integration.webhook_secret_digest, integration.verification_status, integration.verified_at, integration.verification_grants, integration.disconnected, integration.created_at,
+       (SELECT jsonb_build_object(
+           'key', installed.installation_key,
+           'providerActorId', installed.provider_actor_id)
+    FROM integration_installation installed
+    WHERE installed.org_id = integration.org_id
+      AND installed.integration_id = integration.integration_id)::jsonb AS installation
+FROM integration
+WHERE integration.org_id = $1 AND integration.integration_id = $2
+`
+
+type IntegrationByOrganizationParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+type IntegrationByOrganizationRow struct {
+	Integration  Integration
+	Installation []byte
+}
+
+func (q *Queries) IntegrationByOrganization(ctx context.Context, arg IntegrationByOrganizationParams) (IntegrationByOrganizationRow, error) {
+	row := q.db.QueryRow(ctx, integrationByOrganization, arg.OrgID, arg.IntegrationID)
+	var i IntegrationByOrganizationRow
+	err := row.Scan(
+		&i.Integration.IntegrationID,
+		&i.Integration.OrgID,
+		&i.Integration.Provider,
+		&i.Integration.Name,
+		&i.Integration.Configuration,
+		&i.Integration.RelayID,
+		&i.Integration.CredentialSealed,
+		&i.Integration.WebhookSecretDigest,
+		&i.Integration.VerificationStatus,
+		&i.Integration.VerifiedAt,
+		&i.Integration.VerificationGrants,
+		&i.Integration.Disconnected,
+		&i.Integration.CreatedAt,
+		&i.Installation,
+	)
+	return i, err
+}
+
+const integrationRelayStatus = `-- name: IntegrationRelayStatus :one
+SELECT capabilities, last_seen_at, session_ended_at, revoked_at
+FROM relay_registration
+WHERE org_id = $1 AND registration_id = $2
+`
+
+type IntegrationRelayStatusParams struct {
+	OrgID          uuid.UUID
+	RegistrationID uuid.UUID
+}
+
+type IntegrationRelayStatusRow struct {
+	Capabilities   []byte
+	LastSeenAt     pgtype.Timestamptz
+	SessionEndedAt pgtype.Timestamptz
+	RevokedAt      pgtype.Timestamptz
+}
+
+func (q *Queries) IntegrationRelayStatus(ctx context.Context, arg IntegrationRelayStatusParams) (IntegrationRelayStatusRow, error) {
+	row := q.db.QueryRow(ctx, integrationRelayStatus, arg.OrgID, arg.RegistrationID)
+	var i IntegrationRelayStatusRow
+	err := row.Scan(
+		&i.Capabilities,
+		&i.LastSeenAt,
+		&i.SessionEndedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
 
 const lastAcceptedDelivery = `-- name: LastAcceptedDelivery :one
 SELECT received_at
@@ -31,4 +372,355 @@ func (q *Queries) LastAcceptedDelivery(ctx context.Context, arg LastAcceptedDeli
 	var received_at time.Time
 	err := row.Scan(&received_at)
 	return received_at, err
+}
+
+const lockActiveIntegration = `-- name: LockActiveIntegration :one
+SELECT disconnected
+FROM integration
+WHERE org_id = $1 AND integration_id = $2
+FOR SHARE
+`
+
+type LockActiveIntegrationParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+func (q *Queries) LockActiveIntegration(ctx context.Context, arg LockActiveIntegrationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, lockActiveIntegration, arg.OrgID, arg.IntegrationID)
+	var disconnected bool
+	err := row.Scan(&disconnected)
+	return disconnected, err
+}
+
+const lockIntegration = `-- name: LockIntegration :one
+SELECT integration.integration_id, integration.org_id, integration.provider, integration.name, integration.configuration, integration.relay_id, integration.credential_sealed, integration.webhook_secret_digest, integration.verification_status, integration.verified_at, integration.verification_grants, integration.disconnected, integration.created_at,
+       (SELECT jsonb_build_object(
+           'key', installed.installation_key,
+           'providerActorId', installed.provider_actor_id)
+    FROM integration_installation installed
+    WHERE installed.org_id = integration.org_id
+      AND installed.integration_id = integration.integration_id)::jsonb AS installation
+FROM integration
+WHERE integration.org_id = $1 AND integration.integration_id = $2
+FOR UPDATE
+`
+
+type LockIntegrationParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+type LockIntegrationRow struct {
+	Integration  Integration
+	Installation []byte
+}
+
+func (q *Queries) LockIntegration(ctx context.Context, arg LockIntegrationParams) (LockIntegrationRow, error) {
+	row := q.db.QueryRow(ctx, lockIntegration, arg.OrgID, arg.IntegrationID)
+	var i LockIntegrationRow
+	err := row.Scan(
+		&i.Integration.IntegrationID,
+		&i.Integration.OrgID,
+		&i.Integration.Provider,
+		&i.Integration.Name,
+		&i.Integration.Configuration,
+		&i.Integration.RelayID,
+		&i.Integration.CredentialSealed,
+		&i.Integration.WebhookSecretDigest,
+		&i.Integration.VerificationStatus,
+		&i.Integration.VerifiedAt,
+		&i.Integration.VerificationGrants,
+		&i.Integration.Disconnected,
+		&i.Integration.CreatedAt,
+		&i.Installation,
+	)
+	return i, err
+}
+
+const lockIntegrationForDisconnect = `-- name: LockIntegrationForDisconnect :one
+SELECT disconnected
+FROM integration
+WHERE org_id = $1 AND integration_id = $2
+FOR UPDATE
+`
+
+type LockIntegrationForDisconnectParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+func (q *Queries) LockIntegrationForDisconnect(ctx context.Context, arg LockIntegrationForDisconnectParams) (bool, error) {
+	row := q.db.QueryRow(ctx, lockIntegrationForDisconnect, arg.OrgID, arg.IntegrationID)
+	var disconnected bool
+	err := row.Scan(&disconnected)
+	return disconnected, err
+}
+
+const markIntegrationDisconnected = `-- name: MarkIntegrationDisconnected :exec
+UPDATE integration
+SET disconnected = true, credential_sealed = NULL, webhook_secret_digest = NULL,
+    verification_status = NULL, verified_at = NULL, verification_grants = '{}'::text[]
+WHERE org_id = $1 AND integration_id = $2
+`
+
+type MarkIntegrationDisconnectedParams struct {
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+}
+
+func (q *Queries) MarkIntegrationDisconnected(ctx context.Context, arg MarkIntegrationDisconnectedParams) error {
+	_, err := q.db.Exec(ctx, markIntegrationDisconnected, arg.OrgID, arg.IntegrationID)
+	return err
+}
+
+const recordIntegrationVerification = `-- name: RecordIntegrationVerification :one
+UPDATE integration
+SET verification_status = $1,
+    verified_at = CASE WHEN $1 = 'verified' THEN now() ELSE verified_at END,
+    verification_grants = $2
+WHERE integration.org_id = $3 AND integration.integration_id = $4
+RETURNING integration.integration_id, integration.org_id, integration.provider, integration.name, integration.configuration, integration.relay_id, integration.credential_sealed, integration.webhook_secret_digest, integration.verification_status, integration.verified_at, integration.verification_grants, integration.disconnected, integration.created_at,
+          (SELECT jsonb_build_object(
+           'key', installed.installation_key,
+           'providerActorId', installed.provider_actor_id)
+    FROM integration_installation installed
+    WHERE installed.org_id = integration.org_id
+      AND installed.integration_id = integration.integration_id)::jsonb AS installation
+`
+
+type RecordIntegrationVerificationParams struct {
+	VerificationStatus pgtype.Text
+	VerificationGrants []string
+	OrgID              uuid.UUID
+	IntegrationID      uuid.UUID
+}
+
+type RecordIntegrationVerificationRow struct {
+	Integration  Integration
+	Installation []byte
+}
+
+func (q *Queries) RecordIntegrationVerification(ctx context.Context, arg RecordIntegrationVerificationParams) (RecordIntegrationVerificationRow, error) {
+	row := q.db.QueryRow(ctx, recordIntegrationVerification,
+		arg.VerificationStatus,
+		arg.VerificationGrants,
+		arg.OrgID,
+		arg.IntegrationID,
+	)
+	var i RecordIntegrationVerificationRow
+	err := row.Scan(
+		&i.Integration.IntegrationID,
+		&i.Integration.OrgID,
+		&i.Integration.Provider,
+		&i.Integration.Name,
+		&i.Integration.Configuration,
+		&i.Integration.RelayID,
+		&i.Integration.CredentialSealed,
+		&i.Integration.WebhookSecretDigest,
+		&i.Integration.VerificationStatus,
+		&i.Integration.VerifiedAt,
+		&i.Integration.VerificationGrants,
+		&i.Integration.Disconnected,
+		&i.Integration.CreatedAt,
+		&i.Installation,
+	)
+	return i, err
+}
+
+const redeemConnectFlow = `-- name: RedeemConnectFlow :one
+DELETE FROM integration_connect_flow
+WHERE state_digest = $1 AND expires_at > now()
+RETURNING org_id, provider, principal, return_to, expires_at
+`
+
+type RedeemConnectFlowRow struct {
+	OrgID     uuid.UUID
+	Provider  string
+	Principal string
+	ReturnTo  string
+	ExpiresAt time.Time
+}
+
+func (q *Queries) RedeemConnectFlow(ctx context.Context, stateDigest []byte) (RedeemConnectFlowRow, error) {
+	row := q.db.QueryRow(ctx, redeemConnectFlow, stateDigest)
+	var i RedeemConnectFlowRow
+	err := row.Scan(
+		&i.OrgID,
+		&i.Provider,
+		&i.Principal,
+		&i.ReturnTo,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const replaceIntegrationCredential = `-- name: ReplaceIntegrationCredential :one
+UPDATE integration
+SET name = coalesce($1, name),
+    configuration = coalesce($2, configuration),
+    credential_sealed = $3,
+    verification_status = $4,
+    verified_at = CASE WHEN $4 = 'verified' THEN now() ELSE verified_at END,
+    verification_grants = $5
+WHERE integration.org_id = $6 AND integration.integration_id = $7
+RETURNING integration.integration_id, integration.org_id, integration.provider, integration.name, integration.configuration, integration.relay_id, integration.credential_sealed, integration.webhook_secret_digest, integration.verification_status, integration.verified_at, integration.verification_grants, integration.disconnected, integration.created_at,
+          (SELECT jsonb_build_object(
+           'key', installed.installation_key,
+           'providerActorId', installed.provider_actor_id)
+    FROM integration_installation installed
+    WHERE installed.org_id = integration.org_id
+      AND installed.integration_id = integration.integration_id)::jsonb AS installation
+`
+
+type ReplaceIntegrationCredentialParams struct {
+	Name               pgtype.Text
+	Configuration      []byte
+	CredentialSealed   []byte
+	VerificationStatus pgtype.Text
+	VerificationGrants []string
+	OrgID              uuid.UUID
+	IntegrationID      uuid.UUID
+}
+
+type ReplaceIntegrationCredentialRow struct {
+	Integration  Integration
+	Installation []byte
+}
+
+func (q *Queries) ReplaceIntegrationCredential(ctx context.Context, arg ReplaceIntegrationCredentialParams) (ReplaceIntegrationCredentialRow, error) {
+	row := q.db.QueryRow(ctx, replaceIntegrationCredential,
+		arg.Name,
+		arg.Configuration,
+		arg.CredentialSealed,
+		arg.VerificationStatus,
+		arg.VerificationGrants,
+		arg.OrgID,
+		arg.IntegrationID,
+	)
+	var i ReplaceIntegrationCredentialRow
+	err := row.Scan(
+		&i.Integration.IntegrationID,
+		&i.Integration.OrgID,
+		&i.Integration.Provider,
+		&i.Integration.Name,
+		&i.Integration.Configuration,
+		&i.Integration.RelayID,
+		&i.Integration.CredentialSealed,
+		&i.Integration.WebhookSecretDigest,
+		&i.Integration.VerificationStatus,
+		&i.Integration.VerifiedAt,
+		&i.Integration.VerificationGrants,
+		&i.Integration.Disconnected,
+		&i.Integration.CreatedAt,
+		&i.Installation,
+	)
+	return i, err
+}
+
+const replaceIntegrationInstallation = `-- name: ReplaceIntegrationInstallation :exec
+INSERT INTO integration_installation (org_id, integration_id, provider, installation_key, provider_actor_id)
+VALUES ($1, $2, $3,
+        $4, $5)
+ON CONFLICT (org_id, integration_id) DO UPDATE
+SET provider = excluded.provider, installation_key = excluded.installation_key,
+    provider_actor_id = excluded.provider_actor_id
+`
+
+type ReplaceIntegrationInstallationParams struct {
+	OrgID           uuid.UUID
+	IntegrationID   uuid.UUID
+	Provider        string
+	InstallationKey []string
+	ProviderActorID pgtype.Text
+}
+
+func (q *Queries) ReplaceIntegrationInstallation(ctx context.Context, arg ReplaceIntegrationInstallationParams) error {
+	_, err := q.db.Exec(ctx, replaceIntegrationInstallation,
+		arg.OrgID,
+		arg.IntegrationID,
+		arg.Provider,
+		arg.InstallationKey,
+		arg.ProviderActorID,
+	)
+	return err
+}
+
+const rotateIntegrationWebhookSecret = `-- name: RotateIntegrationWebhookSecret :execrows
+UPDATE integration
+SET webhook_secret_digest = $1
+WHERE org_id = $2 AND integration_id = $3
+  AND NOT disconnected AND webhook_secret_digest IS NOT NULL
+`
+
+type RotateIntegrationWebhookSecretParams struct {
+	WebhookSecretDigest []byte
+	OrgID               uuid.UUID
+	IntegrationID       uuid.UUID
+}
+
+func (q *Queries) RotateIntegrationWebhookSecret(ctx context.Context, arg RotateIntegrationWebhookSecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rotateIntegrationWebhookSecret, arg.WebhookSecretDigest, arg.OrgID, arg.IntegrationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateIntegration = `-- name: UpdateIntegration :one
+UPDATE integration
+SET name = coalesce($1, name),
+    configuration = coalesce($2, configuration),
+    verification_status = CASE WHEN $3::boolean THEN NULL ELSE verification_status END,
+    verified_at = CASE WHEN $3::boolean THEN NULL ELSE verified_at END,
+    verification_grants = CASE WHEN $3::boolean THEN '{}'::text[] ELSE verification_grants END
+WHERE integration.org_id = $4 AND integration.integration_id = $5
+RETURNING integration.integration_id, integration.org_id, integration.provider, integration.name, integration.configuration, integration.relay_id, integration.credential_sealed, integration.webhook_secret_digest, integration.verification_status, integration.verified_at, integration.verification_grants, integration.disconnected, integration.created_at,
+          (SELECT jsonb_build_object(
+           'key', installed.installation_key,
+           'providerActorId', installed.provider_actor_id)
+    FROM integration_installation installed
+    WHERE installed.org_id = integration.org_id
+      AND installed.integration_id = integration.integration_id)::jsonb AS installation
+`
+
+type UpdateIntegrationParams struct {
+	Name                 pgtype.Text
+	Configuration        []byte
+	ConfigurationChanged bool
+	OrgID                uuid.UUID
+	IntegrationID        uuid.UUID
+}
+
+type UpdateIntegrationRow struct {
+	Integration  Integration
+	Installation []byte
+}
+
+func (q *Queries) UpdateIntegration(ctx context.Context, arg UpdateIntegrationParams) (UpdateIntegrationRow, error) {
+	row := q.db.QueryRow(ctx, updateIntegration,
+		arg.Name,
+		arg.Configuration,
+		arg.ConfigurationChanged,
+		arg.OrgID,
+		arg.IntegrationID,
+	)
+	var i UpdateIntegrationRow
+	err := row.Scan(
+		&i.Integration.IntegrationID,
+		&i.Integration.OrgID,
+		&i.Integration.Provider,
+		&i.Integration.Name,
+		&i.Integration.Configuration,
+		&i.Integration.RelayID,
+		&i.Integration.CredentialSealed,
+		&i.Integration.WebhookSecretDigest,
+		&i.Integration.VerificationStatus,
+		&i.Integration.VerifiedAt,
+		&i.Integration.VerificationGrants,
+		&i.Integration.Disconnected,
+		&i.Integration.CreatedAt,
+		&i.Installation,
+	)
+	return i, err
 }
