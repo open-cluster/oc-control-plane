@@ -213,7 +213,7 @@ func (p *Database) AnswerChatInput(
 		if err != nil {
 			return err
 		}
-		if err := lockConversation(ctx, tx, org, conversationID); err != nil {
+		if err := p.lockConversation(ctx, tx, org, conversationID); err != nil {
 			return err
 		}
 		var status string
@@ -338,7 +338,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err != nil {
 			return err
 		}
-		if err := lockConversation(ctx, tx, org, conversationID); err != nil {
+		if err := p.lockConversation(ctx, tx, org, conversationID); err != nil {
 			return err
 		}
 		lockInstallation := lockSlackQuestionInstallation

@@ -92,7 +92,7 @@ func (p *Database) RecordSlackMessage(
 	if conversationID == uuid.Nil {
 		return SlackMessageOutcome{}, nil
 	}
-	if err := lockConversation(ctx, transaction, organization, conversationID); err != nil {
+	if err := p.lockConversation(ctx, transaction, organization, conversationID); err != nil {
 		return SlackMessageOutcome{}, err
 	}
 	if err := lockSlackInstallation(ctx, transaction, organization, said.Integration, said.Installation); err != nil {

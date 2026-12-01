@@ -13,6 +13,37 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const chatFallbackMessage = `-- name: ChatFallbackMessage :one
+SELECT m.text
+FROM conversation c
+JOIN conversation_message m USING (org_id, conversation_id)
+WHERE c.org_id = $1
+  AND c.conversation_id = $2
+  AND c.source = 'web'
+  AND NOT c.custom_title AND c.title = ''
+  AND m.sequence = $3
+  AND NOT EXISTS (
+      SELECT 1
+      FROM agent_execution e
+      WHERE e.org_id = $1
+        AND e.conversation_id = $2
+        AND e.message_sequence < $3 AND e.status = 'completed'
+  )
+`
+
+type ChatFallbackMessageParams struct {
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	MessageSequence int64
+}
+
+func (q *Queries) ChatFallbackMessage(ctx context.Context, arg ChatFallbackMessageParams) (string, error) {
+	row := q.db.QueryRow(ctx, chatFallbackMessage, arg.OrgID, arg.ConversationID, arg.MessageSequence)
+	var text string
+	err := row.Scan(&text)
+	return text, err
+}
+
 const chatTitleIsCurrent = `-- name: ChatTitleIsCurrent :one
 SELECT EXISTS (
     SELECT 1
@@ -37,6 +68,183 @@ func (q *Queries) ChatTitleIsCurrent(ctx context.Context, arg ChatTitleIsCurrent
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const clearConversationPendingInput = `-- name: ClearConversationPendingInput :exec
+UPDATE agent_execution
+SET pending_input = NULL
+WHERE org_id = $1
+  AND conversation_id = $2::uuid
+  AND pending_input IS NOT NULL
+`
+
+type ClearConversationPendingInputParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) ClearConversationPendingInput(ctx context.Context, arg ClearConversationPendingInputParams) error {
+	_, err := q.db.Exec(ctx, clearConversationPendingInput, arg.OrgID, arg.ConversationID)
+	return err
+}
+
+const deleteConversationCheckpoints = `-- name: DeleteConversationCheckpoints :exec
+DELETE FROM agent_checkpoint
+WHERE org_id = $1 AND conversation_id = $2::uuid
+`
+
+type DeleteConversationCheckpointsParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) DeleteConversationCheckpoints(ctx context.Context, arg DeleteConversationCheckpointsParams) error {
+	_, err := q.db.Exec(ctx, deleteConversationCheckpoints, arg.OrgID, arg.ConversationID)
+	return err
+}
+
+const listRevocableConversationExecutions = `-- name: ListRevocableConversationExecutions :many
+SELECT execution_id
+FROM agent_execution
+WHERE org_id = $1
+  AND conversation_id = $2::uuid
+  AND status IN ('queued', 'running', 'needs_input')
+ORDER BY message_sequence
+`
+
+type ListRevocableConversationExecutionsParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) ListRevocableConversationExecutions(ctx context.Context, arg ListRevocableConversationExecutionsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listRevocableConversationExecutions, arg.OrgID, arg.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var execution_id uuid.UUID
+		if err := rows.Scan(&execution_id); err != nil {
+			return nil, err
+		}
+		items = append(items, execution_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockConversation = `-- name: LockConversation :one
+SELECT 1
+FROM conversation
+WHERE org_id = $1
+  AND conversation_id = $2
+  AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type LockConversationParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) LockConversation(ctx context.Context, arg LockConversationParams) (int32, error) {
+	row := q.db.QueryRow(ctx, lockConversation, arg.OrgID, arg.ConversationID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const lockWebConversation = `-- name: LockWebConversation :one
+SELECT 1
+FROM conversation
+WHERE org_id = $1
+  AND conversation_id = $2
+  AND source = 'web'
+  AND deleted_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type LockWebConversationParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) LockWebConversation(ctx context.Context, arg LockWebConversationParams) (int32, error) {
+	row := q.db.QueryRow(ctx, lockWebConversation, arg.OrgID, arg.ConversationID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const openConversation = `-- name: OpenConversation :one
+INSERT INTO conversation (
+    conversation_id, org_id, incident_id, source, title, created_by, custom_title
+) VALUES (
+    $1, $2, $3,
+    $4, $5, $6, $5 <> ''
+)
+RETURNING conversation_id, incident_id, source, title, created_by, created_at, last_activity_at
+`
+
+type OpenConversationParams struct {
+	ConversationID uuid.UUID
+	OrgID          uuid.UUID
+	IncidentID     pgtype.UUID
+	Source         string
+	Title          string
+	CreatedBy      string
+}
+
+type OpenConversationRow struct {
+	ConversationID uuid.UUID
+	IncidentID     pgtype.UUID
+	Source         string
+	Title          string
+	CreatedBy      string
+	CreatedAt      time.Time
+	LastActivityAt time.Time
+}
+
+func (q *Queries) OpenConversation(ctx context.Context, arg OpenConversationParams) (OpenConversationRow, error) {
+	row := q.db.QueryRow(ctx, openConversation,
+		arg.ConversationID,
+		arg.OrgID,
+		arg.IncidentID,
+		arg.Source,
+		arg.Title,
+		arg.CreatedBy,
+	)
+	var i OpenConversationRow
+	err := row.Scan(
+		&i.ConversationID,
+		&i.IncidentID,
+		&i.Source,
+		&i.Title,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.LastActivityAt,
+	)
+	return i, err
+}
+
+const redactConversationMessages = `-- name: RedactConversationMessages :exec
+UPDATE conversation_message
+SET text = '', author_id = '', author_name = '', source_reference = '', client_message_id = NULL
+WHERE org_id = $1 AND conversation_id = $2
+`
+
+type RedactConversationMessagesParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) RedactConversationMessages(ctx context.Context, arg RedactConversationMessagesParams) error {
+	_, err := q.db.Exec(ctx, redactConversationMessages, arg.OrgID, arg.ConversationID)
+	return err
 }
 
 const renameConversation = `-- name: RenameConversation :one
@@ -105,5 +313,77 @@ func (q *Queries) SetAutomaticChatTitle(ctx context.Context, arg SetAutomaticCha
 		arg.ConversationID,
 		arg.Fallback,
 	)
+	return err
+}
+
+const softDeleteConversation = `-- name: SoftDeleteConversation :exec
+UPDATE conversation
+SET deleted_at = now(), title = '', created_by = ''
+WHERE org_id = $1 AND conversation_id = $2
+`
+
+type SoftDeleteConversationParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) SoftDeleteConversation(ctx context.Context, arg SoftDeleteConversationParams) error {
+	_, err := q.db.Exec(ctx, softDeleteConversation, arg.OrgID, arg.ConversationID)
+	return err
+}
+
+const webConversation = `-- name: WebConversation :one
+SELECT conversation_id, incident_id, source, title, created_by, created_at, last_activity_at
+FROM conversation
+WHERE org_id = $1
+  AND conversation_id = $2
+  AND source = 'web'
+  AND deleted_at IS NULL
+`
+
+type WebConversationParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+type WebConversationRow struct {
+	ConversationID uuid.UUID
+	IncidentID     pgtype.UUID
+	Source         string
+	Title          string
+	CreatedBy      string
+	CreatedAt      time.Time
+	LastActivityAt time.Time
+}
+
+func (q *Queries) WebConversation(ctx context.Context, arg WebConversationParams) (WebConversationRow, error) {
+	row := q.db.QueryRow(ctx, webConversation, arg.OrgID, arg.ConversationID)
+	var i WebConversationRow
+	err := row.Scan(
+		&i.ConversationID,
+		&i.IncidentID,
+		&i.Source,
+		&i.Title,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.LastActivityAt,
+	)
+	return i, err
+}
+
+const writeChatFallbackTitle = `-- name: WriteChatFallbackTitle :exec
+UPDATE conversation
+SET title = $1
+WHERE org_id = $2 AND conversation_id = $3
+`
+
+type WriteChatFallbackTitleParams struct {
+	Title          string
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) WriteChatFallbackTitle(ctx context.Context, arg WriteChatFallbackTitleParams) error {
+	_, err := q.db.Exec(ctx, writeChatFallbackTitle, arg.Title, arg.OrgID, arg.ConversationID)
 	return err
 }

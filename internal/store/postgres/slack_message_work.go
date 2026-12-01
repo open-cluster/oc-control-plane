@@ -31,7 +31,7 @@ func (d *Database) RecoverSlackMessage(
 		if err := lockOrganizationAdmissions(ctx, tx, org); err != nil {
 			return err
 		}
-		if err := lockConversation(ctx, tx, org, conversationID); err != nil {
+		if err := d.lockConversation(ctx, tx, org, conversationID); err != nil {
 			return err
 		}
 		var integrationID uuid.UUID

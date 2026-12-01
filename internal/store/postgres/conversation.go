@@ -8,15 +8,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var _ conversation.Store = (*Database)(nil)
-
-const conversationColumns = `conversation_id, incident_id, source, title,
-	       created_by, created_at, last_activity_at`
 
 func (p *Database) OpenConversation(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
@@ -30,25 +29,25 @@ func (p *Database) OpenConversation(
 		return conversation.Conversation{}, err
 	}
 	var result conversation.Conversation
-	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-		row := transaction.QueryRow(ctx, `
-				INSERT INTO conversation (conversation_id, org_id, incident_id, source,
-				                          title, created_by, custom_title)
-				VALUES ($1, $2, $3, $4, $5, $6, $5 <> '')
-				RETURNING `+conversationColumns,
-			uuid.New(), organization, nullableUUID(wanted.IncidentID),
-			string(wanted.Source), wanted.Title, wanted.CreatedBy)
-
-		opened, err := scanConversation(row)
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		opened, err := queries.OpenConversation(ctx, dbgen.OpenConversationParams{
+			ConversationID: uuid.New(),
+			OrgID:          organization,
+			IncidentID:     pgtype.UUID{Bytes: wanted.IncidentID, Valid: wanted.IncidentID != uuid.Nil},
+			Source:         string(wanted.Source),
+			Title:          wanted.Title,
+			CreatedBy:      wanted.CreatedBy,
+		})
+		if isForeignKeyViolation(err) {
+			return conversation.ErrIncidentUnknown
+		}
 		if err != nil {
-			if isForeignKeyViolation(err) {
-				return conversation.ErrIncidentUnknown
-			}
 			return fmt.Errorf("opening a conversation: %w", err)
 		}
-		result = opened
-		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionConversationOpened,
-			audit.Target{Kind: audit.TargetConversation, ID: opened.ID.String()}, nil)
+		result = conversationFromRow(dbgen.WebConversationRow(opened))
+		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationOpened,
+			audit.Target{Kind: audit.TargetConversation, ID: result.ID.String()}, nil)
 	})
 	if err != nil {
 		return conversation.Conversation{}, err
@@ -56,33 +55,28 @@ func (p *Database) OpenConversation(
 	return result, nil
 }
 
-func (p *Database) conversationByID(
-	ctx context.Context, organization uuid.UUID, id uuid.UUID,
-) (conversation.Conversation, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+func (p *Database) WebConversation(ctx context.Context, org, id uuid.UUID) (conversation.Conversation, error) {
+	if _, err := p.poolForOrganization(org); err != nil {
 		return conversation.Conversation{}, err
 	}
-	row := pool.QueryRow(ctx, `
-		SELECT `+conversationColumns+`
-		  FROM conversation
-		 WHERE conversation_id = $1 AND org_id = $2 AND deleted_at IS NULL`, id, organization)
-	found, err := scanConversation(row)
+	found, err := p.queries.WebConversation(ctx, dbgen.WebConversationParams{
+		OrgID: org, ConversationID: id,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return conversation.Conversation{}, conversation.ErrUnknown
 	}
 	if err != nil {
 		return conversation.Conversation{}, fmt.Errorf("reading a conversation: %w", err)
 	}
-	return found, nil
+	return conversationFromRow(found), nil
 }
 
-func (p *Database) WebConversation(ctx context.Context, org, id uuid.UUID) (conversation.Conversation, error) {
-	found, err := p.conversationByID(ctx, org, id)
-	if err == nil && found.Source != conversation.SourceWeb {
-		return conversation.Conversation{}, conversation.ErrUnknown
+func conversationFromRow(row dbgen.WebConversationRow) conversation.Conversation {
+	return conversation.Conversation{
+		ID: row.ConversationID, IncidentID: uuid.UUID(row.IncidentID.Bytes),
+		Source: conversation.Source(row.Source), Title: row.Title, CreatedBy: row.CreatedBy,
+		CreatedAt: row.CreatedAt, LastActivityAt: row.LastActivityAt,
 	}
-	return found, err
 }
 
 func (p *Database) QueryConversations(
@@ -137,7 +131,8 @@ func (p *Database) QueryConversations(
 		direction = "DESC"
 	}
 	rows, err := pool.Query(ctx, fmt.Sprintf(`
-		SELECT `+conversationColumns+`
+		SELECT conversation_id, incident_id, source, title,
+		       created_by, created_at, last_activity_at
 		  FROM conversation
 		 WHERE org_id = $1 AND source = 'web' AND deleted_at IS NULL`+narrowing+`
 		 ORDER BY last_activity_at %s, conversation_id %s
@@ -168,6 +163,130 @@ func (p *Database) QueryConversations(
 	return list, nil
 }
 
+func (p *Database) DeleteConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID) error {
+	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
+		return ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(org)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		_, err := queries.LockWebConversation(ctx, dbgen.LockWebConversationParams{
+			OrgID: org, ConversationID: id,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return conversation.ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		executions, err := queries.ListRevocableConversationExecutions(ctx, dbgen.ListRevocableConversationExecutionsParams{
+			OrgID: org, ConversationID: id,
+		})
+		if err != nil {
+			return err
+		}
+		for _, executionID := range executions {
+			if _, _, err := revokeAgentExecution(ctx, tx, org, id, executionID, uuid.Nil); err != nil {
+				return err
+			}
+		}
+		if err := queries.DeleteConversationCheckpoints(ctx, dbgen.DeleteConversationCheckpointsParams{
+			OrgID: org, ConversationID: id,
+		}); err != nil {
+			return err
+		}
+		if err := queries.ClearConversationPendingInput(ctx, dbgen.ClearConversationPendingInputParams{
+			OrgID: org, ConversationID: id,
+		}); err != nil {
+			return err
+		}
+		// Execution and Tool Run foreign keys retain the Message identities.
+		if err := queries.RedactConversationMessages(ctx, dbgen.RedactConversationMessagesParams{
+			OrgID: org, ConversationID: id,
+		}); err != nil {
+			return err
+		}
+		if err := queries.SoftDeleteConversation(ctx, dbgen.SoftDeleteConversationParams{
+			OrgID: org, ConversationID: id,
+		}); err != nil {
+			return err
+		}
+		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationDeleted,
+			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
+	})
+}
+
+func (p *Database) RenameConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID, title string) (conversation.Conversation, error) {
+	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
+		return conversation.Conversation{}, ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(org)
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	var result conversation.Conversation
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		found, err := queries.RenameConversation(ctx, dbgen.RenameConversationParams{
+			OrgID: org, ConversationID: id, Title: title,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return conversation.ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		result = conversationFromRow(dbgen.WebConversationRow(found))
+		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationRenamed,
+			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
+	})
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	return result, nil
+}
+
+func (p *Database) setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, sequence int64) (string, error) {
+	queries := p.queries.WithTx(tx)
+	text, err := queries.ChatFallbackMessage(ctx, dbgen.ChatFallbackMessageParams{
+		OrgID: org, ConversationID: id, MessageSequence: sequence,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	fallback := conversation.CleanAutomaticTitle(text)
+	if fallback == "" {
+		fallback = "New conversation"
+	}
+	return fallback, queries.WriteChatFallbackTitle(ctx, dbgen.WriteChatFallbackTitleParams{
+		OrgID: org, ConversationID: id, Title: fallback,
+	})
+}
+
+func (p *Database) ChatTitleIsCurrent(ctx context.Context, org, id uuid.UUID, fallback string) (bool, error) {
+	if _, err := p.poolForOrganization(org); err != nil {
+		return false, err
+	}
+	return p.queries.ChatTitleIsCurrent(ctx, dbgen.ChatTitleIsCurrentParams{
+		OrgID: org, ConversationID: id, Fallback: fallback,
+	})
+}
+
+func (p *Database) SetAutomaticChatTitle(ctx context.Context, org, id uuid.UUID, fallback, title string) error {
+	if _, err := p.poolForOrganization(org); err != nil {
+		return err
+	}
+	return p.queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
+		OrgID: org, ConversationID: id, Fallback: fallback, Title: title,
+	})
+}
+
 func insertConversationMessage(
 	ctx context.Context, transaction pgx.Tx, organization, id uuid.UUID,
 	said conversation.NewMessage, window conversation.Window, clientMessageID *uuid.UUID, providerMessageID string,
@@ -196,19 +315,16 @@ func insertConversationMessage(
 	return written, nil
 }
 
-func lockConversation(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	id uuid.UUID,
+func (p *Database) lockConversation(
+	ctx context.Context, tx pgx.Tx, organization uuid.UUID, id uuid.UUID,
 ) error {
-	var found int
-	if err := transaction.QueryRow(ctx, `
-		SELECT 1
-		  FROM conversation
-		 WHERE conversation_id = $1 AND org_id = $2 AND deleted_at IS NULL
-		   FOR NO KEY UPDATE`, id, organization).Scan(&found); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return conversation.ErrUnknown
-		}
+	_, err := p.queries.WithTx(tx).LockConversation(ctx, dbgen.LockConversationParams{
+		OrgID: organization, ConversationID: id,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return conversation.ErrUnknown
+	}
+	if err != nil {
 		return fmt.Errorf("locking a conversation: %w", err)
 	}
 	return nil
