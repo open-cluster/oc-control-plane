@@ -1120,6 +1120,53 @@ func TestUnrecognizedMigrationLedgerIsRefusedWithoutMutation(t *testing.T) {
 	}
 }
 
+
+func TestOutOfOrderMigrationLedgerIsRefusedWithoutMutation(t *testing.T) {
+	ctx := context.Background()
+	dsn := postgresDSN(t)
+	connection, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close(ctx) }()
+	if _, err := connection.Exec(ctx, `
+		CREATE TABLE schema_migration (
+			version TEXT NOT NULL PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE legacy_marker (value TEXT NOT NULL);
+		INSERT INTO legacy_marker (value) VALUES ('preserve me');
+		INSERT INTO schema_migration (version)
+		VALUES ('0001_current_schema'), ('0003_cleanup_conversation_schema');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	database := openDatabaseForTest(t, dsn)
+	if _, err := migrateTestDatabase(database, ctx); err == nil ||
+		!strings.Contains(err.Error(), "out-of-order migration history") {
+		t.Fatalf("migration error = %v, want out-of-order ledger refusal", err)
+	}
+	if err := database.CheckSchema(ctx); err == nil ||
+		!strings.Contains(err.Error(), "out-of-order migration history") {
+		t.Fatalf("startup schema check = %v, want out-of-order ledger refusal", err)
+	}
+
+	var marker string
+	var versions []string
+	if err := connection.QueryRow(ctx, `SELECT value FROM legacy_marker`).Scan(&marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.QueryRow(ctx,
+		`SELECT array_agg(version ORDER BY version) FROM schema_migration`).Scan(&versions); err != nil {
+		t.Fatal(err)
+	}
+	if marker != "preserve me" || !reflect.DeepEqual(versions,
+		[]string{"0001_current_schema", "0003_cleanup_conversation_schema"}) {
+		t.Fatalf("refusal mutated database: marker=%q versions=%v", marker, versions)
+	}
+}
+
 func TestUnledgeredApplicationSchemaIsRefusedWithoutMutation(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
