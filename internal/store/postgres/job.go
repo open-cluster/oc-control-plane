@@ -63,7 +63,7 @@ func (p *Database) EnqueueAgentToolJob(
 		return err
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return useExecutionLease(ctx, tx, org, executionID, leaseToken, func(AgentExecution) error {
+		return useExecutionLease(ctx, p.queries.WithTx(tx), org, executionID, leaseToken, func(AgentExecution) error {
 			return enqueueVerifiedJob(ctx, tx, org, executionID, job)
 		})
 	})

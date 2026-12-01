@@ -12,6 +12,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 func (p *Database) CreateInvestigation(
@@ -87,7 +88,7 @@ func (p *Database) createInvestigation(ctx context.Context, tx pgx.Tx, principal
 	if err != nil {
 		return investigation.Investigation{}, fmt.Errorf("creating an Investigation: %w", err)
 	}
-	created.ExecutionID, err = queueInvestigation(ctx, tx, org, created.ID)
+	created.ExecutionID, err = p.queries.WithTx(tx).QueueInvestigationExecution(ctx, dbgen.QueueInvestigationExecutionParams{OrgID: org, InvestigationID: created.ID})
 	if err != nil {
 		return investigation.Investigation{}, err
 	}

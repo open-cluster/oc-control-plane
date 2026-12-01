@@ -42,7 +42,7 @@ func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, e
 	}{InvestigationID: execution.InvestigationID}
 	var trigger investigation.Trigger
 	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		window, _, err := agentToolScope(ctx, tx, org, execution)
+		window, _, err := agentToolScope(ctx, p.queries.WithTx(tx), org, execution)
 		if err != nil {
 			return err
 		}
@@ -308,7 +308,7 @@ func (p *Database) CancelInvestigation(
 		if err != nil {
 			return fmt.Errorf("cancelling an investigation: %w", err)
 		}
-		if err := cancelInvestigationWork(ctx, transaction, organization, id); err != nil {
+		if err := p.cancelInvestigationWork(ctx, transaction, organization, id); err != nil {
 			return err
 		}
 		result = ended
@@ -321,8 +321,8 @@ func (p *Database) CancelInvestigation(
 	return result, nil
 }
 
-func cancelInvestigationWork(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) error {
-	if _, _, err := revokeAgentExecution(ctx, tx, org, uuid.Nil, uuid.Nil, id); err != nil {
+func (p *Database) cancelInvestigationWork(ctx context.Context, tx pgx.Tx, org, id uuid.UUID) error {
+	if _, _, err := revokeAgentExecution(ctx, p.queries.WithTx(tx), org, uuid.Nil, uuid.Nil, id); err != nil {
 		return fmt.Errorf("revoking the Investigation lease: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
