@@ -67,7 +67,7 @@ const incidentAlertEventCount = `(SELECT count(*)::integer FROM alert_event a
 func (p *Database) QueryIncidents(
 	ctx context.Context, organization uuid.UUID, query incident.Query,
 ) (incident.Page, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return incident.Page{}, err
 	}
@@ -164,7 +164,7 @@ var incidentOrderings = map[string]struct {
 }
 
 func (p *Database) Incident(ctx context.Context, organization, id uuid.UUID) (incident.Incident, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return incident.Incident{}, err
 	}
 	return findIncident(ctx, p.queries, organization, id)
@@ -185,7 +185,7 @@ func (p *Database) IncidentAlertEvents(
 	ctx context.Context, organization uuid.UUID,
 	id uuid.UUID, page incident.AlertEventPage,
 ) (incident.AlertEventList, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return incident.AlertEventList{}, err
 	}
 	exists, err := p.queries.IncidentExists(ctx, dbgen.IncidentExistsParams{OrgID: organization, IncidentID: id})
@@ -246,7 +246,7 @@ func (p *Database) MergeIncidents(
 	if principal.Organization() != organization {
 		return incident.Incident{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return incident.Incident{}, err
 	}

@@ -92,14 +92,6 @@ SET status = CASE WHEN status = 0 THEN 4 ELSE status END,
 WHERE org_id = sqlc.arg(org_id) AND integration_id = sqlc.arg(integration_id)
   AND status IN (0, 1);
 
--- name: FailDisconnectedSlackMessageWork :exec
-UPDATE slack_message_work
-SET status = 4, lease_owner = '', lease_expires_at = NULL,
-    failure_class = 'integration-disconnected',
-    failure_message = 'the integration is disconnected', updated_at = now()
-WHERE org_id = sqlc.arg(org_id) AND integration_id = sqlc.arg(integration_id)
-  AND status IN (1, 2, 3);
-
 -- name: FailDisconnectedSlackReplies :exec
 UPDATE slack_reply reply
 SET status = 4, lease_owner = NULL, leased_until = NULL,

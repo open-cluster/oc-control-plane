@@ -89,9 +89,7 @@ var (
 		int(storage.JobPending), int(storage.JobLeased), int(storage.JobSucceeded),
 		int(storage.JobFailed), int(storage.JobCancelled),
 	}
-	// Retained Slack intake rows still use the historical statuses.
-	slackMessageStatusValues = []int{1, 2, 3, 4, 5}
-	alertEventStatusValues   = []int{
+	alertEventStatusValues = []int{
 		int(alertevent.AlertEventFiring), int(alertevent.AlertEventResolved),
 	}
 	incidentStatusValues = []int{int(incident.StatusOpen), int(incident.StatusResolved)}
@@ -113,20 +111,15 @@ var (
 )
 
 var enumColumns = map[string]map[string][]int{
-	"CountWaitingInvestigations":       {"status": investigationStatusValues},
-	"CancelInvestigationRelayJobs":     {"status": jobStatusValues},
-	"CancelIntegrationRelayJobs":       {"status": jobStatusValues},
-	"FailDisconnectedSlackMessageWork": {"status": slackMessageStatusValues},
-	"FailDisconnectedSlackReplies":     {"status": slackReplyValues},
-	"lease.go":                         {"status": jobStatusValues},
-	"result.go":                        {"status": jobStatusValues},
+	"CountWaitingInvestigations":   {"status": investigationStatusValues},
+	"CancelInvestigationRelayJobs": {"status": jobStatusValues},
+	"CancelIntegrationRelayJobs":   {"status": jobStatusValues},
+	"FailDisconnectedSlackReplies": {"status": slackReplyValues},
+	"lease.go":                     {"status": jobStatusValues},
+	"result.go":                    {"status": jobStatusValues},
 	"job.go": {"status": append(append([]int(nil), jobStatusValues...),
 		investigationStatusValues...)},
 	"relays.go":             {"status": jobStatusValues},
-	"slack_message_work.go": {"status": slackMessageStatusValues, "role": conversationRoleValues},
-	"webhook_delivery.go": {
-		"status": slackMessageStatusValues,
-	},
 	"UpsertAlertEvent":      {"status": alertEventStatusValues},
 	"OpenIncident":          {"status": incidentStatusValues},
 	"RefreshIncident":       {"status": alertEventStatusValues},

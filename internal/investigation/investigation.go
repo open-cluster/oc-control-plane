@@ -136,7 +136,6 @@ type Investigation struct {
 	ID                  uuid.UUID
 	IncidentID          uuid.UUID
 	ConversationID      uuid.UUID
-	Turn                int
 	Subject             string
 	WindowFrom          time.Time
 	WindowUntil         time.Time

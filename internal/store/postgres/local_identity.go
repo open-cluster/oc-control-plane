@@ -126,7 +126,7 @@ func (p *Database) CreateLocalMember(
 	if principal.Organization() != organization {
 		return Member{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return Member{}, err
 	}

@@ -169,25 +169,6 @@ func (q *Queries) DeleteIntegrationInstallation(ctx context.Context, arg DeleteI
 	return err
 }
 
-const failDisconnectedSlackMessageWork = `-- name: FailDisconnectedSlackMessageWork :exec
-UPDATE slack_message_work
-SET status = 4, lease_owner = '', lease_expires_at = NULL,
-    failure_class = 'integration-disconnected',
-    failure_message = 'the integration is disconnected', updated_at = now()
-WHERE org_id = $1 AND integration_id = $2
-  AND status IN (1, 2, 3)
-`
-
-type FailDisconnectedSlackMessageWorkParams struct {
-	OrgID         uuid.UUID
-	IntegrationID uuid.UUID
-}
-
-func (q *Queries) FailDisconnectedSlackMessageWork(ctx context.Context, arg FailDisconnectedSlackMessageWorkParams) error {
-	_, err := q.db.Exec(ctx, failDisconnectedSlackMessageWork, arg.OrgID, arg.IntegrationID)
-	return err
-}
-
 const failDisconnectedSlackReplies = `-- name: FailDisconnectedSlackReplies :exec
 UPDATE slack_reply reply
 SET status = 4, lease_owner = NULL, leased_until = NULL,

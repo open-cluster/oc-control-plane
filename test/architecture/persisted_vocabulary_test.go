@@ -7,7 +7,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 )
 
@@ -64,15 +63,6 @@ func TestTheHonestStopsAreFrozen(t *testing.T) {
 		"wall_clock",
 		"context",
 	})
-}
-
-func TestSlackMessageRecoveryAuditActionIsFrozen(t *testing.T) {
-	t.Parallel()
-
-	if audit.ActionSlackMessageRecovered != "slack-message.recovered" {
-		t.Errorf("ActionSlackMessageRecovered = %q, want slack-message.recovered",
-			audit.ActionSlackMessageRecovered)
-	}
 }
 
 func assertVocabulary(t *testing.T, name string, got, frozen []string) {

@@ -276,7 +276,7 @@ func (q *Queries) LockConversation(ctx context.Context, arg LockConversationPara
 }
 
 const lockWebChatAdmission = `-- name: LockWebChatAdmission :one
-SELECT now()::timestamptz AS admitted_at, legacy_history
+SELECT now()::timestamptz AS admitted_at
 FROM conversation
 WHERE org_id = $1 AND conversation_id = $2
   AND source = 'web' AND deleted_at IS NULL
@@ -288,16 +288,11 @@ type LockWebChatAdmissionParams struct {
 	ConversationID uuid.UUID
 }
 
-type LockWebChatAdmissionRow struct {
-	AdmittedAt    pgtype.Timestamptz
-	LegacyHistory bool
-}
-
-func (q *Queries) LockWebChatAdmission(ctx context.Context, arg LockWebChatAdmissionParams) (LockWebChatAdmissionRow, error) {
+func (q *Queries) LockWebChatAdmission(ctx context.Context, arg LockWebChatAdmissionParams) (pgtype.Timestamptz, error) {
 	row := q.db.QueryRow(ctx, lockWebChatAdmission, arg.OrgID, arg.ConversationID)
-	var i LockWebChatAdmissionRow
-	err := row.Scan(&i.AdmittedAt, &i.LegacyHistory)
-	return i, err
+	var admitted_at pgtype.Timestamptz
+	err := row.Scan(&admitted_at)
+	return admitted_at, err
 }
 
 const lockWebConversation = `-- name: LockWebConversation :one

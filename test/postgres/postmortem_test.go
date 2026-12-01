@@ -71,8 +71,12 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	nativeReport := uuid.New()
 	base := time.Date(2026, 8, 27, 9, 0, 0, 0, time.UTC)
 	if _, err := pool.Exec(t.Context(), `
-		INSERT INTO investigation_event (org_id, investigation_id, sequence, at, type)
-		VALUES ($1, $2, 1, $3, 1), ($1, $2, 2, $3::timestamptz + interval '1 minute', 6)`,
+		WITH ended AS (
+		    UPDATE investigation SET concluded_at = $3::timestamptz + interval '1 minute'
+		    WHERE org_id = $1 AND investigation_id = $2 RETURNING investigation_id
+		)
+		INSERT INTO agent_execution (org_id, execution_id, investigation_id, status, started_at)
+		SELECT $1, gen_random_uuid(), investigation_id, 'completed', $3 FROM ended`,
 		organization, legacyReport, base); err != nil {
 		t.Fatal(err)
 	}

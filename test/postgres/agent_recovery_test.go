@@ -1132,18 +1132,16 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 		var status storage.AgentExecutionStatus
 		var result investigation.Status
 		var summary string
-		var legacyEvents int
 		var usage investigation.Usage
-		err := pool.QueryRow(ctx, `SELECT e.status, i.status, coalesce(i.conclusion->>'summary', ''), i.spend_input_tokens, i.spend_output_tokens,
-		   (SELECT count(*) FROM investigation_event v WHERE v.org_id = e.org_id AND v.investigation_id = e.investigation_id)
+		err := pool.QueryRow(ctx, `SELECT e.status, i.status, coalesce(i.conclusion->>'summary', ''), i.spend_input_tokens, i.spend_output_tokens
 		    FROM agent_execution e JOIN investigation i USING (org_id, investigation_id)
-		   WHERE e.org_id = $1 AND e.execution_id = $2`, org, work).Scan(&status, &result, &summary, &usage.InputTokens, &usage.OutputTokens, &legacyEvents)
+		   WHERE e.org_id = $1 AND e.execution_id = $2`, org, work).Scan(&status, &result, &summary, &usage.InputTokens, &usage.OutputTokens)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if status == storage.AgentExecutionCompleted {
-			if result != investigation.StatusConcluded || summary != answer || legacyEvents != 0 || usage != (investigation.Usage{InputTokens: 17, OutputTokens: 3}) {
-				t.Fatalf("expected an atomic Investigation conclusion, got %s, %q, %d legacy events and usage %+v", result, summary, legacyEvents, usage)
+			if result != investigation.StatusConcluded || summary != answer || usage != (investigation.Usage{InputTokens: 17, OutputTokens: 3}) {
+				t.Fatalf("expected an atomic Investigation conclusion, got %s, %q and usage %+v", result, summary, usage)
 			}
 			break
 		}

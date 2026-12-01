@@ -24,7 +24,7 @@ var (
 func (p *Database) RecordEvent(
 	ctx context.Context, organization uuid.UUID, event audit.Event,
 ) error {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return err
 	}
 	return writeEvent(ctx, p.queries, event)
@@ -86,7 +86,7 @@ func (p *Database) AuditEvents(
 	if principal.Organization() != organization {
 		return audit.List{}, ErrNotAMember
 	}
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return audit.List{}, err
 	}
 	before, beforeID, err := decodeCursor(page.After, "-occurredAt")
@@ -144,7 +144,7 @@ func (p *Database) DeclaredRetentions(ctx context.Context) ([]audit.Retention, e
 func (p *Database) PruneEventsBefore(
 	ctx context.Context, organization uuid.UUID, before time.Time, limit int,
 ) (int64, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return 0, err
 	}
@@ -172,7 +172,7 @@ func (p *Database) PruneEventsBefore(
 }
 
 func (p *Database) OrganizationAuditRetention(ctx context.Context, organization uuid.UUID) (int, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return 0, err
 	}
 	retention, err := p.queries.OrganizationAuditRetention(ctx, organization)
@@ -192,7 +192,7 @@ func (p *Database) SetOrganizationAuditRetention(
 	if principal.Organization() != organization {
 		return ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}

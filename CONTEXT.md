@@ -78,7 +78,7 @@ Slack delivery tracks the posted message and retries independently of Chat reaso
 
 One ordered entry in a Conversation. Its role is `user` or `assistant`; the Conversation
 Source determines how a user Message is attributed. A user Message admits one Chat execution.
-Slack author IDs identify participants in Slack. Messages assigned to a historical Investigation are the request for that turn.
+Slack author IDs identify participants in Slack.
 
 ## Finding
 
@@ -115,6 +115,6 @@ Agent execution work links to the owning Tool Run so cancellation stays scoped t
 ## Postmortem
 
 One operator-triggered draft per resolved Incident. It draws from Alert Events,
-Investigation events, Tool Runs, cited Findings, Conversation testimony, resolution state,
+Investigation timelines, Tool Runs, cited Findings, Conversation testimony, resolution state,
 and explicit operator input. It remains draft until reviewed, and missing impact, owners,
 deadlines, or resolution facts read `Needs human input.`

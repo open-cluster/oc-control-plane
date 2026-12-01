@@ -95,7 +95,7 @@ PostgreSQL is the durable source of truth. Customer-owned state is explicitly sc
 Organization, and operational mutations are audited.
 
 Chat and Investigations run on AgentScope. It handles model calls, Tool scheduling, context
-management, and reply recovery. PostgreSQL stores checkpoints and fences Tool authorization,
+management, and Slack reply delivery retries. PostgreSQL stores checkpoints and fences Tool authorization,
 evidence recording, and result acceptance. Web and Slack admit ordinary questions as Chat.
 After the investigative reply completes, AgentScope makes a separate structured report request.
 OpenCluster validates the Conclusion and commits it with the Investigation execution outcome.

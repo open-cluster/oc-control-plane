@@ -23,7 +23,7 @@ func (p *Database) OpenConversation(
 	if principal.Organization() != organization {
 		return conversation.Conversation{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return conversation.Conversation{}, err
 	}
@@ -55,7 +55,7 @@ func (p *Database) OpenConversation(
 }
 
 func (p *Database) WebConversation(ctx context.Context, org, id uuid.UUID) (conversation.Conversation, error) {
-	if _, err := p.poolForOrganization(org); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
 		return conversation.Conversation{}, err
 	}
 	found, err := p.queries.WebConversation(ctx, dbgen.WebConversationParams{
@@ -85,7 +85,7 @@ func (p *Database) QueryConversations(
 	if principal.Organization() != organization {
 		return conversation.List{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return conversation.List{}, err
 	}
@@ -166,7 +166,7 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
 		return ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return err
 	}
@@ -222,7 +222,7 @@ func (p *Database) RenameConversation(ctx context.Context, principal authz.Princ
 	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
 		return conversation.Conversation{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return conversation.Conversation{}, err
 	}
@@ -269,7 +269,7 @@ func (p *Database) setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id 
 }
 
 func (p *Database) ChatTitleIsCurrent(ctx context.Context, org, id uuid.UUID, fallback string) (bool, error) {
-	if _, err := p.poolForOrganization(org); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
 		return false, err
 	}
 	return p.queries.ChatTitleIsCurrent(ctx, dbgen.ChatTitleIsCurrentParams{
@@ -278,7 +278,7 @@ func (p *Database) ChatTitleIsCurrent(ctx context.Context, org, id uuid.UUID, fa
 }
 
 func (p *Database) SetAutomaticChatTitle(ctx context.Context, org, id uuid.UUID, fallback, title string) error {
-	if _, err := p.poolForOrganization(org); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
 		return err
 	}
 	return p.queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{

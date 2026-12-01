@@ -27,7 +27,7 @@ func (p *Database) IssueSession(
 	ctx context.Context, organization uuid.UUID,
 	userID uuid.UUID, digest []byte, actor audit.Actor, sourceAddress string, detail audit.Detail,
 ) (session.Session, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -53,7 +53,7 @@ func (p *Database) IssueLocalSession(
 	detail audit.Detail,
 	previous string,
 ) (session.Session, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return session.Session{}, err
 	}

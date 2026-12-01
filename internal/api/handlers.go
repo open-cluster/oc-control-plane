@@ -19,7 +19,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
-	webhookslack "github.com/open-cluster/oc-control-plane/internal/webhooks/slack"
 )
 
 const readTimeout = 15 * time.Second
@@ -127,11 +126,6 @@ func (h Handlers) Routes() []authz.Route {
 		Resolve:        h.Identity.Resolve,
 		StreamContext:  h.StreamContext,
 		Store:          h.Database,
-		Logger:         h.Logger,
-		AgentAvailable: h.AgentAvailable,
-	}.Routes()...)
-	routes = append(routes, webhookslack.RecoveryHandlers{
-		Database:       h.Database,
 		Logger:         h.Logger,
 		AgentAvailable: h.AgentAvailable,
 	}.Routes()...)

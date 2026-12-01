@@ -98,9 +98,8 @@ func TestOpenAPISeparatesAlertAndSlackBackpressureContracts(t *testing.T) {
 	}
 
 	for operation, responses := range map[string]map[string]openAPIReference{
-		"open Conversation":     document.Paths["/api/v1/conversations"].Post.Responses,
-		"append Message":        document.Paths["/api/v1/conversations/{conversation}/messages"].Post.Responses,
-		"recover Slack Message": document.Paths["/api/v1/slack/conversations/{conversation}/messages/{sequence}/recover"].Post.Responses,
+		"open Conversation": document.Paths["/api/v1/conversations"].Post.Responses,
+		"append Message":    document.Paths["/api/v1/conversations/{conversation}/messages"].Post.Responses,
 	} {
 		if got := responses["503"].Ref; got != "#/components/responses/Unavailable" {
 			t.Errorf("%s 503 response = %q, want unavailable contract", operation, got)
@@ -300,7 +299,6 @@ func TestOpenAPIListOperationsDeclareTheirQueryCapabilities(t *testing.T) {
 		"listIncidentAlertEvents": paged,
 		"listInvestigations":      append(slices.Clone(paged), "InvestigationIncidentFilter"),
 		"listConversations":       append(slices.Clone(paged), "ConversationSearch", "ConversationSort", "ConversationIncidentFilter"),
-		"listConversationTurns":   paged,
 	}
 
 	for pathName, path := range document.Paths {

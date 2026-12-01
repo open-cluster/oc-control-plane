@@ -87,22 +87,22 @@ func TestInvestigationCancellationIsTerminalAttributedAndAudited(t *testing.T) {
 		t.Fatalf("opening the investigation: took=%v error=%v", took, err)
 	}
 	principal := ownerOf(t, organization)
-	ended, err := database.CancelInvestigation(context.Background(), principal, organization, turn.InvestigationID)
+	ended, err := database.CancelInvestigation(context.Background(), principal, organization, turn.ID)
 	if err != nil {
 		t.Fatalf("cancelling the investigation: %v", err)
 	}
 	if ended.Status != investigation.StatusCancelled {
 		t.Fatalf("investigation status = %s, want cancelled", ended.Status)
 	}
-	snapshot, err := database.InvestigationExecutionSnapshot(t.Context(), organization, turn.InvestigationID)
-	if err != nil || snapshot.Status != "cancelled" || !snapshot.Terminal() || snapshot.InvestigationID != turn.InvestigationID {
+	snapshot, err := database.InvestigationExecutionSnapshot(t.Context(), organization, turn.ID)
+	if err != nil || snapshot.Status != "cancelled" || !snapshot.Terminal() || snapshot.InvestigationID != turn.ID {
 		t.Fatalf("cancellation did not expose terminal state: %+v, %v", snapshot, err)
 	}
 	if _, _, err := database.ClaimNextAgentExecution(context.Background(), time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
 		t.Fatalf("a worker claimed a terminal cancellation: %v", err)
 	}
 	if _, err = database.CancelInvestigation(context.Background(), principal, organization,
-		turn.InvestigationID); !errors.Is(err, investigation.ErrAlreadyEnded) {
+		turn.ID); !errors.Is(err, investigation.ErrAlreadyEnded) {
 		t.Fatalf("cancelling a terminal investigation = %v, want an explicit refusal", err)
 	}
 	events, err := database.AuditEvents(context.Background(), principal, organization, audit.Page{})
@@ -112,7 +112,7 @@ func TestInvestigationCancellationIsTerminalAttributedAndAudited(t *testing.T) {
 	for _, event := range events.Events {
 		if event.Action == audit.ActionInvestigationCancelled {
 			if event.Actor != principal.Actor() || event.Target.Kind != audit.TargetInvestigation ||
-				event.Target.ID != turn.InvestigationID.String() {
+				event.Target.ID != turn.ID.String() {
 				t.Fatalf("cancellation audit attribution = actor %+v target %+v", event.Actor, event.Target)
 			}
 			return
@@ -166,7 +166,7 @@ func TestInvestigationCancellationDurablyStopsPendingAndExecutingRelayJobs(t *te
 	newJob := func() uuid.UUID {
 		t.Helper()
 		job := storage.RelayJob{
-			ID: uuid.New(), InvestigationID: turn.InvestigationID,
+			ID: uuid.New(), InvestigationID: turn.ID,
 			IntegrationID: integration, RegistrationID: registration,
 			CapabilityID: "kubernetes.workload.runtime", CapabilityVersion: 1,
 			Arguments: []byte("bounded"),
@@ -182,7 +182,7 @@ func TestInvestigationCancellationDurablyStopsPendingAndExecutingRelayJobs(t *te
 	pending := newJob()
 
 	if _, err = database.CancelInvestigation(context.Background(), ownerOf(t, organization),
-		organization, turn.InvestigationID); err != nil {
+		organization, turn.ID); err != nil {
 		t.Fatalf("cancelling investigation-owned Relay work: %v", err)
 	}
 	pool, err := poolForTest(database, organization)
@@ -257,7 +257,7 @@ func TestInvestigationCancellationCannotRacePastAConcurrentRelayJob(t *testing.T
 					_, _ = barrier.Exec(context.Background(), `SELECT pg_advisory_unlock(82734019)`)
 				}
 			}()
-			job := storage.RelayJob{ID: uuid.New(), InvestigationID: turn.InvestigationID,
+			job := storage.RelayJob{ID: uuid.New(), InvestigationID: turn.ID,
 				IntegrationID: integration, RegistrationID: registration,
 				CapabilityID: "kubernetes.workload.runtime", CapabilityVersion: 1,
 				Arguments: []byte("bounded")}
@@ -291,7 +291,7 @@ func TestInvestigationCancellationCannotRacePastAConcurrentRelayJob(t *testing.T
 				if operation == "disconnect integration" {
 					cancelled <- database.DisconnectIntegration(context.Background(), principal, organization, integration)
 				} else {
-					_, cancelError := database.CancelInvestigation(context.Background(), principal, organization, turn.InvestigationID)
+					_, cancelError := database.CancelInvestigation(context.Background(), principal, organization, turn.ID)
 					cancelled <- cancelError
 				}
 			}()

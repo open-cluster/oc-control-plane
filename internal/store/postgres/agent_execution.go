@@ -97,7 +97,7 @@ func (p *Database) admitChat(
 		return AgentExecution{}, errors.New("client message ID and text are required")
 	}
 
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return AgentExecution{}, err
 	}
@@ -136,7 +136,7 @@ func (p *Database) admitAgentChat(
 	if err := lockOrganizationAdmissions(ctx, queries, organization); err != nil {
 		return AgentExecution{}, err
 	}
-	locked, err := queries.LockWebChatAdmission(ctx, dbgen.LockWebChatAdmissionParams{
+	admittedAt, err := queries.LockWebChatAdmission(ctx, dbgen.LockWebChatAdmissionParams{
 		OrgID: organization, ConversationID: conversationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -147,7 +147,7 @@ func (p *Database) admitAgentChat(
 	}
 
 	lead := conversation.QuestionWindow(conversation.DefaultIncidentWindowLead)
-	now := locked.AdmittedAt.Time
+	now := admittedAt.Time
 	window := conversation.Window{From: now.Add(-lead), Until: now}
 	var from, until *time.Time
 	if input.Window != nil {
@@ -182,9 +182,6 @@ func (p *Database) admitAgentChat(
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return AgentExecution{}, fmt.Errorf("reading accepted Chat input: %w", err)
-	}
-	if locked.LegacyHistory {
-		return AgentExecution{}, conversation.ErrLegacyHistory
 	}
 	if replayOnly {
 		return AgentExecution{}, conversation.ErrChatUnavailable
@@ -236,7 +233,7 @@ const agentExecutionEligible = `
 	AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
 	AND (e.investigation_id IS NULL OR EXISTS (SELECT 1 FROM investigation owner
 	      WHERE owner.org_id = e.org_id AND owner.investigation_id = e.investigation_id
-	        AND owner.status = 1 AND owner.turn IS NULL))
+	        AND owner.status = 1))
 	AND NOT EXISTS (
 	    SELECT 1 FROM agent_execution head
 	     WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
@@ -290,7 +287,7 @@ func (p *Database) ClaimAgentExecution(
 	if leaseFor <= 0 {
 		return AgentExecution{}, errors.New("agent execution lease must be positive")
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return AgentExecution{}, err
 	}
@@ -382,7 +379,7 @@ func (p *Database) withAgentLease(ctx context.Context, organization uuid.UUID, e
 	if execution.LeaseToken == uuid.Nil {
 		return ErrAgentLeaseLost
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -488,7 +485,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			}
 		}
 	}
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return err
 	}

@@ -71,7 +71,6 @@ type Investigation struct {
 	ConcludedAt       pgtype.Timestamptz
 	StoppedBy         string
 	ConversationID    pgtype.UUID
-	Turn              pgtype.Int2
 	CancelRequestedAt pgtype.Timestamptz
 	AutomaticIncident bool
 	RequestedBy       pgtype.UUID

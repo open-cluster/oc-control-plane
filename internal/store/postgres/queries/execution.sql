@@ -34,7 +34,7 @@ FROM investigation WHERE org_id = sqlc.arg(org_id) AND investigation_id = sqlc.a
 SELECT m.author_id, m.provider_message_id, m.window_from, m.window_until FROM conversation_message m
   JOIN conversation c USING (org_id, conversation_id)
  WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id) AND m.sequence = sqlc.arg(message_sequence) AND m.role = sqlc.arg(role)
-   AND c.deleted_at IS NULL AND NOT c.legacy_history;
+   AND c.deleted_at IS NULL;
 
 -- name: LockAgentToolMembership :one
 SELECT membership.role FROM organization_membership membership

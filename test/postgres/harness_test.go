@@ -150,30 +150,30 @@ func appendMessageForTest(
 func openTurnForTest(
 	database *storage.Database, ctx context.Context, organization, conversationID uuid.UUID,
 	_ time.Duration,
-) (conversation.Turn, bool, error) {
+) (investigation.Investigation, bool, error) {
 	pool, err := poolForTest(database, organization)
 	if err != nil {
-		return conversation.Turn{}, false, err
+		return investigation.Investigation{}, false, err
 	}
 	var source conversation.Source
 	err = pool.QueryRow(ctx, `SELECT source FROM conversation
 		WHERE org_id = $1 AND conversation_id = $2`, organization, conversationID).Scan(&source)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return conversation.Turn{}, false, conversation.ErrUnknown
+		return investigation.Investigation{}, false, conversation.ErrUnknown
 	}
 	if err != nil {
-		return conversation.Turn{}, false, err
+		return investigation.Investigation{}, false, err
 	}
 	if err := seedAssignedTurn(ctx, pool, organization, conversationID); err != nil {
-		return conversation.Turn{}, false, err
+		return investigation.Investigation{}, false, err
 	}
-	var turn conversation.Turn
+	var turn investigation.Investigation
 	var status investigation.Status
-	err = pool.QueryRow(ctx, `SELECT investigation_id, turn, status, created_at
+	err = pool.QueryRow(ctx, `SELECT investigation_id, status, created_at
 		FROM investigation WHERE org_id = $1 AND conversation_id = $2
-		ORDER BY turn DESC LIMIT 1`, organization, conversationID).Scan(
-		&turn.InvestigationID, &turn.Ordinal, &status, &turn.CreatedAt)
-	turn.Status = status.String()
+		ORDER BY created_at DESC, investigation_id DESC LIMIT 1`, organization, conversationID).Scan(
+		&turn.ID, &status, &turn.CreatedAt)
+	turn.Status = status
 	return turn, err == nil, err
 }
 
@@ -183,10 +183,6 @@ func seedAssignedTurn(ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID
 			AND investigation_id IS NULL`, org, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE conversation SET legacy_history = true
-			WHERE org_id = $1 AND conversation_id = $2 AND source = 'web'`, org, id); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, `DELETE FROM agent_execution e USING conversation c
 			WHERE e.org_id = $1 AND e.conversation_id = $2 AND e.status = 'queued'
 			  AND c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'`, org, id); err != nil {
@@ -194,9 +190,8 @@ func seedAssignedTurn(ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID
 		}
 		turn := uuid.New()
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO investigation (org_id, investigation_id, conversation_id, incident_id, turn, subject, window_from, window_until)
+			INSERT INTO investigation (org_id, investigation_id, conversation_id, incident_id, subject, window_from, window_until)
 			SELECT c.org_id, $3, c.conversation_id, c.incident_id,
-			       (SELECT coalesce(max(turn), 0) + 1 FROM investigation WHERE org_id = $1 AND conversation_id = $2),
 			       c.title, m.window_from, m.window_until
 			FROM conversation c JOIN conversation_message m USING (org_id, conversation_id)
 			WHERE c.org_id = $1 AND c.conversation_id = $2 AND m.investigation_id IS NULL AND m.role = 1

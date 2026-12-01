@@ -58,7 +58,7 @@ INSERT INTO investigation (
     $5, $6, $7, $8,
     nullif($9::text, ''), $10
 )
-RETURNING investigation_id, org_id, incident_id, subject, window_from, window_until, status, conclusion, error, spend_input_tokens, spend_output_tokens, created_at, concluded_at, stopped_by, conversation_id, turn, cancel_requested_at, automatic_incident, requested_by, request_key, request_hash
+RETURNING investigation_id, org_id, incident_id, subject, window_from, window_until, status, conclusion, error, spend_input_tokens, spend_output_tokens, created_at, concluded_at, stopped_by, conversation_id, cancel_requested_at, automatic_incident, requested_by, request_key, request_hash
 `
 
 type CreateManualInvestigationParams struct {
@@ -104,7 +104,6 @@ func (q *Queries) CreateManualInvestigation(ctx context.Context, arg CreateManua
 		&i.ConcludedAt,
 		&i.StoppedBy,
 		&i.ConversationID,
-		&i.Turn,
 		&i.CancelRequestedAt,
 		&i.AutomaticIncident,
 		&i.RequestedBy,

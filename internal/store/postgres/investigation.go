@@ -25,7 +25,7 @@ const investigationRunColumns = `r.tool_run_id, r.integration_id, coalesce(r.ord
     r.started_at, r.finished_at, r.window_applied, r.model_clipped`
 
 const investigationColumns = `investigation_id, incident_id,
-	       conversation_id, turn, subject, window_from, window_until, status, conclusion,
+	       conversation_id, subject, window_from, window_until, status, conclusion,
 	       stopped_by, error, spend_input_tokens,
 	       spend_output_tokens, created_at, concluded_at,
 	       ` + runningAgentInvestigation
@@ -106,7 +106,7 @@ func (p *Database) WebInvestigation(
 func (p *Database) investigation(
 	ctx context.Context, organization, id uuid.UUID, webOnly bool,
 ) (investigation.Investigation, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return investigation.Investigation{}, err
 	}
@@ -136,7 +136,7 @@ func (p *Database) investigation(
 func (p *Database) InvestigationToolRuns(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
 ) ([]investigation.ToolRunRead, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (p *Database) InvestigationToolRuns(
 }
 
 func (p *Database) ToolRunObservation(ctx context.Context, org uuid.UUID, ref investigation.HistoricalEvidenceRef) (investigation.ToolRunRead, uuid.UUID, error) {
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return investigation.ToolRunRead{}, uuid.Nil, err
 	}
@@ -228,7 +228,7 @@ func (p *Database) QueryInvestigations(
 	if principal.Organization() != organization {
 		return investigation.List{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return investigation.List{}, err
 	}
@@ -289,7 +289,7 @@ func (p *Database) CreateInvestigation(
 	if principal.Organization() != org || !principal.HavePermission(authz.InvestigationOpen) {
 		return investigation.Investigation{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return investigation.Investigation{}, err
 	}
@@ -402,7 +402,7 @@ func (p *Database) CancelInvestigation(
 	if principal.Organization() != organization {
 		return investigation.Investigation{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return investigation.Investigation{}, err
 	}
@@ -459,7 +459,7 @@ func cancelInvestigationWork(ctx context.Context, queries *dbgen.Queries, org, i
 }
 
 func (p *Database) TriggerIncident(ctx context.Context, organization, id uuid.UUID) (investigation.Trigger, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return investigation.Trigger{}, err
 	}
 	row, err := p.queries.InvestigationTrigger(ctx, dbgen.InvestigationTriggerParams{OrgID: organization, IncidentID: id})
@@ -475,7 +475,7 @@ func (p *Database) TriggerIncident(ctx context.Context, organization, id uuid.UU
 func (p *Database) InvestigationCandidates(
 	ctx context.Context, organization uuid.UUID,
 ) ([]integrations.Integration, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return nil, err
 	}
 	rows, err := p.queries.InvestigationCandidates(ctx, organization)
@@ -496,7 +496,7 @@ func (p *Database) InvestigationCandidates(
 func scanInvestigation(row pgx.Row) (investigation.Investigation, error) {
 	var stored dbgen.Investigation
 	var claimed bool
-	if err := row.Scan(&stored.InvestigationID, &stored.IncidentID, &stored.ConversationID, &stored.Turn,
+	if err := row.Scan(&stored.InvestigationID, &stored.IncidentID, &stored.ConversationID,
 		&stored.Subject, &stored.WindowFrom, &stored.WindowUntil, &stored.Status, &stored.Conclusion,
 		&stored.StoppedBy, &stored.Error, &stored.SpendInputTokens, &stored.SpendOutputTokens,
 		&stored.CreatedAt, &stored.ConcludedAt, &claimed); err != nil {
@@ -511,8 +511,8 @@ func investigationFromRow(row dbgen.Investigation, claimed bool) (investigation.
 	}
 	found := investigation.Investigation{
 		ID: row.InvestigationID, IncidentID: uuid.UUID(row.IncidentID.Bytes),
-		ConversationID: uuid.UUID(row.ConversationID.Bytes), Turn: int(row.Turn.Int16),
-		Subject: row.Subject, WindowFrom: row.WindowFrom, WindowUntil: row.WindowUntil,
+		ConversationID: uuid.UUID(row.ConversationID.Bytes),
+		Subject:        row.Subject, WindowFrom: row.WindowFrom, WindowUntil: row.WindowUntil,
 		Status: investigation.Status(row.Status), Claimed: claimed, StoppedBy: row.StoppedBy, Error: row.Error,
 		Usage:     investigation.Usage{InputTokens: row.SpendInputTokens, OutputTokens: row.SpendOutputTokens},
 		CreatedAt: row.CreatedAt, ConcludedAt: row.ConcludedAt.Time,

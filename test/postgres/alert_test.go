@@ -143,14 +143,12 @@ func TestAcceptedAlertDeliveryLeavesAnInvestigationClaimableWithoutAWebhookWorke
 	if err != nil {
 		t.Fatal(err)
 	}
-	var deliveries, work int
-	if err := pool.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM webhook_delivery WHERE org_id = $1),
-		(SELECT count(*) FROM slack_message_work WHERE org_id = $1)`, organization).Scan(&deliveries, &work); err != nil {
+	var deliveries int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM webhook_delivery WHERE org_id = $1`, organization).Scan(&deliveries); err != nil {
 		t.Fatal(err)
 	}
-	if deliveries != 1 || work != 0 {
-		t.Fatalf("accepted alert idempotency rows=%d slack work=%d", deliveries, work)
+	if deliveries != 1 {
+		t.Fatalf("accepted alert idempotency rows=%d", deliveries)
 	}
 }
 
@@ -636,7 +634,7 @@ func TestAutomaticIncidentInvestigationIsUniqueAndManualWorkCanCoexist(t *testin
 	}
 }
 
-func TestAutomaticIncidentInvestigationRequiresAnIncidentAndCannotBeAConversationTurn(t *testing.T) {
+func TestAutomaticIncidentInvestigationRequiresAnIncidentAndCannotBelongToAConversation(t *testing.T) {
 	database, organization, _ := twoOrganizationsInOneDatabase(t)
 	incident := recordIncident(t, database, organization,
 		alertmanagerIntegration(t, database, organization), "shape")
@@ -649,17 +647,16 @@ func TestAutomaticIncidentInvestigationRequiresAnIncidentAndCannotBeAConversatio
 		name         string
 		incident     any
 		conversation any
-		turn         any
 	}{
 		{name: "missing Incident"},
-		{name: "Conversation turn", incident: incident, conversation: chat.ID, turn: 1},
+		{name: "Conversation association", incident: incident, conversation: chat.ID},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := pool.Exec(context.Background(), `INSERT INTO investigation
-				(investigation_id, org_id, incident_id, conversation_id, turn,
+				(investigation_id, org_id, incident_id, conversation_id,
 				 subject, window_from, window_until, automatic_incident)
-				VALUES ($1, $2, $3, $4, $5, 'service', now(), now(), true)`,
-				uuid.New(), organization, test.incident, test.conversation, test.turn)
+				VALUES ($1, $2, $3, $4, 'service', now(), now(), true)`,
+				uuid.New(), organization, test.incident, test.conversation)
 			var violation *pgconn.PgError
 			if !errors.As(err, &violation) || violation.Code != "23514" {
 				t.Fatalf("invalid automatic Investigation error = %v, want check violation", err)

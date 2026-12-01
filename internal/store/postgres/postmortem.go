@@ -38,7 +38,7 @@ const webPostmortemSource = `NOT p.source_restricted AND NOT EXISTS (
 func (p *Database) GenerationInput(
 	ctx context.Context, organization uuid.UUID, incidentID uuid.UUID,
 ) (postmortem.GenerationInput, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return postmortem.GenerationInput{}, err
 	}
@@ -166,20 +166,9 @@ func (p *Database) GenerationInput(
 		SELECT i.investigation_id::text, point.at, point.description
 		  FROM investigation i
 		  LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
-		  LEFT JOIN LATERAL (
-		      SELECT v.at FROM investigation_event v
-		       WHERE v.org_id = i.org_id AND v.investigation_id = i.investigation_id AND v.type = 1
-		       ORDER BY v.sequence LIMIT 1
-		  ) historical_start ON true
-		  LEFT JOIN LATERAL (
-		      SELECT v.at FROM investigation_event v
-		       WHERE v.org_id = i.org_id AND v.investigation_id = i.investigation_id
-		         AND v.type = CASE i.status WHEN 2 THEN 6 WHEN 3 THEN 7 WHEN 4 THEN 9 END
-		       ORDER BY v.sequence LIMIT 1
-		  ) historical_end ON true
 		  CROSS JOIN LATERAL (VALUES
-		      (coalesce(historical_start.at, e.started_at), 'Investigation started'),
-		      (coalesce(historical_end.at, i.concluded_at),
+		      (e.started_at, 'Investigation started'),
+		      (i.concluded_at,
 		       CASE i.status WHEN 2 THEN 'Investigation concluded'
 		                     WHEN 3 THEN 'Investigation failed'
 		                     WHEN 4 THEN 'Investigation cancelled' END)
@@ -236,7 +225,7 @@ func (p *Database) GenerationInput(
 func (p *Database) Postmortem(
 	ctx context.Context, organization uuid.UUID, incidentID uuid.UUID,
 ) (postmortem.Postmortem, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
@@ -259,7 +248,7 @@ func (p *Database) CreateDraft(
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
@@ -300,7 +289,7 @@ func (p *Database) ReplaceDraft(
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
@@ -340,7 +329,7 @@ func (p *Database) Correct(
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
@@ -422,7 +411,7 @@ func (p *Database) Review(
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}

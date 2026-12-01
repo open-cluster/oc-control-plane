@@ -103,8 +103,6 @@ func TestPrivateModelReasoningNeverCrossesTheProviderBoundary(t *testing.T) {
 		SELECT
 			(SELECT count(*) FROM investigation
 			  WHERE org_id = $2 AND concat_ws(' ', subject, conclusion::text, error) LIKE '%' || $1 || '%') +
-			(SELECT count(*) FROM investigation_event
-			  WHERE org_id = $2 AND payload::text LIKE '%' || $1 || '%') +
 			(SELECT count(*) FROM investigation_tool_run
 			  WHERE org_id = $2 AND concat_ws(' ', arguments::text, summary, sources::text, error, purpose, observation_text) LIKE '%' || $1 || '%') +
 			(SELECT count(*) FROM conversation_message

@@ -139,7 +139,7 @@ const slackReplySnapshotQuery = `
 	   AND provider.verified_at IS NOT NULL`
 
 func (p *Database) SlackReplySnapshot(ctx context.Context, org uuid.UUID, reply slack.Reply) (execution.Snapshot, error) {
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return execution.Snapshot{}, err
 	}
@@ -216,7 +216,7 @@ func (p *Database) withSlackReplyClaim(
 	ctx context.Context, org uuid.UUID, id, owner uuid.UUID,
 	write func(pgx.Tx) error,
 ) error {
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return err
 	}

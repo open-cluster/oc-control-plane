@@ -22,7 +22,7 @@ func (p *Database) ClaimJobs(
 ) ([]RelayJob, error) {
 	// Claiming commits before delivery so a crash leaves recoverable leased work. Each claim
 	// raises the epoch, fencing results from executions whose lease expired.
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (p *Database) AdoptInFlightLeases(
 	if len(adoption.InFlight) == 0 {
 		return nil, nil
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func (p *Database) ReleaseStrandedLeases(
 ) (int64, error) {
 	// Call only after receiving a complete roster. The fence prevents corruption if the roster
 	// is wrong, but an omitted execution would be repeated.
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return 0, err
 	}

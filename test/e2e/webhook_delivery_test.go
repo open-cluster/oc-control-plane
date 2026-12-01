@@ -59,11 +59,6 @@ func TestAcceptedWebhookDeliverySurvivesAbruptProcessTermination(t *testing.T) {
 		  AND investigation.automatic_incident`, organization, integrationID).Scan(&investigationID); err != nil {
 		t.Fatalf("202 returned before automatic Investigation creation: %v", err)
 	}
-	var jobs int
-	if err := h.truth.pool.QueryRow(ctx, `SELECT count(*) FROM slack_message_work
-		WHERE org_id = $1 AND delivery_id = $2`, organization, deliveryID).Scan(&jobs); err != nil || jobs != 0 {
-		t.Fatalf("accepted alert retained webhook jobs=%d err=%v", jobs, err)
-	}
 
 	h.plane.program.kill()
 	if err = h.plane.start(ctx, h.plane.spkiPin); err != nil {

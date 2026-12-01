@@ -73,7 +73,7 @@ type SlackMessageOutcome struct {
 func (p *Database) RecordSlackMessage(
 	ctx context.Context, organization uuid.UUID, said SlackMessage,
 ) (SlackMessageOutcome, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return SlackMessageOutcome{}, err
 	}
@@ -150,7 +150,7 @@ func (p *Database) RecordSlackMessage(
 }
 
 func (p *Database) SlackThreadBound(ctx context.Context, org, integration uuid.UUID, channel, thread string) (bool, error) {
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return false, err
 	}

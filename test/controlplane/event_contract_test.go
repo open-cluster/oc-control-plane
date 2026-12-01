@@ -185,9 +185,4 @@ func TestCompletedSnapshotKeepsToolRunProvenance(t *testing.T) {
 	if strings.Contains(body, retained.IntegrationName) || strings.Contains(body, "incidents") {
 		t.Fatalf("snapshot exposed Integration or observation content: %s", body)
 	}
-	var legacyEvents int
-	if err := database.QueryRow(t.Context(), `SELECT count(*) FROM investigation_event
-		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, turn).Scan(&legacyEvents); err != nil || legacyEvents != 0 {
-		t.Fatalf("web execution wrote %d redundant legacy events: %v", legacyEvents, err)
-	}
 }

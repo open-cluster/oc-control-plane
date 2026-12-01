@@ -166,7 +166,6 @@ CREATE TABLE public.conversation (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     last_activity_at timestamp with time zone DEFAULT now() NOT NULL,
     custom_title boolean DEFAULT false NOT NULL,
-    legacy_history boolean DEFAULT false NOT NULL,
     deleted_at timestamp with time zone,
     CONSTRAINT conversation_source_check CHECK ((source = ANY (ARRAY['web'::text, 'slack'::text])))
 );
@@ -268,15 +267,13 @@ CREATE TABLE public.investigation (
     concluded_at timestamp with time zone,
     stopped_by text DEFAULT ''::text NOT NULL,
     conversation_id uuid,
-    turn smallint,
     cancel_requested_at timestamp with time zone,
     automatic_incident boolean DEFAULT false NOT NULL,
     requested_by uuid,
     request_key text,
     request_hash bytea,
-    CONSTRAINT investigation_automatic_incident_has_no_conversation CHECK (((NOT automatic_incident) OR ((incident_id IS NOT NULL) AND (conversation_id IS NULL) AND (turn IS NULL)))),
+    CONSTRAINT investigation_automatic_incident_has_no_conversation CHECK (((NOT automatic_incident) OR ((incident_id IS NOT NULL) AND (conversation_id IS NULL)))),
     CONSTRAINT investigation_cancellation_is_requested CHECK (((status = 4) = (cancel_requested_at IS NOT NULL))),
-    CONSTRAINT investigation_check CHECK (((turn IS NULL) OR (conversation_id IS NOT NULL))),
     CONSTRAINT investigation_check1 CHECK (((request_key IS NULL) = (request_hash IS NULL))),
     CONSTRAINT investigation_conclusion_is_stamped CHECK (((status = 1) = (concluded_at IS NULL))),
     CONSTRAINT investigation_failure_states_a_reason CHECK (((status = 3) = (error <> ''::text))),
@@ -284,18 +281,7 @@ CREATE TABLE public.investigation (
     CONSTRAINT investigation_spend_output_tokens_check CHECK ((spend_output_tokens >= 0)),
     CONSTRAINT investigation_status_check CHECK ((status = ANY (ARRAY[1, 2, 3, 4]))),
     CONSTRAINT investigation_stop_is_a_conclusion CHECK (((stopped_by = ''::text) OR (status = 2))),
-    CONSTRAINT investigation_turn_check CHECK ((turn >= 1)),
     CONSTRAINT investigation_window_ends_after_it_starts CHECK ((window_until >= window_from))
-);
-
-CREATE TABLE public.investigation_event (
-    investigation_id uuid NOT NULL,
-    org_id uuid NOT NULL,
-    sequence bigint NOT NULL,
-    at timestamp with time zone DEFAULT now() NOT NULL,
-    type smallint NOT NULL,
-    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
-    CONSTRAINT investigation_event_sequence_check CHECK ((sequence >= 1))
 );
 
 CREATE TABLE public.investigation_tool_run (
@@ -449,30 +435,6 @@ CREATE TABLE public.slack_conversation (
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE TABLE public.slack_message_work (
-    work_id uuid NOT NULL,
-    org_id uuid NOT NULL,
-    status smallint DEFAULT 1 NOT NULL,
-    delivery_id uuid NOT NULL,
-    integration_id uuid NOT NULL,
-    conversation_id uuid NOT NULL,
-    message_sequence bigint NOT NULL,
-    attempts smallint DEFAULT 0 NOT NULL,
-    available_at timestamp with time zone DEFAULT now() NOT NULL,
-    lease_owner text DEFAULT ''::text NOT NULL,
-    lease_epoch bigint DEFAULT 0 NOT NULL,
-    lease_expires_at timestamp with time zone,
-    failure_class text DEFAULT ''::text NOT NULL,
-    failure_message text DEFAULT ''::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone NOT NULL,
-    CONSTRAINT slack_message_work_attempts_check CHECK (((attempts >= 0) AND (attempts <= 12))),
-    CONSTRAINT slack_message_work_failure_matches_retry_or_terminal CHECK ((((status = ANY (ARRAY[3, 4])) AND (failure_class <> ''::text)) OR ((status <> ALL (ARRAY[3, 4])) AND (failure_class = ''::text)))),
-    CONSTRAINT slack_message_work_lease_epoch_check CHECK ((lease_epoch >= 0)),
-    CONSTRAINT slack_message_work_lease_is_complete CHECK (((status = 2) = ((lease_owner <> ''::text) AND (lease_expires_at IS NOT NULL)))),
-    CONSTRAINT slack_message_work_status_check CHECK ((status = ANY (ARRAY[1, 2, 3, 4, 5])))
-);
-
 CREATE TABLE public.slack_reply (
     investigation_id uuid,
     org_id uuid NOT NULL,
@@ -583,12 +545,6 @@ ALTER TABLE ONLY public.integration
 ALTER TABLE ONLY public.integration
     ADD CONSTRAINT integration_pkey PRIMARY KEY (integration_id);
 
-ALTER TABLE ONLY public.investigation_event
-    ADD CONSTRAINT investigation_event_pkey PRIMARY KEY (investigation_id, sequence);
-
-ALTER TABLE public.investigation_event
-    ADD CONSTRAINT investigation_event_type_check CHECK ((type = ANY (ARRAY[1, 2, 3, 4, 6, 7, 9]))) NOT VALID;
-
 ALTER TABLE ONLY public.investigation
     ADD CONSTRAINT investigation_identity_in_conversation UNIQUE (org_id, conversation_id, investigation_id);
 
@@ -606,9 +562,6 @@ ALTER TABLE ONLY public.investigation_tool_run
 
 ALTER TABLE ONLY public.investigation_tool_run
     ADD CONSTRAINT investigation_tool_run_pkey PRIMARY KEY (org_id, tool_run_id);
-
-ALTER TABLE ONLY public.investigation
-    ADD CONSTRAINT investigation_turn_is_unique_in_its_conversation UNIQUE (org_id, conversation_id, turn);
 
 ALTER TABLE ONLY public.local_password
     ADD CONSTRAINT local_password_pkey PRIMARY KEY (user_id);
@@ -654,12 +607,6 @@ ALTER TABLE ONLY public.slack_conversation
 
 ALTER TABLE ONLY public.slack_conversation
     ADD CONSTRAINT slack_conversation_pkey PRIMARY KEY (conversation_id);
-
-ALTER TABLE ONLY public.slack_message_work
-    ADD CONSTRAINT slack_message_work_identity_is_org_scoped UNIQUE (org_id, work_id);
-
-ALTER TABLE ONLY public.slack_message_work
-    ADD CONSTRAINT slack_message_work_pkey PRIMARY KEY (work_id);
 
 ALTER TABLE ONLY public.slack_reply
     ADD CONSTRAINT slack_reply_pkey PRIMARY KEY (org_id, reply_id);
@@ -735,12 +682,6 @@ CREATE INDEX relay_registration_presence_idx ON public.relay_registration USING 
 CREATE INDEX session_expiry_idx ON public.session USING btree (expires_at);
 
 CREATE INDEX session_user_idx ON public.session USING btree (user_id);
-
-CREATE INDEX slack_message_work_ready_idx ON public.slack_message_work USING btree (available_at, created_at, work_id) WHERE (status = ANY (ARRAY[1, 2, 3]));
-
-CREATE UNIQUE INDEX slack_message_work_source_effect_is_unique ON public.slack_message_work USING btree (org_id, delivery_id, conversation_id, message_sequence);
-
-CREATE INDEX slack_message_work_terminal_idx ON public.slack_message_work USING btree (org_id, updated_at DESC, work_id DESC) WHERE (status = 4);
 
 CREATE INDEX slack_reply_due ON public.slack_reply USING btree (next_attempt_at, reply_id) WHERE (status = ANY (ARRAY[1, 2]));
 
@@ -821,9 +762,6 @@ ALTER TABLE ONLY public.integration
 ALTER TABLE ONLY public.investigation
     ADD CONSTRAINT investigation_conversation_is_in_the_same_org FOREIGN KEY (org_id, conversation_id) REFERENCES public.conversation(org_id, conversation_id);
 
-ALTER TABLE ONLY public.investigation_event
-    ADD CONSTRAINT investigation_event_belongs_to_its_investigation FOREIGN KEY (org_id, investigation_id) REFERENCES public.investigation(org_id, investigation_id);
-
 ALTER TABLE ONLY public.investigation
     ADD CONSTRAINT investigation_incident_is_in_the_same_org FOREIGN KEY (org_id, incident_id) REFERENCES public.incident(org_id, incident_id);
 
@@ -880,15 +818,6 @@ ALTER TABLE ONLY public.slack_conversation
 
 ALTER TABLE ONLY public.slack_conversation
     ADD CONSTRAINT slack_conversation_is_in_the_same_org FOREIGN KEY (org_id, conversation_id) REFERENCES public.conversation(org_id, conversation_id);
-
-ALTER TABLE ONLY public.slack_message_work
-    ADD CONSTRAINT slack_message_work_delivery_is_in_the_same_org FOREIGN KEY (org_id, delivery_id) REFERENCES public.webhook_delivery(org_id, delivery_id);
-
-ALTER TABLE ONLY public.slack_message_work
-    ADD CONSTRAINT slack_message_work_integration_is_in_the_same_org FOREIGN KEY (org_id, integration_id) REFERENCES public.integration(org_id, integration_id);
-
-ALTER TABLE ONLY public.slack_message_work
-    ADD CONSTRAINT slack_message_work_message_is_in_the_same_org FOREIGN KEY (org_id, conversation_id, message_sequence) REFERENCES public.conversation_message(org_id, conversation_id, sequence);
 
 ALTER TABLE ONLY public.slack_reply
     ADD CONSTRAINT slack_reply_names_its_conversation_investigation FOREIGN KEY (org_id, conversation_id, investigation_id) REFERENCES public.investigation(org_id, conversation_id, investigation_id);

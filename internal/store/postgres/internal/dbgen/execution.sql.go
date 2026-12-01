@@ -229,7 +229,7 @@ const conversationToolScope = `-- name: ConversationToolScope :one
 SELECT m.author_id, m.provider_message_id, m.window_from, m.window_until FROM conversation_message m
   JOIN conversation c USING (org_id, conversation_id)
  WHERE m.org_id = $1 AND m.conversation_id = $2 AND m.sequence = $3 AND m.role = $4
-   AND c.deleted_at IS NULL AND NOT c.legacy_history
+   AND c.deleted_at IS NULL
 `
 
 type ConversationToolScopeParams struct {

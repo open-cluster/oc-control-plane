@@ -143,7 +143,7 @@ WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
   AND sequence = sqlc.arg(message_sequence);
 
 -- name: LockWebChatAdmission :one
-SELECT now()::timestamptz AS admitted_at, legacy_history
+SELECT now()::timestamptz AS admitted_at
 FROM conversation
 WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
   AND source = 'web' AND deleted_at IS NULL

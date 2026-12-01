@@ -204,7 +204,7 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 	if status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/conversations", nil); status != http.StatusOK || strings.Contains(body, privateChat.String()) {
 		t.Fatalf("web Conversation listing exposed a Slack thread: %d %s", status, body)
 	}
-	if _, err := database.Exec(ctx, `UPDATE investigation SET conversation_id = $3, turn = 1
+	if _, err := database.Exec(ctx, `UPDATE investigation SET conversation_id = $3
 		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[1], privateChat); err != nil {
 		t.Fatal(err)
 	}
@@ -240,13 +240,13 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		VALUES ($1, $2, 'web', 'web conversation')`, surfaceOrg, webChat); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec(ctx, `UPDATE investigation SET conversation_id = $3, turn = 1
+	if _, err := database.Exec(ctx, `UPDATE investigation SET conversation_id = $3
 		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[2], webChat); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Exec(ctx, `INSERT INTO investigation
-		(investigation_id, org_id, subject, window_from, window_until, conversation_id, turn)
-		VALUES ($1, $2, 'later turn', now()-interval '1 hour', now(), $3, 2)`, current, surfaceOrg, webChat); err != nil {
+		(investigation_id, org_id, subject, window_from, window_until, conversation_id)
+		VALUES ($1, $2, 'independent Investigation', now()-interval '1 hour', now(), $3)`, current, surfaceOrg, webChat); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Exec(ctx, `INSERT INTO conversation_message

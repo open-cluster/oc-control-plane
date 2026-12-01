@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
@@ -28,10 +27,6 @@ func twoOrganizationsInOneDatabase(
 	ensureTestOrganization(t, database, first)
 	ensureTestOrganization(t, database, second)
 	return database, first, second
-}
-
-func conclusionSaying(answer string) investigation.Conclusion {
-	return investigation.Conclusion{Summary: answer}
 }
 
 func openConversation(
@@ -393,12 +388,8 @@ func TestAtomicMessageAppendRollsBackDatabaseFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			turns, err := database.ConversationTurns(ctx, org, chat.ID, 50, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(messages.Messages) != 0 || len(turns.Turns) != 0 {
-				t.Fatalf("partial transaction persisted: messages=%+v turns=%+v", messages, turns)
+			if len(messages.Messages) != 0 {
+				t.Fatalf("partial transaction persisted: messages=%+v", messages)
 			}
 		})
 	}
@@ -458,53 +449,5 @@ func TestQueuedMessageAdmissionIsAtomicAcrossConversations(t *testing.T) {
 	}
 	if queued != 100 {
 		t.Fatalf("persisted queued Messages = %d, want 100", queued)
-	}
-}
-
-func TestConversationTurnsAreBounded(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, org, otherOrg := twoOrganizationsInOneDatabase(t)
-	opened := openConversation(t, database, org, "long conversation")
-	for range 201 {
-		say(t, database, org, opened.ID, "continue")
-		turn, took, err := openTurnForTest(database, ctx, org, opened.ID, turnWindowLead)
-		if err != nil || !took {
-			t.Fatalf("opening turn: took=%v err=%v", took, err)
-		}
-		if err = seedInvestigationConclusion(ctx, database, org, turn.InvestigationID, conclusionSaying("answer")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	first, err := database.ConversationTurns(ctx, org, opened.ID, 0, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(first.Turns) != 50 || first.Turns[0].Ordinal != 1 || first.Turns[49].Ordinal != 50 {
-		t.Fatalf("default page returned %d turns; want first 50 in ascending order", len(first.Turns))
-	}
-	if first.Next == "" {
-		t.Fatal("default page omitted its continuation")
-	}
-	page, err := database.ConversationTurns(ctx, org, opened.ID, 0, first.Next)
-	if err != nil || len(page.Turns) != 50 || page.Turns[0].Ordinal != 51 {
-		t.Fatalf("second page = %+v err=%v", page, err)
-	}
-	page, err = database.ConversationTurns(ctx, org, opened.ID, 999, "")
-	if err != nil || len(page.Turns) != 200 || page.Next == "" {
-		t.Fatalf("maximum page returned %d turns, next=%q err=%v", len(page.Turns), page.Next, err)
-	}
-	page, err = database.ConversationTurns(ctx, org, opened.ID, 200, page.Next)
-	if err != nil || len(page.Turns) != 1 || page.Turns[0].Ordinal != 201 || page.Next != "" {
-		t.Fatalf("last page = %+v err=%v", page, err)
-	}
-	other := openConversation(t, database, otherOrg, "another organization")
-	if _, err = database.ConversationTurns(ctx, otherOrg, other.ID, 50, first.Next); !errors.Is(err, conversation.ErrBadCursor) {
-		t.Fatalf("cursor reused across Organizations: %v", err)
-	}
-	for _, id := range []uuid.UUID{opened.ID, uuid.New()} {
-		if _, err = database.ConversationTurns(ctx, otherOrg, id, 50, ""); !errors.Is(err, conversation.ErrUnknown) {
-			t.Fatalf("foreign or missing Conversation: %v", err)
-		}
 	}
 }
