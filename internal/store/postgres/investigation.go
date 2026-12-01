@@ -493,7 +493,7 @@ func (p *Database) InvestigationCandidates(
 	return candidates, nil
 }
 
-func scanInvestigation(row scanned) (investigation.Investigation, error) {
+func scanInvestigation(row pgx.Row) (investigation.Investigation, error) {
 	var stored dbgen.Investigation
 	var claimed bool
 	if err := row.Scan(&stored.InvestigationID, &stored.IncidentID, &stored.ConversationID, &stored.Turn,

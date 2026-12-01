@@ -312,7 +312,7 @@ func lockIncidentForMerge(ctx context.Context, queries *dbgen.Queries, organizat
 
 func scanIncident(rows pgx.Rows, organization uuid.UUID) (incident.Incident, error) {
 	row := dbgen.Incident{OrgID: organization}
-	var integrationName *string
+	var integrationName pgtype.Text
 	var alertEventCount int32
 	if err := rows.Scan(&row.IncidentID, &row.IntegrationID, &integrationName,
 		&row.GroupingKey, &row.GroupingBasis, &row.Title, &row.Status, &row.FirstSeenAt,
@@ -321,7 +321,7 @@ func scanIncident(rows pgx.Rows, organization uuid.UUID) (incident.Incident, err
 		&row.CreatedAt, &row.UpdatedAt); err != nil {
 		return incident.Incident{}, fmt.Errorf("scanning an Incident: %w", err)
 	}
-	return incidentFromRow(row, orEmptyText(integrationName), alertEventCount), nil
+	return incidentFromRow(row, integrationName.String, alertEventCount), nil
 }
 
 func incidentFromRow(row dbgen.Incident, integrationName string, alertEventCount int32) incident.Incident {

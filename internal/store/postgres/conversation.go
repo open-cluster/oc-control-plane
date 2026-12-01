@@ -335,21 +335,13 @@ func (p *Database) lockConversation(
 	return nil
 }
 
-func scanConversation(row scanned) (conversation.Conversation, error) {
-	var (
-		found      conversation.Conversation
-		incidentID *uuid.UUID
-		source     conversation.Source
-	)
-	if err := row.Scan(&found.ID, &incidentID, &source, &found.Title,
+func scanConversation(row pgx.Row) (conversation.Conversation, error) {
+	var found dbgen.WebConversationRow
+	if err := row.Scan(&found.ConversationID, &found.IncidentID, &found.Source, &found.Title,
 		&found.CreatedBy, &found.CreatedAt, &found.LastActivityAt); err != nil {
 		return conversation.Conversation{}, err
 	}
-	found.Source = source
-	if incidentID != nil {
-		found.IncidentID = *incidentID
-	}
-	return found, nil
+	return conversationFromRow(found), nil
 }
 
 const maxQueuedMessages = 100

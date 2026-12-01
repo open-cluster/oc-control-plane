@@ -451,7 +451,7 @@ func (p *Database) Review(
 	return result, nil
 }
 
-func scanPostmortem(row scanned) (postmortem.Postmortem, error) {
+func scanPostmortem(row pgx.Row) (postmortem.Postmortem, error) {
 	var stored dbgen.Postmortem
 	if err := row.Scan(&stored.IncidentID, &stored.Status, &stored.Revision, &stored.Document,
 		&stored.CreatedAt, &stored.UpdatedAt, &stored.ReviewedAt, &stored.ReviewedByUserID); err != nil {

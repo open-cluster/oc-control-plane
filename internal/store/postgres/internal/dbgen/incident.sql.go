@@ -13,6 +13,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptedWebhookContent = `-- name: AcceptedWebhookContent :one
+SELECT content_digest
+FROM webhook_delivery
+WHERE org_id = $1 AND integration_id = $2
+  AND provider_identity = $3 AND lifecycle_phase = $4
+`
+
+type AcceptedWebhookContentParams struct {
+	OrgID            uuid.UUID
+	IntegrationID    uuid.UUID
+	ProviderIdentity string
+	LifecyclePhase   string
+}
+
+func (q *Queries) AcceptedWebhookContent(ctx context.Context, arg AcceptedWebhookContentParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, acceptedWebhookContent,
+		arg.OrgID,
+		arg.IntegrationID,
+		arg.ProviderIdentity,
+		arg.LifecyclePhase,
+	)
+	var content_digest []byte
+	err := row.Scan(&content_digest)
+	return content_digest, err
+}
+
 const alertEventIncident = `-- name: AlertEventIncident :one
 SELECT incident_id
 FROM alert_event
@@ -29,6 +55,40 @@ func (q *Queries) AlertEventIncident(ctx context.Context, arg AlertEventIncident
 	var incident_id pgtype.UUID
 	err := row.Scan(&incident_id)
 	return incident_id, err
+}
+
+const claimWebhookDelivery = `-- name: ClaimWebhookDelivery :execrows
+INSERT INTO webhook_delivery (delivery_id, org_id, integration_id, content_digest,
+                              provider_identity, lifecycle_phase, truncated)
+VALUES ($1, $2, $3, $4,
+        $5, $6, $7::bigint)
+ON CONFLICT (integration_id, provider_identity, lifecycle_phase) DO NOTHING
+`
+
+type ClaimWebhookDeliveryParams struct {
+	DeliveryID       uuid.UUID
+	OrgID            uuid.UUID
+	IntegrationID    uuid.UUID
+	ContentDigest    []byte
+	ProviderIdentity string
+	LifecyclePhase   string
+	Truncated        int64
+}
+
+func (q *Queries) ClaimWebhookDelivery(ctx context.Context, arg ClaimWebhookDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimWebhookDelivery,
+		arg.DeliveryID,
+		arg.OrgID,
+		arg.IntegrationID,
+		arg.ContentDigest,
+		arg.ProviderIdentity,
+		arg.LifecyclePhase,
+		arg.Truncated,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const findIncident = `-- name: FindIncident :one
@@ -295,4 +355,60 @@ func (q *Queries) SupersedeIncident(ctx context.Context, arg SupersedeIncidentPa
 		arg.IncidentID,
 	)
 	return err
+}
+
+const upsertAlertEvent = `-- name: UpsertAlertEvent :one
+INSERT INTO alert_event (alert_event_id, org_id, integration_id, source_key, status,
+                         title, summary, labels, annotations, generator_url,
+                         started_at, resolved_at, updated_at)
+VALUES ($1, $2, $3,
+        $4, $5, $6, $7,
+        $8, $9, $10,
+        $11, $12, now())
+ON CONFLICT (integration_id, source_key, started_at) DO UPDATE
+SET status = excluded.status, title = excluded.title, summary = excluded.summary,
+    labels = excluded.labels, annotations = excluded.annotations, generator_url = excluded.generator_url,
+    resolved_at = excluded.resolved_at, updated_at = now()
+WHERE alert_event.org_id = excluded.org_id AND alert_event.status = 1
+RETURNING alert_event_id, (xmax = 0)::boolean AS inserted
+`
+
+type UpsertAlertEventParams struct {
+	AlertEventID  uuid.UUID
+	OrgID         uuid.UUID
+	IntegrationID uuid.UUID
+	SourceKey     string
+	Status        int16
+	Title         string
+	Summary       string
+	Labels        []byte
+	Annotations   []byte
+	GeneratorUrl  string
+	StartedAt     time.Time
+	ResolvedAt    pgtype.Timestamptz
+}
+
+type UpsertAlertEventRow struct {
+	AlertEventID uuid.UUID
+	Inserted     bool
+}
+
+func (q *Queries) UpsertAlertEvent(ctx context.Context, arg UpsertAlertEventParams) (UpsertAlertEventRow, error) {
+	row := q.db.QueryRow(ctx, upsertAlertEvent,
+		arg.AlertEventID,
+		arg.OrgID,
+		arg.IntegrationID,
+		arg.SourceKey,
+		arg.Status,
+		arg.Title,
+		arg.Summary,
+		arg.Labels,
+		arg.Annotations,
+		arg.GeneratorUrl,
+		arg.StartedAt,
+		arg.ResolvedAt,
+	)
+	var i UpsertAlertEventRow
+	err := row.Scan(&i.AlertEventID, &i.Inserted)
+	return i, err
 }

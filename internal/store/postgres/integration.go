@@ -514,7 +514,7 @@ func (p *Database) LastAcceptedDelivery(
 	return last, nil
 }
 
-func scanIntegration(row scanned, organization uuid.UUID) (integrations.Integration, error) {
+func scanIntegration(row pgx.Row, organization uuid.UUID) (integrations.Integration, error) {
 	found := dbgen.Integration{OrgID: organization}
 	var installation []byte
 	if err := row.Scan(
@@ -578,17 +578,10 @@ func orEmptyConfiguration(configuration map[string]any) map[string]any {
 }
 
 func verificationGrants(verification integrations.Verification) []string {
-	if verification.Status != integrations.StatusVerified {
+	if verification.Status != integrations.StatusVerified || verification.Grants == nil {
 		return []string{}
 	}
-	return orEmptyGrants(verification.Grants)
-}
-
-func orEmptyGrants(grants []string) []string {
-	if grants == nil {
-		return []string{}
-	}
-	return grants
+	return verification.Grants
 }
 
 func identityOrNew(id uuid.UUID) uuid.UUID {

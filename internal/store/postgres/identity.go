@@ -55,13 +55,6 @@ type MemberList struct {
 	Next    string
 }
 
-func orEmptyText(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
-}
-
 func (p *Database) membershipOf(ctx context.Context, user uuid.UUID) (authz.Membership, error) {
 	row, err := p.queries.MembershipOf(ctx, user)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -12,12 +12,7 @@ import (
 )
 
 type querier interface {
-	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
-}
-
-type scanned interface {
-	Scan(destination ...any) error
 }
 
 type executor interface {
