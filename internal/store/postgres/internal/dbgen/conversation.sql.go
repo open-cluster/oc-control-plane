@@ -370,20 +370,3 @@ func (q *Queries) WebConversation(ctx context.Context, arg WebConversationParams
 	)
 	return i, err
 }
-
-const writeChatFallbackTitle = `-- name: WriteChatFallbackTitle :exec
-UPDATE conversation
-SET title = $1
-WHERE org_id = $2 AND conversation_id = $3
-`
-
-type WriteChatFallbackTitleParams struct {
-	Title          string
-	OrgID          uuid.UUID
-	ConversationID uuid.UUID
-}
-
-func (q *Queries) WriteChatFallbackTitle(ctx context.Context, arg WriteChatFallbackTitleParams) error {
-	_, err := q.db.Exec(ctx, writeChatFallbackTitle, arg.Title, arg.OrgID, arg.ConversationID)
-	return err
-}

@@ -264,7 +264,7 @@ func (p *Database) setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id 
 	if fallback == "" {
 		fallback = "New conversation"
 	}
-	return fallback, queries.WriteChatFallbackTitle(ctx, dbgen.WriteChatFallbackTitleParams{
+	return fallback, queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
 		OrgID: org, ConversationID: id, Title: fallback,
 	})
 }

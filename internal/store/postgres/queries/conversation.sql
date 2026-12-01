@@ -108,8 +108,3 @@ WHERE c.org_id = sqlc.arg(org_id)
         AND e.conversation_id = sqlc.arg(conversation_id)
         AND e.message_sequence < sqlc.arg(message_sequence) AND e.status = 'completed'
   );
-
--- name: WriteChatFallbackTitle :exec
-UPDATE conversation
-SET title = sqlc.arg(title)
-WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
