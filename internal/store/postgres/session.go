@@ -134,7 +134,7 @@ func (p *Database) SessionByToken(ctx context.Context, digest []byte) (SignedIn,
 	if row.Expired {
 		return found, session.ErrExpired
 	}
-	if found.User.Disabled() {
+	if row.DisabledAt.Valid {
 		return found, session.ErrUnknown
 	}
 
