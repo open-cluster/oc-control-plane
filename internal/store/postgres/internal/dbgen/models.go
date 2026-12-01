@@ -11,6 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AppUser struct {
+	UserID      uuid.UUID
+	Issuer      string
+	Subject     string
+	Email       string
+	DisplayName string
+	DisabledAt  pgtype.Timestamptz
+	CreatedAt   time.Time
+}
+
 type Incident struct {
 	IncidentID      uuid.UUID
 	OrgID           uuid.UUID

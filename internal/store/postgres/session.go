@@ -138,7 +138,7 @@ func (p *Database) SessionByToken(ctx context.Context, digest []byte) (SignedIn,
 		return found, session.ErrUnknown
 	}
 
-	membership, err := membershipOf(ctx, p.pool, found.User.ID)
+	membership, err := p.membershipOf(ctx, found.User.ID)
 	if errors.Is(err, ErrMembershipUnknown) {
 		return SignedIn{}, session.ErrUnknown
 	}
