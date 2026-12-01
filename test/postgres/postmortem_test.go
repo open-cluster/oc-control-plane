@@ -34,6 +34,16 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		VALUES ($1, 'test', $2, 'reviewer@example.test')`, principal.UserID(), principal.UserID().String()); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("non-finite resolution", func(t *testing.T) {
+		if _, err := pool.Exec(t.Context(), `
+			UPDATE incident SET status = 2, resolved_at = 'infinity'::timestamptz
+			WHERE incident_id = $1 AND org_id = $2`, incident, organization); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.GenerationInput(t.Context(), organization, incident); err == nil {
+			t.Fatal("Postmortem generation accepted a non-finite resolution timestamp")
+		}
+	})
 	if _, err = pool.Exec(context.Background(), `
 		UPDATE incident
 		   SET status = 2, resolved_at = now(), updated_at = now()

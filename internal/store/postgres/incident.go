@@ -178,7 +178,7 @@ func findIncident(ctx context.Context, queries *dbgen.Queries, organization, id 
 	if err != nil {
 		return incident.Incident{}, fmt.Errorf("reading an Incident: %w", err)
 	}
-	return incidentFromRow(row.Incident, row.IntegrationName, row.AlertEventCount), nil
+	return incidentFromRow(row.Incident, row.IntegrationName, row.AlertEventCount)
 }
 
 func (p *Database) IncidentAlertEvents(
@@ -216,6 +216,9 @@ func (p *Database) IncidentAlertEvents(
 		list.Next = encodeCursor("startedAt", last.StartedAt, last.AlertEventID)
 	}
 	for _, row := range rows {
+		if err := checkFiniteTimestamps(row.ResolvedAt); err != nil {
+			return incident.AlertEventList{}, fmt.Errorf("reading Alert Event resolution time: %w", err)
+		}
 		event := incident.AlertEvent{
 			ID: row.AlertEventID, Title: row.Title, Summary: row.Summary,
 			Firing:    alertevent.AlertEventStatus(row.Status) == alertevent.AlertEventFiring,
@@ -321,10 +324,13 @@ func scanIncident(rows pgx.Rows, organization uuid.UUID) (incident.Incident, err
 		&row.CreatedAt, &row.UpdatedAt); err != nil {
 		return incident.Incident{}, fmt.Errorf("scanning an Incident: %w", err)
 	}
-	return incidentFromRow(row, integrationName.String, alertEventCount), nil
+	return incidentFromRow(row, integrationName.String, alertEventCount)
 }
 
-func incidentFromRow(row dbgen.Incident, integrationName string, alertEventCount int32) incident.Incident {
+func incidentFromRow(row dbgen.Incident, integrationName string, alertEventCount int32) (incident.Incident, error) {
+	if err := checkFiniteTimestamps(row.ResolvedAt, row.SupersededAt); err != nil {
+		return incident.Incident{}, fmt.Errorf("reading Incident lifecycle times: %w", err)
+	}
 	found := incident.Incident{
 		ID: row.IncidentID, Organization: row.OrgID.String(), Integration: row.IntegrationID,
 		IntegrationName: integrationName, GroupingKey: row.GroupingKey, Basis: incident.Basis(row.GroupingBasis),
@@ -337,5 +343,5 @@ func incidentFromRow(row dbgen.Incident, integrationName string, alertEventCount
 		id := uuid.UUID(row.SupersededBy.Bytes)
 		found.SupersededBy = &id
 	}
-	return found
+	return found, nil
 }

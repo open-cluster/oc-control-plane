@@ -506,6 +506,9 @@ func scanInvestigation(row pgx.Row) (investigation.Investigation, error) {
 }
 
 func investigationFromRow(row dbgen.Investigation, claimed bool) (investigation.Investigation, error) {
+	if err := checkFiniteTimestamps(row.ConcludedAt); err != nil {
+		return investigation.Investigation{}, fmt.Errorf("reading Investigation conclusion time: %w", err)
+	}
 	found := investigation.Investigation{
 		ID: row.InvestigationID, IncidentID: uuid.UUID(row.IncidentID.Bytes),
 		ConversationID: uuid.UUID(row.ConversationID.Bytes), Turn: int(row.Turn.Int16),

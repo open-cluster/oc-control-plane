@@ -51,6 +51,9 @@ func (p *Database) GenerationInput(
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading Postmortem Incident: %w", err)
 	}
+	if err := checkFiniteTimestamps(record.ResolvedAt); err != nil {
+		return postmortem.GenerationInput{}, fmt.Errorf("reading Postmortem Incident: %w", err)
+	}
 	if incident.Status(record.Status) != incident.StatusResolved || !record.ResolvedAt.Valid {
 		return postmortem.GenerationInput{}, postmortem.ErrNotEligible
 	}
@@ -464,6 +467,9 @@ func scanPostmortem(row pgx.Row) (postmortem.Postmortem, error) {
 }
 
 func postmortemFromRow(row dbgen.Postmortem) (postmortem.Postmortem, error) {
+	if err := checkFiniteTimestamps(row.ReviewedAt); err != nil {
+		return postmortem.Postmortem{}, fmt.Errorf("reading Postmortem review time: %w", err)
+	}
 	var found postmortem.Postmortem
 	if err := json.Unmarshal(row.Document, &found); err != nil {
 		return postmortem.Postmortem{}, fmt.Errorf("decoding Postmortem: %w", err)

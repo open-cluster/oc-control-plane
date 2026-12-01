@@ -466,6 +466,9 @@ func (p *Database) IntegrationRelayStatus(
 	if err != nil {
 		return integrations.RelayStatus{}, fmt.Errorf("reading a relay's status: %w", err)
 	}
+	if err := checkFiniteTimestamps(row.LastSeenAt, row.SessionEndedAt, row.RevokedAt); err != nil {
+		return integrations.RelayStatus{}, fmt.Errorf("reading a relay's status: %w", err)
+	}
 	status := integrations.RelayStatus{Bound: true}
 	if names, decodeErr := decodeCapabilityNames(row.Capabilities); decodeErr == nil {
 		status.Capabilities = names
@@ -538,6 +541,9 @@ func resolveIntegration(row dbgen.Integration, installation []byte, err error) (
 }
 
 func integrationFromRow(row dbgen.Integration, installation []byte) (integrations.Integration, error) {
+	if err := checkFiniteTimestamps(row.VerifiedAt); err != nil {
+		return integrations.Integration{}, fmt.Errorf("reading Integration verification time: %w", err)
+	}
 	found := integrations.Integration{
 		ID: row.IntegrationID, OrgID: row.OrgID.String(), Provider: integrations.Provider(row.Provider),
 		Name: row.Name, WebhookSecretDigest: row.WebhookSecretDigest, CredentialSealed: row.CredentialSealed,
