@@ -134,7 +134,8 @@ database backups and encryption keys under your control. Existing pre-release
 accounts and records are **not transferred** to the new database automatically.
 
 For future supported upgrades, stop old control-plane replicas, back up PostgreSQL,
-run the matching release's migration Job, and then start the new version. Do not
+run one migration Job for the matching release per database at a time, and then
+start the new version. Repeating the Job skips applied migrations. Do not
 run mixed versions against one database.
 
 ## Common failure and recovery

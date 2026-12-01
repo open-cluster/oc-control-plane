@@ -20,7 +20,7 @@ const moduleRoot = "../.."
 func TestBaselineUsesChangesVocabulary(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(moduleRoot, "internal", "store", "migration", "migrations", "0025_schema_baseline.sql")
+	path := filepath.Join(moduleRoot, "internal", "store", "migration", "migrations", "0001_initial.sql")
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

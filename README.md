@@ -176,8 +176,9 @@ docker compose -f deploy/compose/compose.yaml up
 ```
 
 A local deployment requires PostgreSQL, an encryption key, and a supported model provider.
-Run the migration command before starting the control plane for a new database or release.
-The control plane checks schema compatibility at startup.
+Run one migration command at a time per database before starting the control plane for a
+new installation or release. Repeating the command skips applied migrations. The control
+plane checks schema compatibility at startup using a read-only transaction.
 v0.1 initializes a fresh database with one initial migration. Databases from earlier
 development builds are not upgraded in place. Back up retained data and provision an
 empty application database for v0.1. The migration command never resets an existing database.
