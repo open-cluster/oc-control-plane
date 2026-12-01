@@ -1,1 +1,0 @@
-DROP INDEX public.conversation_message_assigned_idx;
