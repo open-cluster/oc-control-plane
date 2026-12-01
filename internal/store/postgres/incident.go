@@ -250,13 +250,18 @@ func (p *Database) MergeIncidents(
 	var result incident.Incident
 	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
-		absorbed, err := lockIncidentForMerge(ctx, queries, organization, merge.Absorbed)
+		locked, err := queries.LockIncidentsForMerge(ctx, dbgen.LockIncidentsForMergeParams{
+			OrgID: organization, AbsorbedID: merge.Absorbed, TargetID: merge.Into,
+		})
 		if err != nil {
-			return err
+			return fmt.Errorf("locking Incidents for merge: %w", err)
 		}
-		surviving, err := lockIncidentForMerge(ctx, queries, organization, merge.Into)
-		if err != nil {
-			return err
+		if len(locked) != 2 {
+			return incident.ErrUnknown
+		}
+		absorbed, surviving := locked[0], locked[1]
+		if absorbed.IncidentID != merge.Absorbed {
+			absorbed, surviving = surviving, absorbed
 		}
 		if err = mergeable(absorbed, surviving); err != nil {
 			return err
@@ -286,7 +291,7 @@ func (p *Database) MergeIncidents(
 	return result, nil
 }
 
-func mergeable(absorbed, surviving dbgen.LockIncidentForMergeRow) error {
+func mergeable(absorbed, surviving dbgen.LockIncidentsForMergeRow) error {
 	switch {
 	case absorbed.SupersededBy.Valid:
 		return fmt.Errorf("%w: %s has already been merged into %s",
@@ -297,17 +302,6 @@ func mergeable(absorbed, surviving dbgen.LockIncidentForMergeRow) error {
 	default:
 		return nil
 	}
-}
-
-func lockIncidentForMerge(ctx context.Context, queries *dbgen.Queries, organization, id uuid.UUID) (dbgen.LockIncidentForMergeRow, error) {
-	row, err := queries.LockIncidentForMerge(ctx, dbgen.LockIncidentForMergeParams{OrgID: organization, IncidentID: id})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return dbgen.LockIncidentForMergeRow{}, incident.ErrUnknown
-	}
-	if err != nil {
-		return dbgen.LockIncidentForMergeRow{}, fmt.Errorf("locking an Incident: %w", err)
-	}
-	return row, nil
 }
 
 func scanIncident(rows pgx.Rows, organization uuid.UUID) (incident.Incident, error) {

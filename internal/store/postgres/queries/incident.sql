@@ -57,10 +57,12 @@ WHERE org_id = sqlc.arg(org_id)::uuid AND incident_id = sqlc.arg(incident_id)::u
 ORDER BY started_at, alert_event_id
 LIMIT sqlc.arg(page_size);
 
--- name: LockIncidentForMerge :one
+-- name: LockIncidentsForMerge :many
 SELECT incident_id, superseded_by
 FROM incident
-WHERE org_id = sqlc.arg(org_id) AND incident_id = sqlc.arg(incident_id)
+WHERE org_id = sqlc.arg(org_id)
+  AND incident_id IN (sqlc.arg(absorbed_id), sqlc.arg(target_id))
+ORDER BY incident_id
 FOR UPDATE;
 
 -- name: SupersedeIncident :exec
