@@ -28,6 +28,7 @@ var (
 	ErrDraftGeneration     = errors.New("postmortem draft generation failed")
 	ErrSnapshotTooLarge    = errors.New("postmortem incident snapshot is too large")
 	ErrRevisionChanged     = errors.New("postmortem changed during generation")
+	ErrSourceChanged       = errors.New("postmortem testimony source changed during generation")
 	ErrUnavailableEvidence = errors.New("postmortem correction cites unavailable evidence")
 )
 
