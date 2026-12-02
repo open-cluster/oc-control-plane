@@ -11,7 +11,9 @@ import (
 func DraftFrom(input GenerationInput) Postmortem {
 	successful := make(map[uuid.UUID]bool)
 	draft := Postmortem{
-		IncidentID: input.IncidentID, Status: StatusDraft, Revision: 1,
+		IncidentID:       input.IncidentID,
+		Status:           StatusDraft,
+		Revision:         1,
 		Title:            valueOr(input.Title, NeedsHumanInput),
 		ExecutiveSummary: NeedsHumanInput,
 		Impact:           valueOr(input.Human.Impact, NeedsHumanInput),
@@ -27,7 +29,8 @@ func DraftFrom(input GenerationInput) Postmortem {
 	}
 	for _, alert := range input.AlertEvents {
 		draft.Timeline = append(draft.Timeline, TimelineEntry{
-			At: alert.At, Description: "Alert event: " + alert.Title,
+			At:          alert.At,
+			Description: "Alert event: " + alert.Title,
 		})
 	}
 	for _, evidence := range input.Runs {
@@ -41,7 +44,8 @@ func DraftFrom(input GenerationInput) Postmortem {
 		}
 		if description != "" {
 			entry := TimelineEntry{
-				At: run.FinishedAt, Description: description,
+				At:              run.FinishedAt,
+				Description:     description,
 				InvestigationID: evidence.InvestigationID.String(),
 			}
 			if run.ID != uuid.Nil {
@@ -53,7 +57,8 @@ func DraftFrom(input GenerationInput) Postmortem {
 	draft.Timeline = append(draft.Timeline, input.InvestigationTimeline...)
 	if !input.ResolvedAt.IsZero() {
 		draft.Timeline = append(draft.Timeline, TimelineEntry{
-			At: input.ResolvedAt, Description: "Incident alerts resolved",
+			At:          input.ResolvedAt,
+			Description: "Incident alerts resolved",
 		})
 	}
 	var summary string
@@ -152,8 +157,10 @@ func DraftFrom(input GenerationInput) Postmortem {
 		draft.ContributingFactors = []CitedStatement{{Statement: NeedsHumanInput}}
 	}
 	if len(draft.ActionItems) == 0 {
-		draft.ActionItems = []ActionItem{{Title: NeedsHumanInput, Owner: NeedsHumanInput,
-			Deadline: NeedsHumanInput, Verification: NeedsHumanInput}}
+		draft.ActionItems = []ActionItem{{Title:        NeedsHumanInput,
+			Owner:        NeedsHumanInput,
+			Deadline:     NeedsHumanInput,
+			Verification: NeedsHumanInput}}
 	}
 	if len(draft.OpenQuestions) == 0 {
 		draft.OpenQuestions = []string{NeedsHumanInput}
