@@ -204,6 +204,45 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 			t.Fatalf("concurrent correction was lost: %+v, %v", saved, err)
 		}
 	})
+	t.Run("deleted testimony cannot be republished", func(t *testing.T) {
+		if len(input.Messages) == 0 || input.Messages[0].ConversationID == uuid.Nil {
+			t.Fatal("expected an attributed web Conversation in the snapshot")
+		}
+		started := make(chan struct{})
+		resume := make(chan struct{})
+		service := postmortem.Service{
+			Store: database,
+			Draft: func(_ context.Context, fresh postmortem.GenerationInput, _ string) (postmortem.Postmortem, error) {
+				close(started)
+				<-resume
+				return postmortem.DraftFrom(fresh), nil
+			},
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := service.Regenerate(
+				context.Background(),
+				principal,
+				organization,
+				incident,
+				postmortem.HumanInput{},
+			)
+			done <- err
+		}()
+		<-started
+		if _, err := pool.Exec(t.Context(), `
+			UPDATE conversation SET deleted_at = now()
+			WHERE org_id = $1 AND conversation_id = $2`,
+			organization, input.Messages[0].ConversationID); err != nil {
+			close(resume)
+			t.Fatal(err)
+		}
+		close(resume)
+		if err := <-done; !errors.Is(err, postmortem.ErrSourceChanged) {
+			t.Fatalf("regeneration with deleted testimony returned %v", err)
+		}
+	})
+
 	ctx := t.Context()
 	runID, reportID := uuid.New(), uuid.New()
 	if _, err := pool.Exec(ctx, `
