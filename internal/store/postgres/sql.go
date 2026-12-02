@@ -32,13 +32,6 @@ func isForeignKeyViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
-func nullableText(value string) *string {
-	if value == "" {
-		return nil
-	}
-	return &value
-}
-
 func decodeStringArray(raw []byte) ([]string, error) {
 	if len(raw) == 0 {
 		return []string{}, nil

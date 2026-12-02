@@ -447,6 +447,68 @@ func TestAMerge_LeavesBothRecordsIntact(t *testing.T) {
 	}
 }
 
+func TestIncidentMergeLocksRowsInIdentifierOrder(t *testing.T) {
+	database, org := migratedDatabase(t)
+	integration := alertmanagerIntegration(t, database, org)
+	first := recordIncident(t, database, org, integration, "first")
+	second := recordIncident(t, database, org, integration, "second")
+	if first.String() > second.String() {
+		first, second = second, first
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = guard.Rollback(t.Context()) }()
+	var guardPID int32
+	if err := guard.QueryRow(ctx, `SELECT pg_backend_pid() FROM incident WHERE org_id = $1 AND incident_id = $2 FOR UPDATE`,
+		org, first).Scan(&guardPID); err != nil {
+		t.Fatal(err)
+	}
+	principal := ownerOf(t, org)
+	finished := make(chan error, 1)
+	go func() {
+		_, err := database.MergeIncidents(ctx, principal, org, incident.Merge{
+			Absorbed: second, Into: first, Reason: "same rollout",
+		})
+		finished <- err
+	}()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))`, guardPID).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("merge did not wait for the lower Incident identifier")
+		}
+	}
+	if _, err := guard.Exec(ctx, `SELECT 1 FROM incident WHERE org_id = $1 AND incident_id = $2 FOR UPDATE NOWAIT`,
+		org, second); err != nil {
+		t.Fatalf("merge locked the higher Incident first: %v", err)
+	}
+	if err := guard.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func recordedIncidentMerge(
 	t *testing.T, database *storage.Database,
 	organization uuid.UUID, incident uuid.UUID,
