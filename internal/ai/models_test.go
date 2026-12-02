@@ -26,13 +26,19 @@ import (
 func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 	for _, provider := range []string{"anthropic", "openrouter"} {
 		t.Run(provider, func(t *testing.T) {
+			failures := int32(1)
+			if provider == "openrouter" {
+				failures = 2
+			}
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct {
-					Stream   bool
-					Messages []struct{ Role string }
-					Tools    []json.RawMessage
-					Provider struct {
+					Stream     bool
+					Messages   []struct{ Role string }
+					Tools      []json.RawMessage
+					ToolChoice json.RawMessage `json:"tool_choice"`
+					Reasoning  struct{ Effort string }
+					Provider   struct {
 						ZDR               bool
 						AllowFallbacks    *bool  `json:"allow_fallbacks"`
 						RequireParameters bool   `json:"require_parameters"`
@@ -45,6 +51,7 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
+				attempt := calls.Add(1)
 				if request.Stream || len(request.Messages) == 0 || request.Messages[len(request.Messages)-1].Role != "user" ||
 					len(request.Tools) != 1 || !bytes.Contains(request.Tools[0], []byte("generate_structured_output")) ||
 					!bytes.Contains(request.Tools[0], []byte("toolRunId")) {
@@ -59,9 +66,20 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 						!policy.RequireParameters || policy.DataCollection != "deny" || policy.Sort != "price" {
 						t.Error("OpenRouter report omitted its deployment policy")
 					}
+					choice, thinking := `"required"`, ""
+					if attempt == 2 {
+						choice = ""
+					}
+					if attempt == 3 {
+						thinking = "none"
+					}
+					if string(request.ToolChoice) != choice || request.Reasoning.Effort != thinking {
+						t.Errorf("OpenRouter compatibility attempt %d sent tool_choice=%s and reasoning=%q",
+							attempt, request.ToolChoice, request.Reasoning.Effort)
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if calls.Add(1) == 1 {
+				if attempt <= failures {
 					w.WriteHeader(http.StatusBadRequest)
 					_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","code":400,"message":"tool_choice is not supported while thinking (provider-canary)"}}`)
 					return
@@ -87,7 +105,7 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 				t.Fatalf("structured generation failed after %d calls: %v", calls.Load(), err)
 			}
 			conclusion, err := investigation.ParseConclusion(report.Output)
-			if err != nil || conclusion.Summary != "Cause remains unknown." || calls.Load() != 2 {
+			if err != nil || conclusion.Summary != "Cause remains unknown." || calls.Load() != failures+1 {
 				t.Fatalf("got report %q after %d calls, error=%v", report.Output, calls.Load(), err)
 			}
 		})
