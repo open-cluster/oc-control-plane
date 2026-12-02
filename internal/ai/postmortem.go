@@ -33,8 +33,8 @@ type postmortemSnapshot struct {
 }
 
 type postmortemNarrative struct {
-	ExecutiveSummary    string                      `json:"executiveSummary"`
-	OpenQuestions       []string                    `json:"openQuestions"`
+	ExecutiveSummary string   `json:"executiveSummary"`
+	OpenQuestions    []string `json:"openQuestions"`
 }
 
 // PostmortemDraft uses the configured model and the provider's existing request policy.
