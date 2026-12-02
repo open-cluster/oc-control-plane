@@ -13,3 +13,6 @@ var InvestigationInstructions string
 
 //go:embed prompts/conclusion.md
 var ConclusionInstructions string
+
+//go:embed prompts/postmortem.md
+var PostmortemInstructions string
