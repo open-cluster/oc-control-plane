@@ -176,49 +176,70 @@ func (p *Database) InvestigationToolRuns(
 	return runs, nil
 }
 
-func (p *Database) ToolRunObservation(ctx context.Context, org uuid.UUID, ref investigation.HistoricalEvidenceRef) (investigation.ToolRunRead, uuid.UUID, error) {
+func (p *Database) ToolRunObservation(
+	ctx context.Context, org uuid.UUID, ref investigation.HistoricalEvidenceRef,
+) (investigation.ToolRunRead, investigation.ToolRunObservationOwner, error) {
 	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
-		return investigation.ToolRunRead{}, uuid.Nil, err
+		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, err
 	}
-	match := "r.tool_run_id = $2"
+	query := `SELECT ` + investigationRunColumns + `, r.observation_text,
+		coalesce(integration.name, ''), coalesce(integration.provider, ''), i.investigation_id,
+		e.conversation_id, CASE WHEN e.conversation_id IS NOT NULL THEN e.execution_id END
+		FROM investigation_tool_run r ` + toolRunOwnerJoins + `
+		LEFT JOIN integration ON integration.org_id = r.org_id AND integration.integration_id = r.integration_id
+		WHERE r.org_id = $1 AND r.outcome IS NOT NULL`
 	args := []any{org, ref.ToolRunID}
 	if ref.ToolRunOrdinal > 0 {
-		match = "r.investigation_id = $2 AND r.ordinal = $3"
+		query += `
+			AND r.investigation_id = $2 AND r.ordinal = $3
+			AND i.investigation_id IS NOT NULL
+			AND ` + webInvestigationSource
 		args = []any{org, ref.InvestigationID, ref.ToolRunOrdinal}
+	} else {
+		query += `
+			AND r.tool_run_id = $2
+			AND ((i.investigation_id IS NOT NULL AND ` + webInvestigationSource + `)
+			OR (r.investigation_id IS NULL AND e.investigation_id IS NULL
+				AND e.conversation_id IS NOT NULL AND source.conversation_id = e.conversation_id
+				AND source.source = 'web' AND source.deleted_at IS NULL))`
 	}
-	row := pool.QueryRow(ctx, `SELECT `+investigationRunColumns+`, r.observation_text,
-		coalesce(integration.name, ''), coalesce(integration.provider, ''), i.investigation_id
-		FROM investigation_tool_run r `+toolRunOwnerJoins+`
-		LEFT JOIN integration ON integration.org_id = r.org_id AND integration.integration_id = r.integration_id
-		WHERE r.org_id = $1 AND i.investigation_id IS NOT NULL AND r.outcome IS NOT NULL
-		  AND `+match+` AND `+webInvestigationSource, args...)
-	var owner uuid.UUID
+	row := pool.QueryRow(ctx, query, args...)
+	var owner investigation.ToolRunObservationOwner
 	run, err := scanToolRun(row, &owner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return investigation.ToolRunRead{}, uuid.Nil, investigation.ErrUnknown
+		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, investigation.ErrUnknown
 	}
 	if err != nil {
-		return investigation.ToolRunRead{}, uuid.Nil, fmt.Errorf("reading a Tool Run observation: %w", err)
+		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, fmt.Errorf("reading a Tool Run observation: %w", err)
 	}
 	return run, owner, nil
 }
 
-func scanToolRun(row pgx.Row, owner *uuid.UUID) (investigation.ToolRunRead, error) {
+func scanToolRun(row pgx.Row, owner *investigation.ToolRunObservationOwner) (investigation.ToolRunRead, error) {
 	var run investigation.ToolRunRead
 	var integrationID *uuid.UUID
+	var investigationID, conversationID, executionID uuid.NullUUID
 	var arguments, sources []byte
 	fields := []any{&run.ID, &integrationID, &run.Ordinal, &run.Tool, &run.Purpose, &arguments,
 		&run.WindowFrom, &run.WindowUntil, &run.Outcome, &run.Truncated, &run.Summary,
 		&sources, &run.Error, &run.StartedAt, &run.FinishedAt, &run.WindowApplied, &run.ModelClipped}
 	if owner != nil {
-		fields = append(fields, &run.ObservationText, &run.IntegrationName, &run.IntegrationType, owner)
+		fields = append(fields, &run.ObservationText, &run.IntegrationName, &run.IntegrationType,
+			&investigationID, &conversationID, &executionID)
 	}
 	if err := row.Scan(fields...); err != nil {
 		return run, fmt.Errorf("scanning a tool run: %w", err)
 	}
 	if integrationID != nil {
 		run.IntegrationID = *integrationID
+	}
+	if owner != nil {
+		*owner = investigation.ToolRunObservationOwner{
+			InvestigationID: investigationID.UUID,
+			ConversationID:  conversationID.UUID,
+			ExecutionID:     executionID.UUID,
+		}
 	}
 	if err := json.Unmarshal(arguments, &run.Arguments); err != nil {
 		return run, fmt.Errorf("decoding a run's arguments: %w", err)

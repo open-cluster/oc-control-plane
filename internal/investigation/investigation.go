@@ -180,6 +180,13 @@ type ToolRunRead struct {
 	Ordinal int
 }
 
+// ToolRunObservationOwner identifies the protected Investigation or web Chat scope.
+type ToolRunObservationOwner struct {
+	InvestigationID uuid.UUID
+	ConversationID  uuid.UUID
+	ExecutionID     uuid.UUID
+}
+
 type NewInvestigation struct {
 	IncidentID     uuid.UUID
 	ConversationID uuid.UUID
