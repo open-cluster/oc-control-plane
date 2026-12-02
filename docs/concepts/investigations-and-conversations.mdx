@@ -27,7 +27,7 @@ Check the source, timestamps, requested interval, and incomplete-result indicato
 
 ## Inspect a cited observation
 
-Editors and Admins can inspect the retained source observation by Tool Run UUID using the [observation API](/api-reference/investigations/inspect-one-retained-tool-observation). Viewers can read summaries and Tool Run metadata. Historical citations may use a stored ordinal.
+Editors and Admins can use the Tool Run UUID to inspect a retained observation for an Investigation or a web Conversation in their Organization. Viewers can read summaries and Tool Run metadata. Historical citations may use a stored ordinal. The web API excludes Slack Chat observations. [Inspect a retained Tool observation](/api-reference/investigations/inspect-one-retained-tool-observation).
 
 Observations are bounded and may omit source content. Older observations can be unavailable. See [response details](/api-reference/investigations/inspect-one-retained-tool-observation) for fields and [Security](/security/overview) for sensitivity and retention.
 
