@@ -405,6 +405,11 @@ func checkPostmortemTestimony(
 	}
 	var found int
 	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
 		found++
 	}
 	err = rows.Err()
