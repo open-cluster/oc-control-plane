@@ -282,3 +282,89 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		t.Fatalf("an open web stream exposed a restricted terminal state: %q, %v", events, err)
 	}
 }
+
+func TestChatToolRunObservationRequiresAnAuthorizedWebOwner(t *testing.T) {
+	plane := startIntegrationPlane(t)
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	const observation = "Retained Tool result"
+	seed := func(source string) (conversationID, executionID, runID uuid.UUID) {
+		t.Helper()
+		conversationID, executionID, runID = uuid.New(), uuid.New(), uuid.New()
+		if _, err := conn.Exec(ctx, `INSERT INTO conversation (org_id, conversation_id, source, title)
+			VALUES ($1, $2, $3, 'Evidence access')`, surfaceOrg, conversationID, source); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, `INSERT INTO conversation_message (org_id, conversation_id, sequence, role, text, window_from, window_until)
+			VALUES ($1, $2, 1, 1, 'Read health metrics', now()-interval '1 hour', now()),
+			       ($1, $2, 2, 2, 'Health metrics observed', now()-interval '1 hour', now())`, surfaceOrg, conversationID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, `INSERT INTO agent_execution
+			(org_id, execution_id, conversation_id, message_sequence, reply_message_sequence, status, started_at)
+			VALUES ($1, $2, $3, 1, 2, 'completed', now())`, surfaceOrg, executionID, conversationID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, `INSERT INTO investigation_tool_run
+			(org_id, execution_id, tool_run_id, tool, window_from, window_until, outcome, started_at, finished_at, observation_text)
+			VALUES ($1, $2, $3, 'prometheus_query', now()-interval '1 hour', now(), 1, now(), now(), $4)`,
+			surfaceOrg, executionID, runID, observation); err != nil {
+			t.Fatal(err)
+		}
+		return conversationID, executionID, runID
+	}
+	conversationID, executionID, runID := seed("web")
+	_, _, privateRun := seed("slack")
+	base := plane.base(surfaceOrg) + "/tool-runs/"
+	path := base + runID.String() + "/observation"
+	status, body := plane.call(t, http.MethodGet, path, nil)
+	if status != http.StatusOK {
+		t.Fatalf("web Chat observation = %d: %s", status, body)
+	}
+	var result map[string]any
+	decodeInto(t, body, &result)
+	if result["id"] != runID.String() || result["conversationId"] != conversationID.String() ||
+		result["executionId"] != executionID.String() || result["observationText"] != observation {
+		t.Fatalf("wrong observation owner or content: %s", body)
+	}
+	if err := serializedSchema(t, "ToolRunObservation").Validate(result); err != nil {
+		t.Fatalf("Chat observation violates OpenAPI: %v", err)
+	}
+	if status, _ := plane.call(t, http.MethodGet, base+privateRun.String()+"/observation", nil); status != http.StatusNotFound {
+		t.Fatalf("Slack observation = %d", status)
+	}
+	restore := plane.switchOrganization(t, neighbourOrg)
+	status, _ = plane.call(t, http.MethodGet, path, nil)
+	restore()
+	if status != http.StatusNotFound {
+		t.Fatalf("foreign Chat observation = %d", status)
+	}
+
+	if _, err := conn.Exec(ctx, `UPDATE organization_membership SET role='viewer' WHERE org_id=$1`, surfaceOrg); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := plane.call(t, http.MethodGet, path, nil); status != http.StatusForbidden {
+		t.Fatalf("Viewer observation = %d", status)
+	}
+	snapshot := plane.base(surfaceOrg) + "/conversations/" + conversationID.String() + "/executions/" + executionID.String()
+	if status, body := plane.call(t, http.MethodGet, snapshot, nil); status != http.StatusOK ||
+		!strings.Contains(body, runID.String()) || strings.Contains(body, observation) {
+		t.Fatalf("Viewer's Tool Run metadata = %d: %s", status, body)
+	}
+	if _, err := conn.Exec(ctx, `UPDATE organization_membership SET role='editor' WHERE org_id=$1`, surfaceOrg); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := plane.call(t, http.MethodGet, path, nil); status != http.StatusOK {
+		t.Fatalf("Editor observation = %d", status)
+	}
+	if _, err := conn.Exec(ctx, `UPDATE conversation SET deleted_at=now() WHERE org_id=$1 AND conversation_id=$2`, surfaceOrg, conversationID); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := plane.call(t, http.MethodGet, path, nil); status != http.StatusNotFound {
+		t.Fatalf("deleted Chat observation = %d", status)
+	}
+}

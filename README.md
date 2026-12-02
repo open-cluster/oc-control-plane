@@ -33,8 +33,8 @@ Each Tool Run has a stable evidence ID. Retained citations keep their original o
 Investigation details indicate when a cited Tool Run is no longer available.
 Web reports, Conversation turns, and event streams enforce source access for both citation forms.
 Source limits and content clipped for the model remain distinct limitations.
-Editors and Admins can inspect retained bounded observations on demand. Ordinary
-Investigation detail remains lightweight.
+Editors and Admins can inspect retained bounded observations for Investigations and
+web Conversations. Tool Run metadata is available separately in execution snapshots.
 
 > OpenCluster is pre-release software. APIs and storage may change before the first stable release.
 
