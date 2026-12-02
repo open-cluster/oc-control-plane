@@ -55,7 +55,8 @@ func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, e
 		}
 		input.WindowFrom, input.WindowUntil = window.From, window.Until
 		row, err := queries.InvestigationAgentInput(ctx, dbgen.InvestigationAgentInputParams{
-			OrgID: org, InvestigationID: execution.InvestigationID,
+			OrgID:           org,
+			InvestigationID: execution.InvestigationID,
 		})
 		if err != nil {
 			return err
@@ -65,7 +66,8 @@ func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, e
 			return nil
 		}
 		inspection, err := queries.InvestigationTrigger(ctx, dbgen.InvestigationTriggerParams{
-			OrgID: org, IncidentID: uuid.UUID(row.IncidentID.Bytes),
+			OrgID:      org,
+			IncidentID: uuid.UUID(row.IncidentID.Bytes),
 		})
 		if err != nil {
 			return err
@@ -81,7 +83,7 @@ func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, e
 		if err != nil {
 			return "", err
 		}
-		if len(input.Incident) > 16<<10 {
+		if len(input.Incident) > 16 * 1024 {
 			trigger.Labels = nil
 			trigger.Annotations = nil
 			trigger.GeneratorURL = ""
