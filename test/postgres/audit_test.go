@@ -2,12 +2,77 @@ package storage_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/open-cluster/oc-control-plane/internal/audit"
+	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
+
+func TestConversationRenameRollsBackWhenItsAuditEventFails(t *testing.T) {
+	for _, deferred := range []bool{false, true} {
+		name := "insert"
+		if deferred {
+			name = "commit"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db, org := migratedDatabase(t)
+			principal := ownerOf(t, org)
+			chat := openConversation(t, db, org, "original title")
+			pool, err := poolForTest(db, org)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reject := `ALTER TABLE audit_event ADD CONSTRAINT reject_rename CHECK (action <> 'conversation.renamed')`
+			if deferred {
+				reject = `CREATE FUNCTION reject_rename() RETURNS trigger LANGUAGE plpgsql AS $$
+					BEGIN RAISE EXCEPTION 'injected audit commit failure'; END $$;
+					CREATE CONSTRAINT TRIGGER reject_rename AFTER INSERT ON audit_event
+						DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.action = 'conversation.renamed')
+						EXECUTE FUNCTION reject_rename();`
+			}
+			if _, err := pool.Exec(ctx, reject); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := db.RenameConversation(ctx, principal, org, chat.ID, "changed")
+			wantInsertFailure := !deferred
+			if err == nil || errors.Is(err, storage.ErrAuditFailed) != wantInsertFailure || got.ID != uuid.Nil || got.Title != "" {
+				t.Fatalf("failed rename returned %+v, %v", got, err)
+			}
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) {
+				t.Fatalf("expected the injected PostgreSQL error, got %v", err)
+			}
+			if deferred {
+				if pgErr.Code != "P0001" || pgErr.Message != "injected audit commit failure" {
+					t.Fatalf("expected the deferred audit trigger failure, got %v", err)
+				}
+			} else if pgErr.Code != "23514" || pgErr.ConstraintName != "reject_rename" {
+				t.Fatalf("expected the audit insert constraint failure, got %v", err)
+			}
+			restored, err := db.WebConversation(ctx, org, chat.ID)
+			if err != nil || restored.Title != chat.Title {
+				t.Fatalf("failed rename changed title to %q, %v", restored.Title, err)
+			}
+			events, err := db.AuditEvents(ctx, principal, org, audit.Page{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range events.Events {
+				if event.Action == audit.ActionConversationRenamed {
+					t.Fatal("failed rename committed an Audit Event")
+				}
+			}
+		})
+	}
+}
 
 func TestRelayConflictStateRollsBackWhenItsAuditEventFails(t *testing.T) {
 	database, organization := migratedDatabase(t)

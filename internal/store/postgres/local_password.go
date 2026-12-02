@@ -68,7 +68,7 @@ func (p *Database) replaceLocalPassword(ctx context.Context, user uuid.UUID, pre
 	}
 	event.Target = audit.Target{Kind: audit.TargetUser, ID: user.String()}
 	event.Outcome = audit.OutcomeAllowed
-	if err = writeEvent(ctx, transaction, event); err != nil {
+	if err = writeEvent(ctx, p.queries.WithTx(transaction), event); err != nil {
 		return err
 	}
 	if err = transaction.Commit(ctx); err != nil {

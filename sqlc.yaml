@@ -1,0 +1,16 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: internal/store/migration/migrations
+    queries: internal/store/postgres/queries
+    gen:
+      go:
+        package: dbgen
+        out: internal/store/postgres/internal/dbgen
+        sql_package: pgx/v5
+        omit_unused_structs: true
+        overrides:
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          - db_type: pg_catalog.timestamptz
+            go_type: time.Time

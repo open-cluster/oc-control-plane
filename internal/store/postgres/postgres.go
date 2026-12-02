@@ -11,12 +11,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/open-cluster/oc-control-plane/internal/store/migration"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var ErrUnknownOrganization = errors.New("organization names no tenant")
 
 type Database struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	queries *dbgen.Queries
 }
 
 func OpenDatabase(ctx context.Context, dsn string) (*Database, error) {
@@ -36,7 +38,7 @@ func OpenDatabase(ctx context.Context, dsn string) (*Database, error) {
 	if err != nil {
 		return nil, errors.New("storage: database could not be opened")
 	}
-	return &Database{pool: pool}, nil
+	return &Database{pool: pool, queries: dbgen.New(pool)}, nil
 }
 
 func (d *Database) poolForOrganization(organization uuid.UUID) (*pgxpool.Pool, error) {

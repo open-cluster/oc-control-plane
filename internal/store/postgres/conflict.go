@@ -51,7 +51,7 @@ func (p *Database) RecordSessionConflict(
 		return fmt.Errorf("recording a session conflict: registration %s not found", registrationID)
 	}
 
-	if err = writeEvent(ctx, transaction, audit.Event{
+	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
 		Organization: organization.String(),
 		Actor:        audit.System("relay session guard"),
 		Action:       audit.ActionRelaySessionConflictDetected,
@@ -138,7 +138,7 @@ func (p *Database) ClearSessionConflict(
 		return p.explainUnwithdrawn(ctx, organization, registrationID)
 	}
 
-	if err = writeEvent(ctx, transaction, audit.Event{
+	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
 		Organization:  organization.String(),
 		Actor:         principal.Actor(),
 		Action:        audit.ActionRelaySessionConflictCleared,

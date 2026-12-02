@@ -147,99 +147,115 @@ func (p *Database) UpdateMembership(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	user uuid.UUID, wantedRole authz.Role,
 ) (Member, error) {
-	return audited(ctx, p, principal, organization, audit.ActionMembershipChanged,
-		func(ctx context.Context, transaction pgx.Tx) (Member, audit.Target, audit.Detail, error) {
-			if err := lockOrganizationForMembershipChange(ctx, transaction, organization); err != nil {
-				return Member{}, audit.Target{}, nil, err
-			}
-			var currentRole string
-			err := transaction.QueryRow(ctx, `
+	if principal.Organization() != organization {
+		return Member{}, ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(organization)
+	if err != nil {
+		return Member{}, err
+	}
+	var result Member
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		if err := lockOrganizationForMembershipChange(ctx, transaction, organization); err != nil {
+			return err
+		}
+		var currentRole string
+		err := transaction.QueryRow(ctx, `
 				SELECT role
 				  FROM organization_membership
 				 WHERE org_id = $1 AND user_id = $2 FOR UPDATE`,
-				organization, user).Scan(&currentRole)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return Member{}, audit.Target{}, nil, ErrMembershipUnknown
+			organization, user).Scan(&currentRole)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrMembershipUnknown
+		}
+		if err != nil {
+			return fmt.Errorf("reading a membership: %w", err)
+		}
+		role := string(wantedRole)
+		if currentRole == string(authz.Admin) && role != string(authz.Admin) {
+			if err := refuseIfLastAdmin(ctx, transaction, organization, user); err != nil {
+				return err
 			}
-			if err != nil {
-				return Member{}, audit.Target{}, nil, fmt.Errorf("reading a membership: %w", err)
-			}
-			role := string(wantedRole)
-			if currentRole == string(authz.Admin) && role != string(authz.Admin) {
-				if err := refuseIfLastAdmin(ctx, transaction, organization, user); err != nil {
-					return Member{}, audit.Target{}, nil, err
-				}
-			}
-			if _, err = transaction.Exec(ctx, `
+		}
+		if _, err = transaction.Exec(ctx, `
 				UPDATE organization_membership
 				   SET role = $3
 				 WHERE org_id = $1 AND user_id = $2`, organization, user, role,
-			); err != nil {
-				return Member{}, audit.Target{}, nil, fmt.Errorf("updating a membership: %w", err)
-			}
+		); err != nil {
+			return fmt.Errorf("updating a membership: %w", err)
+		}
 
-			var member Member
-			var disabled *time.Time
-			var storedRole string
-			err = transaction.QueryRow(ctx, `
+		var member Member
+		var disabled *time.Time
+		var storedRole string
+		err = transaction.QueryRow(ctx, `
 				SELECT membership.user_id, person.email,
 				       person.display_name, membership.role, person.disabled_at,
 				       membership.created_at
 				  FROM organization_membership membership
 				  JOIN app_user person ON person.user_id = membership.user_id
 				 WHERE membership.user_id = $1 AND membership.org_id = $2`,
-				user, organization).Scan(
-				&member.UserID, &member.Email, &member.DisplayName,
-				&storedRole, &disabled, &member.CreatedAt)
-			if err != nil {
-				return Member{}, audit.Target{}, nil, fmt.Errorf("reading updated membership: %w", err)
-			}
-			member.Role = authz.Role(storedRole)
-			member.Disabled = disabled != nil
-			return member, audit.Target{Kind: audit.TargetUser, ID: user.String()},
-				audit.Detail{
-					"beforeRole": currentRole, "afterRole": role,
-				}, nil
-		})
+			user, organization).Scan(
+			&member.UserID, &member.Email, &member.DisplayName,
+			&storedRole, &disabled, &member.CreatedAt)
+		if err != nil {
+			return fmt.Errorf("reading updated membership: %w", err)
+		}
+		member.Role = authz.Role(storedRole)
+		member.Disabled = disabled != nil
+		result = member
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionMembershipChanged,
+			audit.Target{Kind: audit.TargetUser, ID: user.String()}, audit.Detail{
+				"beforeRole": currentRole, "afterRole": role,
+			})
+	})
+	if err != nil {
+		return Member{}, err
+	}
+	return result, nil
 }
 
 func (p *Database) RemoveMembership(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	user uuid.UUID,
 ) error {
-	_, err := audited(ctx, p, principal, organization, audit.ActionMembershipRevoked,
-		func(ctx context.Context, transaction pgx.Tx) (struct{}, audit.Target, audit.Detail, error) {
-			if err := lockOrganizationForMembershipChange(ctx, transaction, organization); err != nil {
-				return struct{}{}, audit.Target{}, nil, err
-			}
-			var held string
-			err := transaction.QueryRow(ctx, `
+	if principal.Organization() != organization {
+		return ErrNotAMember
+	}
+	pool, err := p.poolForOrganization(organization)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		if err := lockOrganizationForMembershipChange(ctx, transaction, organization); err != nil {
+			return err
+		}
+		var held string
+		err := transaction.QueryRow(ctx, `
 				SELECT role FROM organization_membership
 				 WHERE org_id = $1 AND user_id = $2 FOR UPDATE`,
-				organization, user).Scan(&held)
-			role := held
-			if errors.Is(err, pgx.ErrNoRows) {
-				return struct{}{}, audit.Target{}, nil, ErrMembershipUnknown
+			organization, user).Scan(&held)
+		role := held
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrMembershipUnknown
+		}
+		if err != nil {
+			return fmt.Errorf("reading a membership: %w", err)
+		}
+		if role == string(authz.Admin) {
+			if err := refuseIfLastAdmin(ctx, transaction, organization, user); err != nil {
+				return err
 			}
-			if err != nil {
-				return struct{}{}, audit.Target{}, nil, fmt.Errorf("reading a membership: %w", err)
-			}
-			if role == string(authz.Admin) {
-				if err := refuseIfLastAdmin(ctx, transaction, organization, user); err != nil {
-					return struct{}{}, audit.Target{}, nil, err
-				}
-			}
+		}
 
-			if _, err := transaction.Exec(ctx, `
+		if _, err := transaction.Exec(ctx, `
 				DELETE FROM organization_membership WHERE org_id = $1 AND user_id = $2`,
-				organization, user); err != nil {
-				return struct{}{}, audit.Target{}, nil, fmt.Errorf("removing a membership: %w", err)
-			}
-			return struct{}{},
-				audit.Target{Kind: audit.TargetUser, ID: user.String()},
-				audit.Detail{"before": role}, nil
-		})
-	return err
+			organization, user); err != nil {
+			return fmt.Errorf("removing a membership: %w", err)
+		}
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionMembershipRevoked,
+			audit.Target{Kind: audit.TargetUser, ID: user.String()}, audit.Detail{"before": role})
+	})
 }
 
 // Serialize membership mutations that can affect the organization's last administrator.

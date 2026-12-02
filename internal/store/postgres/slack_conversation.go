@@ -135,7 +135,7 @@ func (p *Database) RecordSlackMessage(
 	if err := queueSlackChat(ctx, transaction, organization, conversationID, message.Sequence); err != nil {
 		return SlackMessageOutcome{}, err
 	}
-	if err := writeEvent(ctx, transaction, audit.Event{
+	if err := writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
 		Organization: organization.String(), Actor: audit.System("Slack"), Action: audit.ActionConversationMessage,
 		Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
 		RequestID: said.RequestID, Detail: audit.Detail{"sequence": message.Sequence, "integrationId": said.Integration.String()},

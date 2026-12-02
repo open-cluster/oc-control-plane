@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var (
@@ -21,17 +21,17 @@ var (
 func (p *Database) RecordEvent(
 	ctx context.Context, organization uuid.UUID, event audit.Event,
 ) error {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+	if _, err := p.poolForOrganization(organization); err != nil {
 		return err
 	}
-	return writeEvent(ctx, pool, event)
+	return writeEvent(ctx, p.queries, event)
 }
 
-func writeEvent(ctx context.Context, on executor, event audit.Event) error {
+func writeEvent(ctx context.Context, queries *dbgen.Queries, event audit.Event) error {
 	bounded := event.Bounded()
-	bounded.Detail = orEmptyDetail(bounded.Detail)
-
+	if bounded.Detail == nil {
+		bounded.Detail = audit.Detail{}
+	}
 	detail, err := json.Marshal(bounded.Detail)
 	if err != nil {
 		return fmt.Errorf("%w: encoding the detail: %w", ErrAuditFailed, err)
@@ -40,88 +40,33 @@ func writeEvent(ctx context.Context, on executor, event audit.Event) error {
 	if occurred.IsZero() {
 		occurred = time.Now().UTC()
 	}
-	bounded.OccurredAt = occurred
 
-	eventID := uuid.New()
-	if _, err := on.Exec(ctx, `
-		INSERT INTO audit_event (event_id, org_id, actor_kind, actor_id,
-		                         actor_display_name, action, target_kind, target_id, outcome,
-		                         source_address, request_id, detail, occurred_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-		eventID, nullableOrganization(bounded.Organization), int16(bounded.Actor.Kind), bounded.Actor.ID,
-		bounded.Actor.DisplayName, string(bounded.Action), string(bounded.Target.Kind),
-		bounded.Target.ID, int16(bounded.Outcome), bounded.SourceAddress, bounded.RequestID,
-		detail, occurred); err != nil {
+	if err := queries.InsertAuditEvent(ctx, dbgen.InsertAuditEventParams{
+		EventID:          uuid.New(),
+		Organization:     bounded.Organization,
+		ActorKind:        int16(bounded.Actor.Kind),
+		ActorID:          bounded.Actor.ID,
+		ActorDisplayName: bounded.Actor.DisplayName,
+		Action:           string(bounded.Action),
+		TargetKind:       string(bounded.Target.Kind),
+		TargetID:         bounded.Target.ID,
+		Outcome:          int16(bounded.Outcome),
+		SourceAddress:    bounded.SourceAddress,
+		RequestID:        bounded.RequestID,
+		Detail:           detail,
+		OccurredAt:       occurred,
+	}); err != nil {
 		return fmt.Errorf("%w: %w", ErrAuditFailed, err)
 	}
 	return nil
 }
 
-func nullableOrganization(organization string) any {
-	if organization == "" {
-		return nil
-	}
-	return organization
-}
-
-func orEmptyDetail(detail audit.Detail) audit.Detail {
-	if detail == nil {
-		return audit.Detail{}
-	}
-	return detail
-}
-
-func audited[T any](
-	ctx context.Context,
-	p *Database,
-	principal authz.Principal,
-	organization uuid.UUID,
-	action audit.Action,
-	mutate func(context.Context, pgx.Tx) (T, audit.Target, audit.Detail, error),
-) (T, error) {
-	// The mutation and audit event commit together, so neither can exist without the other.
-	return auditedWithAction(ctx, p, principal, organization,
-		func(ctx context.Context, transaction pgx.Tx) (
-			T, audit.Action, audit.Target, audit.Detail, error,
-		) {
-			result, target, detail, err := mutate(ctx, transaction)
-			return result, action, target, detail, err
-		})
-}
-
-func auditedWithAction[T any](
-	ctx context.Context,
-	p *Database,
-	principal authz.Principal,
-	organization uuid.UUID,
-	mutate func(context.Context, pgx.Tx) (T, audit.Action, audit.Target, audit.Detail, error),
-) (T, error) {
-	var zero T
-	if principal.Organization() != organization {
-		return zero, ErrNotAMember
-	}
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
-		return zero, err
-	}
-
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		return zero, fmt.Errorf("begin: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = transaction.Rollback(ctx)
-		}
-	}()
-
-	result, action, target, detail, err := mutate(ctx, transaction)
-	if err != nil {
-		return zero, err
-	}
-	if err := writeEvent(ctx, transaction, audit.Event{
-		Organization:  organization.String(),
+func recordMutationAudit(
+	ctx context.Context, queries *dbgen.Queries, principal authz.Principal,
+	action audit.Action, target audit.Target, detail audit.Detail,
+) error {
+	return writeEvent(ctx, queries, audit.Event{
+		Organization:  principal.Organization().String(),
 		Actor:         principal.Actor(),
 		Action:        action,
 		Target:        target,
@@ -129,16 +74,8 @@ func auditedWithAction[T any](
 		SourceAddress: principal.SourceAddress(),
 		RequestID:     principal.RequestID(),
 		Detail:        detail,
-	}); err != nil {
-		return zero, err
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return zero, fmt.Errorf("commit: %w", err)
-	}
-	committed = true
-	return result, nil
+	})
 }
-
 func (p *Database) AuditEvents(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	page audit.Page,
@@ -215,26 +152,13 @@ func (p *Database) AuditEvents(
 }
 
 func (p *Database) DeclaredRetentions(ctx context.Context) ([]audit.Retention, error) {
-	var declared []audit.Retention
-	rows, err := p.pool.Query(ctx, `
-			SELECT org_id, audit_retention_days
-			  FROM organization
-			 WHERE audit_retention_days > 0
-			 ORDER BY org_id`)
+	rows, err := p.queries.DeclaredAuditRetentions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading retention schedules: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var organization uuid.UUID
-		var days int
-		if err = rows.Scan(&organization, &days); err != nil {
-			return nil, fmt.Errorf("reading a retention schedule: %w", err)
-		}
-		declared = append(declared, audit.Retention{Organization: organization, Days: days})
-	}
-	if err = rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading retention schedules: %w", err)
+	var declared []audit.Retention
+	for _, row := range rows {
+		declared = append(declared, audit.Retention{Organization: row.OrgID, Days: int(row.AuditRetentionDays)})
 	}
 	return declared, nil
 }
