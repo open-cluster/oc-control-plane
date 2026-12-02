@@ -2,6 +2,8 @@ package postmortem
 
 import (
 	"context"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -71,11 +73,50 @@ func TestServiceGeneratesOnlyForResolvedIncidentsAndRevisionsRegeneration(t *tes
 		t.Fatalf("created=%+v stored=%+v err=%v", created, store.created, err)
 	}
 
-	store.current = created
+	impact := "Operator-confirmed checkout impact."
+	store.current = ApplyCorrections(created, Corrections{Impact: &impact})
 	replaced, err := service.Regenerate(context.Background(), authz.Principal{},
 		organization, incidentID, HumanInput{Resolution: "Rolled back the deployment."})
 	if err != nil || replaced.Revision != 2 || replaced.Status != StatusDraft ||
-		store.replaced.Resolution != "Rolled back the deployment." {
+		store.replaced.Resolution != "Rolled back the deployment." ||
+		store.replaced.Impact != impact {
 		t.Fatalf("replaced=%+v stored=%+v err=%v", replaced, store.replaced, err)
+	}
+}
+
+func TestPostmortemManualFieldProvenanceIsPrivateAndSurvivesRegeneration(t *testing.T) {
+	impact := "Operator-confirmed impact."
+	summary := "Reviewed timeline of the event."
+	current := ApplyCorrections(Postmortem{
+		IncidentID: uuid.New(),
+		Impact: NeedsHumanInput,
+		ExecutiveSummary: NeedsHumanInput,
+	}, Corrections{Impact: &impact, ExecutiveSummary: &summary})
+	stored, err := MarshalStored(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(stored, []byte("_manualFields")) {
+		t.Fatal("stored document omitted editor provenance")
+	}
+	var restored Postmortem
+	if err := json.Unmarshal(stored, &restored); err != nil {
+		t.Fatal(err)
+	}
+	published, err := json.Marshal(restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(published, []byte("_manualFields")) {
+		t.Fatal("private editor provenance leaked to public JSON")
+	}
+	generated := Postmortem{
+		IncidentID: current.IncidentID,
+		Impact: "New unverified impact.",
+		ExecutiveSummary: "New unverified summary.",
+	}
+	regenerated := PreserveManualFields(restored, generated)
+	if regenerated.Impact != impact || regenerated.ExecutiveSummary != summary {
+		t.Fatalf("regeneration lost operator corrections: %+v", regenerated)
 	}
 }
