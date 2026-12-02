@@ -436,7 +436,6 @@ CREATE TABLE public.slack_conversation (
 );
 
 CREATE TABLE public.slack_reply (
-    investigation_id uuid,
     org_id uuid NOT NULL,
     conversation_id uuid NOT NULL,
     stream_ts text DEFAULT ''::text NOT NULL,
@@ -449,12 +448,11 @@ CREATE TABLE public.slack_reply (
     updated_at timestamp with time zone NOT NULL,
     lease_owner uuid,
     reply_id uuid NOT NULL,
-    execution_id uuid,
+    execution_id uuid NOT NULL,
     delivered_digest bytea,
     posting_started boolean DEFAULT false NOT NULL,
     CONSTRAINT slack_reply_attempts_check CHECK ((attempts >= 0)),
-    CONSTRAINT slack_reply_check CHECK (((investigation_id IS NULL) <> (execution_id IS NULL))),
-    CONSTRAINT slack_reply_check1 CHECK ((reply_id = COALESCE(execution_id, investigation_id))),
+    CONSTRAINT slack_reply_identifies_execution CHECK (reply_id = execution_id),
     CONSTRAINT slack_reply_lease_is_whole CHECK (((leased_until IS NULL) = (lease_owner IS NULL))),
     CONSTRAINT slack_reply_status_check CHECK ((status = ANY (ARRAY[1, 2, 3, 4])))
 );
@@ -818,9 +816,6 @@ ALTER TABLE ONLY public.slack_conversation
 
 ALTER TABLE ONLY public.slack_conversation
     ADD CONSTRAINT slack_conversation_is_in_the_same_org FOREIGN KEY (org_id, conversation_id) REFERENCES public.conversation(org_id, conversation_id);
-
-ALTER TABLE ONLY public.slack_reply
-    ADD CONSTRAINT slack_reply_names_its_conversation_investigation FOREIGN KEY (org_id, conversation_id, investigation_id) REFERENCES public.investigation(org_id, conversation_id, investigation_id);
 
 ALTER TABLE ONLY public.slack_reply
     ADD CONSTRAINT slack_reply_names_its_mapping FOREIGN KEY (org_id, conversation_id) REFERENCES public.slack_conversation(org_id, conversation_id);

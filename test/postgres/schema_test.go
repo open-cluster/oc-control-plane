@@ -137,6 +137,10 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		`SELECT to_regclass('webhook_delivery') IS NOT NULL`,
 		`SELECT to_regclass('slack_message_work') IS NULL`,
 		`SELECT to_regclass('investigation_event') IS NULL`,
+		`SELECT is_nullable = 'NO' FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'slack_reply' AND column_name = 'execution_id'`,
+		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'slack_reply' AND column_name = 'investigation_id')`,
 		`SELECT to_regclass('conversation_message_assigned_idx') IS NULL`,
 		`SELECT to_regclass('webhook_job') IS NULL`,
 		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns

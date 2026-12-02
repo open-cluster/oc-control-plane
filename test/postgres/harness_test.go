@@ -179,8 +179,7 @@ func openTurnForTest(
 
 func seedAssignedTurn(ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM slack_reply WHERE org_id = $1 AND conversation_id = $2
-			AND investigation_id IS NULL`, org, id); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM slack_reply WHERE org_id = $1 AND conversation_id = $2`, org, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM agent_execution e USING conversation c

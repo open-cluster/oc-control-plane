@@ -45,7 +45,6 @@ func (p *Database) ClaimSlackReplies(
 			       SELECT org_id, reply_id
 			         FROM slack_reply
 			        WHERE status IN ($3, $1)
-			          AND execution_id IS NOT NULL
 			          AND next_attempt_at <= now()
 			          AND EXISTS (SELECT 1 FROM slack_conversation conversation JOIN integration
 			                       ON integration.org_id = conversation.org_id
