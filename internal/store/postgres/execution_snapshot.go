@@ -69,8 +69,9 @@ const chatSnapshotQuery = `
 const investigationSnapshotQuery = `
 	SELECT e.execution_id, CASE WHEN c.source = 'web' AND c.deleted_at IS NULL THEN c.conversation_id END,
 	       i.investigation_id,
-	       CASE i.status WHEN 2 THEN 'completed' WHEN 3 THEN 'failed' WHEN 4 THEN 'cancelled'
-	                     ELSE coalesce(` + snapshotExecutionStatus + `, 'queued') END,
+	       CASE WHEN e.execution_id IS NOT NULL THEN ` + snapshotExecutionStatus + `
+	            ELSE CASE i.status WHEN 2 THEN 'completed' WHEN 3 THEN 'failed' WHEN 4 THEN 'cancelled'
+	                               ELSE 'queued' END END,
 	       NULL::text, NULL::bigint, NULL::text, activity.tools, NULL::jsonb
 	  FROM investigation i
 	  LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id

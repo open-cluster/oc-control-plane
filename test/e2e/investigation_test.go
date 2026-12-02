@@ -176,11 +176,11 @@ func (h *harness) assertInvestigation(t *testing.T) {
 	var report investigation.Conclusion
 	h.await(t, "an investigation to cite its real Relay read", jobTimeout,
 		func(ctx context.Context) (bool, error) {
-			var status investigation.Status
+			var status string
 			var conclusion []byte
 			var runs int
 			err := h.truth.pool.QueryRow(ctx, `
-				SELECT investigation.status, investigation.conclusion,
+				SELECT execution.status, investigation.conclusion,
 				       count(tool.tool_run_id)
 				  FROM investigation
 				  JOIN agent_execution execution
@@ -189,15 +189,15 @@ func (h *harness) assertInvestigation(t *testing.T) {
 				  LEFT JOIN investigation_tool_run tool
 				    ON tool.org_id = execution.org_id AND tool.execution_id = execution.execution_id
 				 WHERE investigation.investigation_id = $1 AND investigation.org_id = $2
-				 GROUP BY investigation.investigation_id`, opened.ID, organization).
+				 GROUP BY investigation.investigation_id, execution.status`, opened.ID, organization).
 				Scan(&status, &conclusion, &runs)
 			if err != nil {
 				return false, err
 			}
-			if status == investigation.StatusFailed || status == investigation.StatusCancelled {
+			if status == "failed" || status == "cancelled" {
 				t.Fatalf("Investigation ended %s after %d Tool Runs\n%s", status, runs, h.diagnostics())
 			}
-			if status != investigation.StatusConcluded {
+			if status != "completed" {
 				return false, nil
 			}
 			if err := json.Unmarshal(conclusion, &report); err != nil || runs != 1 {

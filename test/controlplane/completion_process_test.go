@@ -102,8 +102,8 @@ func TestCompletionSurvivesProcessInterruption(t *testing.T) {
 			PERFORM pg_advisory_xact_lock(4867);
 			RETURN NEW;
 		END $$;
-		CREATE TRIGGER pause_completion BEFORE UPDATE OF status ON investigation
-		FOR EACH ROW WHEN (OLD.status = 1 AND NEW.status = 2)
+		CREATE TRIGGER pause_completion BEFORE UPDATE OF conclusion ON investigation
+		FOR EACH ROW WHEN (OLD.conclusion = '{}'::jsonb AND NEW.conclusion <> '{}'::jsonb)
 		EXECUTE FUNCTION pause_completion();
 		SELECT pg_advisory_lock(4867)`)
 	if err != nil {
@@ -142,14 +142,15 @@ func TestCompletionSurvivesProcessInterruption(t *testing.T) {
 		DROP TRIGGER pause_completion ON investigation; DROP FUNCTION pause_completion()`); err != nil {
 		t.Fatal(err)
 	}
-	var status int
+	var status string
 	var noEnding, noResult bool
-	if err := database.QueryRow(ctx, `SELECT status, concluded_at IS NULL, conclusion = '{}'::jsonb
-		FROM investigation WHERE investigation_id = $1 AND org_id = $2`, interrupted, surfaceOrg).
+	if err := database.QueryRow(ctx, `SELECT e.status, i.concluded_at IS NULL, i.conclusion = '{}'::jsonb
+		FROM investigation i JOIN agent_execution e USING (org_id, investigation_id)
+		WHERE i.investigation_id = $1 AND i.org_id = $2`, interrupted, surfaceOrg).
 		Scan(&status, &noEnding, &noResult); err != nil {
 		t.Fatal(err)
 	}
-	if status != 1 || !noEnding || !noResult {
+	if status != "running" || !noEnding || !noResult {
 		t.Fatal("interrupted transaction left a partial outcome")
 	}
 	if _, err := database.Exec(ctx, `UPDATE agent_execution SET lease_expires_at = clock_timestamp() - interval '1 second'

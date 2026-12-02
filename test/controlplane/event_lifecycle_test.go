@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
 
 func TestLiveEventStreamClosesWhenSessionAccessEnds(t *testing.T) {
@@ -58,12 +57,13 @@ func TestLiveEventStreamClosesWhenSessionAccessEnds(t *testing.T) {
 			case <-time.After(51 * time.Second):
 				t.Fatal("stream stayed open after access ended")
 			}
-			var status int16
-			if err := conn.QueryRow(t.Context(), `SELECT status FROM investigation WHERE investigation_id=$1`, turn).Scan(&status); err != nil {
+			var status string
+			if err := conn.QueryRow(t.Context(), `SELECT status FROM agent_execution
+				WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, turn).Scan(&status); err != nil {
 				t.Fatal(err)
 			}
-			if status != int16(investigation.StatusRunning) {
-				t.Fatalf("Investigation status = %d after stream closure", status)
+			if status != "running" {
+				t.Fatalf("Investigation execution status = %s after stream closure", status)
 			}
 			if test.name == "expiry" {
 				identity := &identityPlane{api: plane.api}

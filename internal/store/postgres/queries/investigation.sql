@@ -26,11 +26,18 @@ FOR SHARE;
 -- name: CountWaitingInvestigations :one
 SELECT count(*)
 FROM investigation i
-WHERE i.org_id = sqlc.arg(org_id) AND i.status = 1
-  AND NOT EXISTS (
-      SELECT 1 FROM agent_execution e
-      WHERE e.org_id = i.org_id AND e.investigation_id = i.investigation_id AND e.status = 'running'
-  );
+LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
+WHERE i.org_id = sqlc.arg(org_id)
+  AND ((e.execution_id IS NULL AND i.status = 1)
+       OR (e.status = 'queued' AND e.started_at IS NULL));
+
+-- name: InvestigationConversationHasPending :one
+SELECT EXISTS (
+    SELECT 1 FROM investigation i
+    LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
+    WHERE i.org_id = sqlc.arg(org_id) AND i.conversation_id = sqlc.arg(conversation_id)::uuid
+      AND ((e.execution_id IS NULL AND i.status = 1) OR e.status IN ('queued', 'running', 'needs_input'))
+);
 
 -- name: LockInvestigation :one
 SELECT 1
@@ -94,8 +101,19 @@ ORDER BY integration.name;
 
 -- name: FinishAgentInvestigation :execrows
 UPDATE investigation
-SET status = sqlc.arg(status), conclusion = sqlc.arg(conclusion),
-    error = sqlc.arg(error), concluded_at = now(),
+SET conclusion = sqlc.arg(conclusion), error = sqlc.arg(error), concluded_at = now(),
     spend_input_tokens = sqlc.arg(input_tokens), spend_output_tokens = sqlc.arg(output_tokens)
 WHERE org_id = sqlc.arg(org_id) AND investigation_id = sqlc.arg(investigation_id)
-  AND status = sqlc.arg(running_status)::smallint;
+  AND concluded_at IS NULL;
+
+-- name: RecordAgentInvestigationCancellation :one
+UPDATE investigation
+SET concluded_at = now()
+WHERE org_id = sqlc.arg(org_id) AND investigation_id = sqlc.arg(investigation_id)
+RETURNING concluded_at;
+
+-- name: CancelRetainedInvestigation :one
+UPDATE investigation
+SET status = 4, concluded_at = now(), cancel_requested_at = now()
+WHERE org_id = sqlc.arg(org_id) AND investigation_id = sqlc.arg(investigation_id) AND status = 1
+RETURNING concluded_at;

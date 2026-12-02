@@ -129,13 +129,15 @@ var (
 )
 
 var enumColumns = map[string]map[string][]int{
-	"LockChatTitleInput":           {"role": conversationRoleValues},
-	"CountWaitingInvestigations":   {"status": investigationStatusValues},
-	"CancelInvestigationRelayJobs": {"status": jobStatusValues},
-	"CancelIntegrationRelayJobs":   {"status": jobStatusValues},
-	"FailDisconnectedSlackReplies": {"status": slackReplyValues},
-	"relay_lease.go":               {"status": jobStatusValues},
-	"relay_result.go":              {"status": jobStatusValues},
+	"LockChatTitleInput":                  {"role": conversationRoleValues},
+	"CountWaitingInvestigations":          {"status": investigationStatusValues},
+	"InvestigationConversationHasPending": {"status": investigationStatusValues},
+	"CancelRetainedInvestigation":         {"status": investigationStatusValues},
+	"CancelInvestigationRelayJobs":        {"status": jobStatusValues},
+	"CancelIntegrationRelayJobs":          {"status": jobStatusValues},
+	"FailDisconnectedSlackReplies":        {"status": slackReplyValues},
+	"relay_lease.go":                      {"status": jobStatusValues},
+	"relay_result.go":                     {"status": jobStatusValues},
 	"relay_job.go": {"status": append(append([]int(nil), jobStatusValues...),
 		investigationStatusValues...)},
 	"relay_roster.go":       {"status": jobStatusValues},

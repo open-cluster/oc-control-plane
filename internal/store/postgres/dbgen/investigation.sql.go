@@ -32,14 +32,32 @@ func (q *Queries) CancelInvestigationRelayJobs(ctx context.Context, arg CancelIn
 	return err
 }
 
+const cancelRetainedInvestigation = `-- name: CancelRetainedInvestigation :one
+UPDATE investigation
+SET status = 4, concluded_at = now(), cancel_requested_at = now()
+WHERE org_id = $1 AND investigation_id = $2 AND status = 1
+RETURNING concluded_at
+`
+
+type CancelRetainedInvestigationParams struct {
+	OrgID           uuid.UUID
+	InvestigationID uuid.UUID
+}
+
+func (q *Queries) CancelRetainedInvestigation(ctx context.Context, arg CancelRetainedInvestigationParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, cancelRetainedInvestigation, arg.OrgID, arg.InvestigationID)
+	var concluded_at pgtype.Timestamptz
+	err := row.Scan(&concluded_at)
+	return concluded_at, err
+}
+
 const countWaitingInvestigations = `-- name: CountWaitingInvestigations :one
 SELECT count(*)
 FROM investigation i
-WHERE i.org_id = $1 AND i.status = 1
-  AND NOT EXISTS (
-      SELECT 1 FROM agent_execution e
-      WHERE e.org_id = i.org_id AND e.investigation_id = i.investigation_id AND e.status = 'running'
-  )
+LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
+WHERE i.org_id = $1
+  AND ((e.execution_id IS NULL AND i.status = 1)
+       OR (e.status = 'queued' AND e.started_at IS NULL))
 `
 
 func (q *Queries) CountWaitingInvestigations(ctx context.Context, orgID uuid.UUID) (int64, error) {
@@ -115,34 +133,29 @@ func (q *Queries) CreateManualInvestigation(ctx context.Context, arg CreateManua
 
 const finishAgentInvestigation = `-- name: FinishAgentInvestigation :execrows
 UPDATE investigation
-SET status = $1, conclusion = $2,
-    error = $3, concluded_at = now(),
-    spend_input_tokens = $4, spend_output_tokens = $5
-WHERE org_id = $6 AND investigation_id = $7
-  AND status = $8::smallint
+SET conclusion = $1, error = $2, concluded_at = now(),
+    spend_input_tokens = $3, spend_output_tokens = $4
+WHERE org_id = $5 AND investigation_id = $6
+  AND concluded_at IS NULL
 `
 
 type FinishAgentInvestigationParams struct {
-	Status          int16
 	Conclusion      []byte
 	Error           string
 	InputTokens     int64
 	OutputTokens    int64
 	OrgID           uuid.UUID
 	InvestigationID uuid.UUID
-	RunningStatus   int16
 }
 
 func (q *Queries) FinishAgentInvestigation(ctx context.Context, arg FinishAgentInvestigationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, finishAgentInvestigation,
-		arg.Status,
 		arg.Conclusion,
 		arg.Error,
 		arg.InputTokens,
 		arg.OutputTokens,
 		arg.OrgID,
 		arg.InvestigationID,
-		arg.RunningStatus,
 	)
 	if err != nil {
 		return 0, err
@@ -224,6 +237,27 @@ func (q *Queries) InvestigationCandidates(ctx context.Context, orgID uuid.UUID) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const investigationConversationHasPending = `-- name: InvestigationConversationHasPending :one
+SELECT EXISTS (
+    SELECT 1 FROM investigation i
+    LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
+    WHERE i.org_id = $1 AND i.conversation_id = $2::uuid
+      AND ((e.execution_id IS NULL AND i.status = 1) OR e.status IN ('queued', 'running', 'needs_input'))
+)
+`
+
+type InvestigationConversationHasPendingParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) InvestigationConversationHasPending(ctx context.Context, arg InvestigationConversationHasPendingParams) (bool, error) {
+	row := q.db.QueryRow(ctx, investigationConversationHasPending, arg.OrgID, arg.ConversationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const investigationTrigger = `-- name: InvestigationTrigger :one
@@ -372,4 +406,23 @@ type OpenAutomaticInvestigationsParams struct {
 func (q *Queries) OpenAutomaticInvestigations(ctx context.Context, arg OpenAutomaticInvestigationsParams) error {
 	_, err := q.db.Exec(ctx, openAutomaticInvestigations, arg.WindowLeadMicros, arg.OrgID, arg.IncidentIds)
 	return err
+}
+
+const recordAgentInvestigationCancellation = `-- name: RecordAgentInvestigationCancellation :one
+UPDATE investigation
+SET concluded_at = now()
+WHERE org_id = $1 AND investigation_id = $2
+RETURNING concluded_at
+`
+
+type RecordAgentInvestigationCancellationParams struct {
+	OrgID           uuid.UUID
+	InvestigationID uuid.UUID
+}
+
+func (q *Queries) RecordAgentInvestigationCancellation(ctx context.Context, arg RecordAgentInvestigationCancellationParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, recordAgentInvestigationCancellation, arg.OrgID, arg.InvestigationID)
+	var concluded_at pgtype.Timestamptz
+	err := row.Scan(&concluded_at)
+	return concluded_at, err
 }

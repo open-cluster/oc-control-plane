@@ -241,9 +241,7 @@ func queueAgentChat(ctx context.Context, queries *dbgen.Queries, org, conversati
 
 const agentExecutionEligible = `
 	AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
-	AND (e.investigation_id IS NULL OR EXISTS (SELECT 1 FROM investigation owner
-	      WHERE owner.org_id = e.org_id AND owner.investigation_id = e.investigation_id
-	        AND owner.status = 1))
+
 	AND NOT EXISTS (
 	    SELECT 1 FROM agent_execution head
 	     WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
@@ -570,7 +568,6 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 	status executionstate.Status, conclusion *investigation.Conclusion, usage investigation.Usage,
 ) error {
 	queries := p.queries.WithTx(tx)
-	ended := investigation.StatusFailed
 	reason := "agent reply failed"
 	result := []byte("{}")
 	if status == executionstate.Completed {
@@ -590,17 +587,16 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 		if err != nil {
 			return err
 		}
-		ended, reason, result = investigation.StatusConcluded, "", encoded
+		reason, result = "", encoded
 	}
 	updated, err := queries.FinishAgentInvestigation(ctx, dbgen.FinishAgentInvestigationParams{
 		OrgID:           org,
 		InvestigationID: execution.InvestigationID,
-		Status:          int16(ended),
-		Conclusion:      result,
-		Error:           reason,
-		InputTokens:     usage.InputTokens,
-		OutputTokens:    usage.OutputTokens,
-		RunningStatus:   int16(investigation.StatusRunning),
+
+		Conclusion:   result,
+		Error:        reason,
+		InputTokens:  usage.InputTokens,
+		OutputTokens: usage.OutputTokens,
 	})
 	if err != nil {
 		return err

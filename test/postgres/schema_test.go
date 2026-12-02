@@ -2,12 +2,16 @@ package storage_test
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
 
 func TestOrganizationAuditRetentionUsesOrganizationValue(t *testing.T) {
@@ -51,8 +55,8 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(applied, []string{"0001_initial"}) {
-		t.Fatalf("fresh migration applied %v, want the current-schema baseline alone", applied)
+	if !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle"}) {
+		t.Fatalf("fresh migration applied %v, want the current migration history", applied)
 	}
 	if applied, err := migrateTestDatabase(database, ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("repeated migration applied %v: %v", applied, err)
@@ -220,6 +224,58 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	}
 }
 
+func TestLifecycleMigrationPreservesRetainedInvestigationWithoutExecution(t *testing.T) {
+	ctx := t.Context()
+	dsn := postgresDSN(t)
+	baseline, err := os.ReadFile("../../internal/migration/migrations/0001_initial.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close(ctx) }()
+	if _, err := connection.Exec(ctx, string(baseline)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(ctx, `
+		CREATE TABLE schema_migration (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+		INSERT INTO schema_migration (version) VALUES ('0001_initial');`); err != nil {
+		t.Fatal(err)
+	}
+	org, retained, current, work := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if _, err := connection.Exec(ctx, `INSERT INTO organization (org_id, display_name) VALUES ($1, 'Retained reports')`, org); err != nil {
+		t.Fatal(err)
+	}
+	const summary = "The retained report remains readable."
+	if _, err := connection.Exec(ctx, `
+		INSERT INTO investigation (org_id, investigation_id, subject, window_from, window_until, status, concluded_at, conclusion)
+		VALUES ($1, $2, 'Retained report', now() - interval '1 minute', now(), 2, now(), jsonb_build_object('summary', $4::text)),
+		       ($1, $3, 'Current work', now() - interval '1 minute', now(), 1, NULL, '{}'::jsonb)`,
+		org, retained, current, summary); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(ctx, `
+		INSERT INTO agent_execution (org_id, execution_id, investigation_id) VALUES ($1, $2, $3)`,
+		org, work, current); err != nil {
+		t.Fatal(err)
+	}
+	database := openDatabaseForTest(t, dsn)
+	applied, err := migrateTestDatabase(database, ctx)
+	if err != nil || !reflect.DeepEqual(applied, []string{"0002_investigation_lifecycle"}) {
+		t.Fatalf("forward migration = %v: %v", applied, err)
+	}
+	report, err := database.Investigation(ctx, org, retained)
+	if err != nil || report.Status != investigation.StatusConcluded || report.Conclusion.Summary != summary {
+		t.Fatalf("retained Investigation = %+v: %v", report, err)
+	}
+	owner, claim, err := database.ClaimNextAgentExecution(ctx, time.Minute)
+	if err != nil || owner != org || claim.ID != work {
+		t.Fatalf("current execution was not claimable after migration: %+v: %v", claim, err)
+	}
+}
+
 func TestUnrecognizedMigrationLedgerIsRefusedWithoutMutation(t *testing.T) {
 	for _, version := range []string{"0001_current_schema", "0025_schema_baseline", "9999_unknown"} {
 		t.Run(version, func(t *testing.T) {
@@ -372,7 +428,7 @@ func TestBaselineFailureRollsBackCompletely(t *testing.T) {
 	if _, err := connection.Exec(ctx, `DROP TRIGGER reject_migration_commit ON public.schema_migration`); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, []string{"0001_initial"}) {
+	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle"}) {
 		t.Fatalf("retry after failed migration = %v, %v", applied, err)
 	}
 }

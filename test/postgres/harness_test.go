@@ -167,13 +167,14 @@ func openTurnForTest(
 	if err := seedAssignedTurn(ctx, pool, organization, conversationID); err != nil {
 		return investigation.Investigation{}, false, err
 	}
-	var turn investigation.Investigation
-	var status investigation.Status
-	err = pool.QueryRow(ctx, `SELECT investigation_id, status, created_at
+	var id uuid.UUID
+	err = pool.QueryRow(ctx, `SELECT investigation_id
 		FROM investigation WHERE org_id = $1 AND conversation_id = $2
-		ORDER BY created_at DESC, investigation_id DESC LIMIT 1`, organization, conversationID).Scan(
-		&turn.ID, &status, &turn.CreatedAt)
-	turn.Status = status
+		ORDER BY created_at DESC, investigation_id DESC LIMIT 1`, organization, conversationID).Scan(&id)
+	if err != nil {
+		return investigation.Investigation{}, false, err
+	}
+	turn, err := database.Investigation(ctx, organization, id)
 	return turn, err == nil, err
 }
 
