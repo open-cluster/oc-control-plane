@@ -3,7 +3,7 @@ GOVULNCHECK_VERSION := v1.1.4
 GOLICENSES_VERSION := v2.0.1
 GITLEAKS_VERSION := v8.30.1
 SQLC_VERSION := v1.31.1
-SQLC_OUTPUT := internal/store/postgres/internal/dbgen
+SQLC_OUTPUT := internal/store/postgres/dbgen
 
 .PHONY: tools release-tools lint openapi docs sqlc-generate sqlc-check build test test-short test-postgres vuln licenses secrets-current secrets-history deploy-verify check release-check verify
 
