@@ -3,6 +3,7 @@ package ai
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"slices"
 	"strings"
