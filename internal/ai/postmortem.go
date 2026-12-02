@@ -5,7 +5,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"slices"
 	"strings"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
 
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
 
@@ -31,19 +29,11 @@ type postmortemSnapshot struct {
 	Alerts      []postmortem.AlertEvent `json:"alerts"`
 	Testimony   []postmortem.Message    `json:"testimony"`
 	ProvidedBy  string                  `json:"humanInputAuthor"`
-	Conclusions []postmortemAssessment  `json:"conclusions"`
 	Facts       postmortem.Postmortem   `json:"approvedFacts"`
-}
-
-type postmortemAssessment struct {
-	InvestigationID uuid.UUID                      `json:"investigationId"`
-	Status          investigation.ConclusionStatus `json:"status"`
 }
 
 type postmortemNarrative struct {
 	ExecutiveSummary    string                      `json:"executiveSummary"`
-	RootCauses          []postmortem.CitedStatement `json:"rootCauses"`
-	ContributingFactors []postmortem.CitedStatement `json:"contributingFactors"`
 	OpenQuestions       []string                    `json:"openQuestions"`
 }
 
@@ -62,15 +52,6 @@ func PostmortemDraft(chat model.ChatModel, modelSecret string) postmortem.DraftG
 			Testimony:   input.Messages,
 			ProvidedBy:  author,
 			Facts:       draft,
-		}
-		for _, result := range input.Results {
-			switch result.Conclusion.Status {
-			case investigation.SupportedExplanation, investigation.Inconclusive:
-				snapshot.Conclusions = append(snapshot.Conclusions, postmortemAssessment{
-					InvestigationID: result.InvestigationID,
-					Status:          result.Conclusion.Status,
-				})
-			}
 		}
 		encoded, err := json.Marshal(snapshot)
 		if err != nil {
@@ -110,50 +91,27 @@ func applyPostmortemNarrative(
 	summary := strings.TrimSpace(narrative.ExecutiveSummary)
 	if summary == "" || len(summary) > 2048 ||
 		draft.ExecutiveSummary == postmortem.NeedsHumanInput && summary != draft.ExecutiveSummary ||
-		!keepsCitedStatements(draft.RootCauses, narrative.RootCauses) ||
-		!keepsCitedStatements(draft.ContributingFactors, narrative.ContributingFactors) ||
 		narrative.OpenQuestions == nil || len(narrative.OpenQuestions) > 8 {
 		return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 	}
 	draft.ExecutiveSummary = summary
-	if len(narrative.RootCauses) > 0 {
-		draft.RootCauses = narrative.RootCauses
-	}
-	if len(narrative.ContributingFactors) > 0 {
-		draft.ContributingFactors = narrative.ContributingFactors
-	}
 	for _, question := range narrative.OpenQuestions {
 		question = strings.TrimSpace(question)
 		if len(question) < 2 || len(question) > 512 || !strings.HasSuffix(question, "?") {
 			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 		}
-		if !slices.Contains(draft.OpenQuestions, question) {
+		if !containsQuestion(draft.OpenQuestions, question) {
 			draft.OpenQuestions = append(draft.OpenQuestions, question)
 		}
 	}
 	return draft, nil
 }
 
-func keepsCitedStatements(approved, proposed []postmortem.CitedStatement) bool {
-	if proposed == nil {
-		return false
-	}
-	if len(approved) == 1 && approved[0].Statement == postmortem.NeedsHumanInput && len(approved[0].EvidenceRefs) == 0 {
-		return len(proposed) == 0
-	}
-	if len(approved) != len(proposed) {
-		return false
-	}
-	unmatched := slices.Clone(approved)
-	for _, item := range proposed {
-		index := slices.IndexFunc(unmatched, func(source postmortem.CitedStatement) bool {
-			return item.Statement == source.Statement && item.InvestigationID == source.InvestigationID &&
-				slices.Equal(item.EvidenceRefs, source.EvidenceRefs)
-		})
-		if index < 0 {
-			return false
+func containsQuestion(questions []string, question string) bool {
+	for _, existing := range questions {
+		if existing == question {
+			return true
 		}
-		unmatched = slices.Delete(unmatched, index, index+1)
 	}
-	return true
+	return false
 }
