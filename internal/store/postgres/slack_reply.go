@@ -8,10 +8,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 const (
@@ -21,12 +22,12 @@ const (
 	SlackReplyFailed     = 4
 )
 
-func queueSlackChat(ctx context.Context, queries *dbgen2.Queries, org, conversationID uuid.UUID, sequence int64) error {
+func queueSlackChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64) error {
 	chat, err := queueAgentChat(ctx, queries, org, conversationID, sequence)
 	if err != nil {
 		return err
 	}
-	return queries.QueueSlackReply(ctx, dbgen2.QueueSlackReplyParams{
+	return queries.QueueSlackReply(ctx, dbgen.QueueSlackReplyParams{
 		OrgID: org, ReplyID: chat.ID, ConversationID: conversationID,
 	})
 }

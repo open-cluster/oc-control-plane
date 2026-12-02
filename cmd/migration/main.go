@@ -8,7 +8,7 @@ import (
 	"syscall"
 
 	"github.com/open-cluster/oc-control-plane/internal/config"
-	"github.com/open-cluster/oc-control-plane/internal/store/migration"
+	"github.com/open-cluster/oc-control-plane/internal/migration"
 )
 
 func main() {

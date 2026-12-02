@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/open-cluster/oc-control-plane/internal/audit"
+	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 )
 
 var ErrEnrolmentRefused = errors.New("relay enrolment refused")
@@ -199,4 +203,31 @@ func (p *Database) VerifyRelayCredential(
 		return false, fmt.Errorf("verifying relay credential: %w", err)
 	}
 	return matches, nil
+}
+
+func (p *Database) IssueOperatorBootstrapToken(
+	ctx context.Context, principal authz.Principal, organization uuid.UUID,
+	tokenDigest []byte, expiresAt time.Time,
+) error {
+	if principal.Organization() != organization {
+		return ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		if _, err := transaction.Exec(ctx, `
+				INSERT INTO relay_bootstrap_token (bootstrap_digest, org_id, expires_at)
+				VALUES ($1, $2, $3)`,
+			tokenDigest, organization, expiresAt); err != nil {
+			return fmt.Errorf("issuing a bootstrap token: %w", err)
+		}
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionRelayBootstrapIssued,
+			audit.Target{Kind: audit.TargetRelay, ID: "bootstrap-token"}, audit.Detail{
+				"expiresAt": expiresAt.UTC().Format(time.RFC3339),
+				"effect": "a single-use relay enrolment token was issued and shown once; " +
+					"it cannot be read back",
+			})
+	})
 }

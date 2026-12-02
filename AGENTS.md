@@ -31,7 +31,7 @@ listeners; nothing mocks the database.
 ## Boundaries the build enforces
 
 - `internal/store/postgres` owns runtime database queries. Every tenant-owned query keeps Organization explicit and
-  predicates on `org_id`. `internal/store/migration` owns schema migrations and the read-only compatibility check.
+  predicates on `org_id`. `internal/migration` owns schema migrations and the read-only compatibility check.
 - `internal/app` assembles dependencies and supervises the process. `internal/server` owns the HTTP listener,
   timeouts, and shutdown; it accepts an assembled handler and imports no application packages.
 - The integrations core imports no provider; only `internal/app` assembles the catalog. No switch over integration types

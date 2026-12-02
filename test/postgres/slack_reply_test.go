@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
@@ -31,7 +33,7 @@ func completeSlackChat(t *testing.T, database *storage.Database, org uuid.UUID) 
 	if err != nil || claimed.ConversationID != accepted.Conversation || claimed.InvestigationID != uuid.Nil {
 		t.Fatalf("native Chat claim = %+v: %v", claimed, err)
 	}
-	if err := database.FinishAgentExecution(ctx, org, claimed, storage.AgentExecutionCompleted, "Committed reply", nil,
+	if err := database.FinishAgentExecution(ctx, org, claimed, execution.Completed, "Committed reply", nil,
 		investigation.Usage{}); err != nil {
 		t.Fatal(err)
 	}

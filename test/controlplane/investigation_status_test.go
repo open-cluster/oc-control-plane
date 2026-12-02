@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
@@ -58,7 +59,7 @@ func TestInvestigationStatusFollowsTheExecutionLeaseThroughRecovery(t *testing.T
 		t.Fatalf("recovery = %+v: %v", resumed, err)
 	}
 	assertStatus("running")
-	if err := database.FinishAgentExecution(ctx, org, resumed, storage.AgentExecutionFailed, "", nil, investigation.Usage{}); err != nil {
+	if err := database.FinishAgentExecution(ctx, org, resumed, execution.Failed, "", nil, investigation.Usage{}); err != nil {
 		t.Fatal(err)
 	}
 	assertStatus("failed")

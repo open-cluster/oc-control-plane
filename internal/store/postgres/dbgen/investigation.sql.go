@@ -113,6 +113,43 @@ func (q *Queries) CreateManualInvestigation(ctx context.Context, arg CreateManua
 	return i, err
 }
 
+const finishAgentInvestigation = `-- name: FinishAgentInvestigation :execrows
+UPDATE investigation
+SET status = $1, conclusion = $2,
+    error = $3, concluded_at = now(),
+    spend_input_tokens = $4, spend_output_tokens = $5
+WHERE org_id = $6 AND investigation_id = $7
+  AND status = $8::smallint
+`
+
+type FinishAgentInvestigationParams struct {
+	Status          int16
+	Conclusion      []byte
+	Error           string
+	InputTokens     int64
+	OutputTokens    int64
+	OrgID           uuid.UUID
+	InvestigationID uuid.UUID
+	RunningStatus   int16
+}
+
+func (q *Queries) FinishAgentInvestigation(ctx context.Context, arg FinishAgentInvestigationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishAgentInvestigation,
+		arg.Status,
+		arg.Conclusion,
+		arg.Error,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.OrgID,
+		arg.InvestigationID,
+		arg.RunningStatus,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const investigationAgentInput = `-- name: InvestigationAgentInput :one
 SELECT subject, incident_id
 FROM investigation

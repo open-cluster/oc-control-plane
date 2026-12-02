@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -17,6 +16,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var _ postmortem.Store = (*Database)(nil)
@@ -42,7 +42,7 @@ func (p *Database) GenerationInput(
 	if err != nil {
 		return postmortem.GenerationInput{}, err
 	}
-	record, err := p.queries.PostmortemIncident(ctx, dbgen2.PostmortemIncidentParams{
+	record, err := p.queries.PostmortemIncident(ctx, dbgen.PostmortemIncidentParams{
 		OrgID: organization, IncidentID: incidentID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -259,7 +259,7 @@ func (p *Database) CreateDraft(
 			return err
 		}
 		queries := p.queries.WithTx(tx)
-		row, err := queries.CreatePostmortemDraft(ctx, dbgen2.CreatePostmortemDraftParams{
+		row, err := queries.CreatePostmortemDraft(ctx, dbgen.CreatePostmortemDraftParams{
 			OrgID: organization, IncidentID: draft.IncidentID, Status: string(postmortem.StatusDraft), Document: document,
 		})
 		if isUniqueViolation(err, "postmortem_pkey") {
@@ -444,7 +444,7 @@ func (p *Database) Review(
 }
 
 func scanPostmortem(row pgx.Row) (postmortem.Postmortem, error) {
-	var stored dbgen2.Postmortem
+	var stored dbgen.Postmortem
 	if err := row.Scan(&stored.IncidentID, &stored.Status, &stored.Revision, &stored.Document,
 		&stored.CreatedAt, &stored.UpdatedAt, &stored.ReviewedAt, &stored.ReviewedByUserID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -455,7 +455,7 @@ func scanPostmortem(row pgx.Row) (postmortem.Postmortem, error) {
 	return postmortemFromRow(stored)
 }
 
-func postmortemFromRow(row dbgen2.Postmortem) (postmortem.Postmortem, error) {
+func postmortemFromRow(row dbgen.Postmortem) (postmortem.Postmortem, error) {
 	if err := checkFiniteTimestamps(row.ReviewedAt); err != nil {
 		return postmortem.Postmortem{}, fmt.Errorf("reading Postmortem review time: %w", err)
 	}

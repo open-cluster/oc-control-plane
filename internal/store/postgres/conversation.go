@@ -8,10 +8,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var _ conversation.Store = (*Database)(nil)
@@ -30,7 +31,7 @@ func (p *Database) OpenConversation(
 	var result conversation.Conversation
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		opened, err := queries.OpenConversation(ctx, dbgen2.OpenConversationParams{
+		opened, err := queries.OpenConversation(ctx, dbgen.OpenConversationParams{
 			ConversationID: uuid.New(),
 			OrgID:          organization,
 			IncidentID:     pgtype.UUID{Bytes: wanted.IncidentID, Valid: wanted.IncidentID != uuid.Nil},
@@ -44,7 +45,7 @@ func (p *Database) OpenConversation(
 		if err != nil {
 			return fmt.Errorf("opening a conversation: %w", err)
 		}
-		result = conversationFromRow(dbgen2.WebConversationRow(opened))
+		result = conversationFromRow(dbgen.WebConversationRow(opened))
 		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationOpened,
 			audit.Target{Kind: audit.TargetConversation, ID: result.ID.String()}, nil)
 	})
@@ -58,7 +59,7 @@ func (p *Database) WebConversation(ctx context.Context, org, id uuid.UUID) (conv
 	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
 		return conversation.Conversation{}, err
 	}
-	found, err := p.queries.WebConversation(ctx, dbgen2.WebConversationParams{
+	found, err := p.queries.WebConversation(ctx, dbgen.WebConversationParams{
 		OrgID: org, ConversationID: id,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -70,7 +71,7 @@ func (p *Database) WebConversation(ctx context.Context, org, id uuid.UUID) (conv
 	return conversationFromRow(found), nil
 }
 
-func conversationFromRow(row dbgen2.WebConversationRow) conversation.Conversation {
+func conversationFromRow(row dbgen.WebConversationRow) conversation.Conversation {
 	return conversation.Conversation{
 		ID: row.ConversationID, IncidentID: uuid.UUID(row.IncidentID.Bytes),
 		Source: conversation.Source(row.Source), Title: row.Title, CreatedBy: row.CreatedBy,
@@ -172,7 +173,7 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		_, err := queries.LockWebConversation(ctx, dbgen2.LockWebConversationParams{
+		_, err := queries.LockWebConversation(ctx, dbgen.LockWebConversationParams{
 			OrgID: org, ConversationID: id,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -181,7 +182,7 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 		if err != nil {
 			return err
 		}
-		executions, err := queries.ListRevocableConversationExecutions(ctx, dbgen2.ListRevocableConversationExecutionsParams{
+		executions, err := queries.ListRevocableConversationExecutions(ctx, dbgen.ListRevocableConversationExecutionsParams{
 			OrgID: org, ConversationID: id,
 		})
 		if err != nil {
@@ -192,23 +193,23 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 				return err
 			}
 		}
-		if err := queries.DeleteConversationCheckpoints(ctx, dbgen2.DeleteConversationCheckpointsParams{
+		if err := queries.DeleteConversationCheckpoints(ctx, dbgen.DeleteConversationCheckpointsParams{
 			OrgID: org, ConversationID: id,
 		}); err != nil {
 			return err
 		}
-		if err := queries.ClearConversationPendingInput(ctx, dbgen2.ClearConversationPendingInputParams{
+		if err := queries.ClearConversationPendingInput(ctx, dbgen.ClearConversationPendingInputParams{
 			OrgID: org, ConversationID: id,
 		}); err != nil {
 			return err
 		}
 		// Execution and Tool Run foreign keys retain the Message identities.
-		if err := queries.RedactConversationMessages(ctx, dbgen2.RedactConversationMessagesParams{
+		if err := queries.RedactConversationMessages(ctx, dbgen.RedactConversationMessagesParams{
 			OrgID: org, ConversationID: id,
 		}); err != nil {
 			return err
 		}
-		if err := queries.SoftDeleteConversation(ctx, dbgen2.SoftDeleteConversationParams{
+		if err := queries.SoftDeleteConversation(ctx, dbgen.SoftDeleteConversationParams{
 			OrgID: org, ConversationID: id,
 		}); err != nil {
 			return err
@@ -229,7 +230,7 @@ func (p *Database) RenameConversation(ctx context.Context, principal authz.Princ
 	var result conversation.Conversation
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		found, err := queries.RenameConversation(ctx, dbgen2.RenameConversationParams{
+		found, err := queries.RenameConversation(ctx, dbgen.RenameConversationParams{
 			OrgID: org, ConversationID: id, Title: title,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -238,7 +239,7 @@ func (p *Database) RenameConversation(ctx context.Context, principal authz.Princ
 		if err != nil {
 			return err
 		}
-		result = conversationFromRow(dbgen2.WebConversationRow(found))
+		result = conversationFromRow(dbgen.WebConversationRow(found))
 		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationRenamed,
 			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
 	})
@@ -250,7 +251,7 @@ func (p *Database) RenameConversation(ctx context.Context, principal authz.Princ
 
 func (p *Database) setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, sequence int64) (string, error) {
 	queries := p.queries.WithTx(tx)
-	text, err := queries.ChatFallbackMessage(ctx, dbgen2.ChatFallbackMessageParams{
+	text, err := queries.ChatFallbackMessage(ctx, dbgen.ChatFallbackMessageParams{
 		OrgID: org, ConversationID: id, MessageSequence: sequence,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -263,7 +264,7 @@ func (p *Database) setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id 
 	if fallback == "" {
 		fallback = "New conversation"
 	}
-	return fallback, queries.SetAutomaticChatTitle(ctx, dbgen2.SetAutomaticChatTitleParams{
+	return fallback, queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
 		OrgID: org, ConversationID: id, Title: fallback,
 	})
 }
@@ -272,7 +273,7 @@ func (p *Database) ChatTitleIsCurrent(ctx context.Context, org, id uuid.UUID, fa
 	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
 		return false, err
 	}
-	return p.queries.ChatTitleIsCurrent(ctx, dbgen2.ChatTitleIsCurrentParams{
+	return p.queries.ChatTitleIsCurrent(ctx, dbgen.ChatTitleIsCurrentParams{
 		OrgID: org, ConversationID: id, Fallback: fallback,
 	})
 }
@@ -281,20 +282,20 @@ func (p *Database) SetAutomaticChatTitle(ctx context.Context, org, id uuid.UUID,
 	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
 		return err
 	}
-	return p.queries.SetAutomaticChatTitle(ctx, dbgen2.SetAutomaticChatTitleParams{
+	return p.queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
 		OrgID: org, ConversationID: id, Fallback: fallback, Title: title,
 	})
 }
 
 func insertConversationMessage(
-	ctx context.Context, queries *dbgen2.Queries, organization, id uuid.UUID,
+	ctx context.Context, queries *dbgen.Queries, organization, id uuid.UUID,
 	input conversation.NewMessage, window conversation.Window, clientMessageID *uuid.UUID, providerMessageID string,
 ) (conversation.Message, error) {
 	var clientID pgtype.UUID
 	if clientMessageID != nil {
 		clientID = pgtype.UUID{Bytes: *clientMessageID, Valid: true}
 	}
-	row, err := queries.InsertConversationMessage(ctx, dbgen2.InsertConversationMessageParams{
+	row, err := queries.InsertConversationMessage(ctx, dbgen.InsertConversationMessageParams{
 		OrgID: organization, ConversationID: id, Role: int16(input.Role),
 		AuthorID: input.AuthorID, AuthorName: input.AuthorName, Text: input.Text,
 		WindowFrom:      pgtype.Timestamptz{Time: window.From, Valid: true},
@@ -304,15 +305,15 @@ func insertConversationMessage(
 	if err != nil {
 		return conversation.Message{}, fmt.Errorf("appending a Message: %w", err)
 	}
-	if err := queries.TouchConversation(ctx, dbgen2.TouchConversationParams{
+	if err := queries.TouchConversation(ctx, dbgen.TouchConversationParams{
 		OrgID: organization, ConversationID: id,
 	}); err != nil {
 		return conversation.Message{}, fmt.Errorf("stamping a Conversation: %w", err)
 	}
-	return conversationMessageFromRow(dbgen2.AcceptedConversationMessageRow(row)), nil
+	return conversationMessageFromRow(dbgen.AcceptedConversationMessageRow(row)), nil
 }
 
-func conversationMessageFromRow(row dbgen2.AcceptedConversationMessageRow) conversation.Message {
+func conversationMessageFromRow(row dbgen.AcceptedConversationMessageRow) conversation.Message {
 	return conversation.Message{
 		Sequence: row.Sequence, Role: conversation.Role(row.Role), AuthorID: row.AuthorID, AuthorName: row.AuthorName,
 		Text: row.Text, SourceReference: row.SourceReference, InvestigationID: uuid.UUID(row.InvestigationID.Bytes),
@@ -323,7 +324,7 @@ func conversationMessageFromRow(row dbgen2.AcceptedConversationMessageRow) conve
 func (p *Database) lockConversation(
 	ctx context.Context, tx pgx.Tx, organization uuid.UUID, id uuid.UUID,
 ) error {
-	_, err := p.queries.WithTx(tx).LockConversation(ctx, dbgen2.LockConversationParams{
+	_, err := p.queries.WithTx(tx).LockConversation(ctx, dbgen.LockConversationParams{
 		OrgID: organization, ConversationID: id,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -336,7 +337,7 @@ func (p *Database) lockConversation(
 }
 
 func scanConversation(row pgx.Row) (conversation.Conversation, error) {
-	var found dbgen2.WebConversationRow
+	var found dbgen.WebConversationRow
 	if err := row.Scan(&found.ConversationID, &found.IncidentID, &found.Source, &found.Title,
 		&found.CreatedBy, &found.CreatedAt, &found.LastActivityAt); err != nil {
 		return conversation.Conversation{}, err
@@ -346,14 +347,14 @@ func scanConversation(row pgx.Row) (conversation.Conversation, error) {
 
 const maxQueuedMessages = 100
 
-func lockOrganizationAdmissions(ctx context.Context, queries *dbgen2.Queries, org uuid.UUID) error {
+func lockOrganizationAdmissions(ctx context.Context, queries *dbgen.Queries, org uuid.UUID) error {
 	if err := queries.LockOrganizationAdmissions(ctx, org); err != nil {
 		return fmt.Errorf("locking Organization work admission: %w", err)
 	}
 	return nil
 }
 
-func checkConversationQueueCapacity(ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID) error {
+func checkConversationQueueCapacity(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID) error {
 	queued, err := queries.CountQueuedConversationExecutions(ctx, organization)
 	if err != nil {
 		return fmt.Errorf("counting queued Messages: %w", err)

@@ -20,7 +20,7 @@ const moduleRoot = "../.."
 func TestBaselineUsesChangesVocabulary(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(moduleRoot, "internal", "store", "migration", "migrations", "0001_initial.sql")
+	path := filepath.Join(moduleRoot, "internal", "migration", "migrations", "0001_initial.sql")
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestOnlyStorageImportsTheDatabaseDriver(t *testing.T) {
 	allowed := map[string]bool{
 		"internal/store/postgres/dbgen": true,
 		"internal/store/postgres":       true,
-		"internal/store/migration":      true,
+		"internal/migration":            true,
 		"test/architecture":             true,
 	}
 

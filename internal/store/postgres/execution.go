@@ -12,12 +12,14 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var (
@@ -27,22 +29,13 @@ var (
 	ErrClientMessageConflict     = conversation.ErrClientMessageConflict
 )
 
-type AgentExecutionStatus string
-
-const (
-	AgentExecutionNeedsInput AgentExecutionStatus = "needs_input"
-	AgentExecutionCompleted  AgentExecutionStatus = "completed"
-	AgentExecutionFailed     AgentExecutionStatus = "failed"
-	AgentExecutionCancelled  AgentExecutionStatus = "cancelled"
-)
-
 type AgentExecution struct {
 	ID                   uuid.UUID
 	ConversationID       uuid.UUID
 	InvestigationID      uuid.UUID
 	MessageSequence      int64
 	ReplyMessageSequence int64
-	Status               AgentExecutionStatus
+	Status               executionstate.Status
 	LeaseToken           uuid.UUID
 	LeaseExpiresAt       *time.Time
 	StartedAt            *time.Time
@@ -124,7 +117,7 @@ func (p *Database) AdmitConversationMessage(
 	return conversation.AcceptedMessage{
 		Message:     execution.acceptedMessage,
 		ExecutionID: execution.ID,
-		Status:      string(execution.Status),
+		Status:      execution.Status,
 	}, nil
 }
 
@@ -136,7 +129,7 @@ func (p *Database) admitAgentChat(
 	if err := lockOrganizationAdmissions(ctx, queries, organization); err != nil {
 		return AgentExecution{}, err
 	}
-	admittedAt, err := queries.LockWebChatAdmission(ctx, dbgen2.LockWebChatAdmissionParams{
+	admittedAt, err := queries.LockWebChatAdmission(ctx, dbgen.LockWebChatAdmissionParams{
 		OrgID: organization, ConversationID: conversationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -172,8 +165,10 @@ func (p *Database) admitAgentChat(
 		if !identical {
 			return AgentExecution{}, ErrClientMessageConflict
 		}
-		row, err := queries.AcceptedConversationMessage(ctx, dbgen2.AcceptedConversationMessageParams{
-			OrgID: organization, ConversationID: conversationID, MessageSequence: prior.MessageSequence,
+		row, err := queries.AcceptedConversationMessage(ctx, dbgen.AcceptedConversationMessageParams{
+			OrgID:           organization,
+			ConversationID:  conversationID,
+			MessageSequence: prior.MessageSequence,
 		})
 		if err == nil {
 			prior.acceptedMessage = conversationMessageFromRow(row)
@@ -217,15 +212,21 @@ func (p *Database) admitAgentChat(
 	return execution, nil
 }
 
-func queueAgentChat(ctx context.Context, queries *dbgen2.Queries, org, conversationID uuid.UUID, sequence int64) (AgentExecution, error) {
-	row, err := queries.QueueChatExecution(ctx, dbgen2.QueueChatExecutionParams{
-		OrgID: org, ConversationID: conversationID, ExecutionID: uuid.New(), MessageSequence: sequence,
+func queueAgentChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64) (AgentExecution, error) {
+	row, err := queries.QueueChatExecution(ctx, dbgen.QueueChatExecutionParams{
+		OrgID:           org,
+		ConversationID:  conversationID,
+		ExecutionID:     uuid.New(),
+		MessageSequence: sequence,
 	})
 	if err != nil {
 		return AgentExecution{}, fmt.Errorf("creating Chat execution: %w", err)
 	}
 	return AgentExecution{
-		ID: row.ExecutionID, ConversationID: conversationID, MessageSequence: sequence, Status: AgentExecutionStatus(row.Status),
+		ID:              row.ExecutionID,
+		ConversationID:  conversationID,
+		MessageSequence: sequence,
+		Status:          executionstate.Status(row.Status),
 	}, nil
 }
 
@@ -275,7 +276,7 @@ func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Du
 	if err != nil {
 		return uuid.Nil, AgentExecution{}, fmt.Errorf("claiming the next agent execution: %w", err)
 	}
-	if execution.Status == AgentExecutionFailed {
+	if execution.Status == executionstate.Failed {
 		return uuid.Nil, AgentExecution{}, ErrAgentExecutionUnavailable
 	}
 	return organization, execution, nil
@@ -293,7 +294,7 @@ func (p *Database) ClaimAgentExecution(
 	}
 	var execution AgentExecution
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		owner, err := p.queries.WithTx(tx).AgentExecutionOwner(ctx, dbgen2.AgentExecutionOwnerParams{
+		owner, err := p.queries.WithTx(tx).AgentExecutionOwner(ctx, dbgen.AgentExecutionOwnerParams{
 			OrgID: organization, ExecutionID: id,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -315,7 +316,7 @@ func (p *Database) ClaimAgentExecution(
 	if err != nil {
 		return AgentExecution{}, fmt.Errorf("claiming an agent execution: %w", err)
 	}
-	if execution.Status == AgentExecutionFailed {
+	if execution.Status == executionstate.Failed {
 		return AgentExecution{}, ErrAgentExecutionUnavailable
 	}
 	return execution, nil
@@ -350,7 +351,7 @@ func (p *Database) claimEligibleAgentExecution(
 			err = lockSlackInstallation(ctx, tx, organization, origin.IntegrationID, nil)
 		}
 		if errors.Is(err, ErrAgentToolRunUnavailable) || errors.Is(err, integrations.ErrUnknown) || errors.Is(err, integrations.ErrDisconnected) {
-			execution.Status = AgentExecutionFailed
+			execution.Status = executionstate.Failed
 			return execution, endAgentLease(ctx, queries, organization, execution, execution.Status, 0)
 		}
 		if err != nil {
@@ -361,11 +362,14 @@ func (p *Database) claimEligibleAgentExecution(
 }
 
 func endAgentLease(
-	ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID,
-	execution AgentExecution, status AgentExecutionStatus, replySequence int64,
+	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
+	execution AgentExecution, status executionstate.Status, replySequence int64,
 ) error {
-	if err := queries.EndAgentLease(ctx, dbgen2.EndAgentLeaseParams{
-		OrgID: organization, ExecutionID: execution.ID, Status: string(status), ReplySequence: replySequence,
+	if err := queries.EndAgentLease(ctx, dbgen.EndAgentLeaseParams{
+		OrgID:         organization,
+		ExecutionID:   execution.ID,
+		Status:        string(status),
+		ReplySequence: replySequence,
 	}); err != nil {
 		return err
 	}
@@ -399,14 +403,16 @@ func (p *Database) useAgentLease(ctx context.Context, tx pgx.Tx, org uuid.UUID, 
 }
 
 func useExecutionLease(
-	ctx context.Context, queries *dbgen2.Queries, org, id, token uuid.UUID, action func(AgentExecution) error,
+	ctx context.Context, queries *dbgen.Queries, org, id, token uuid.UUID, action func(AgentExecution) error,
 ) error {
 	if token == uuid.Nil {
 		return ErrAgentLeaseLost
 	}
 	// Lock before checking time so a transaction that waited cannot use an expired lease.
-	row, err := queries.LockCurrentExecutionLease(ctx, dbgen2.LockCurrentExecutionLeaseParams{
-		OrgID: org, ExecutionID: id, LeaseToken: token,
+	row, err := queries.LockCurrentExecutionLease(ctx, dbgen.LockCurrentExecutionLeaseParams{
+		OrgID:       org,
+		ExecutionID: id,
+		LeaseToken:  token,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAgentLeaseLost
@@ -415,7 +421,8 @@ func useExecutionLease(
 		return err
 	}
 	if err := action(AgentExecution{
-		ConversationID: uuid.UUID(row.ConversationID.Bytes), InvestigationID: uuid.UUID(row.InvestigationID.Bytes),
+		ConversationID:  uuid.UUID(row.ConversationID.Bytes),
+		InvestigationID: uuid.UUID(row.InvestigationID.Bytes),
 		MessageSequence: row.MessageSequence,
 	}); err != nil {
 		return err
@@ -432,8 +439,10 @@ func useExecutionLease(
 
 func (p *Database) RenewAgentExecution(ctx context.Context, org uuid.UUID, execution AgentExecution, leaseFor time.Duration) error {
 	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		return p.queries.WithTx(tx).RenewAgentLease(ctx, dbgen2.RenewAgentLeaseParams{
-			OrgID: org, ExecutionID: execution.ID, LeaseDuration: leaseFor.String(),
+		return p.queries.WithTx(tx).RenewAgentLease(ctx, dbgen.RenewAgentLeaseParams{
+			OrgID:         org,
+			ExecutionID:   execution.ID,
+			LeaseDuration: leaseFor.String(),
 		})
 	})
 }
@@ -448,7 +457,7 @@ func (p *Database) AuthorizeInvestigationReport(ctx context.Context, org uuid.UU
 
 // FinishAgentExecution commits the product result and any final native checkpoint in one fenced transaction.
 func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, execution AgentExecution,
-	status AgentExecutionStatus, reply string, conclusion *investigation.Conclusion, usage investigation.Usage,
+	status executionstate.Status, reply string, conclusion *investigation.Conclusion, usage investigation.Usage,
 	checkpoint ...*agent.AgentState,
 ) error {
 	return p.finishAgentExecution(ctx, org, execution, status, reply, conclusion, usage, nil, checkpoint...)
@@ -458,7 +467,7 @@ func (p *Database) FinishAgentChat(ctx context.Context, org uuid.UUID, execution
 	reply string, usage investigation.Usage, checkpoint ...*agent.AgentState,
 ) (string, error) {
 	var fallback string
-	err := p.finishAgentExecution(ctx, org, execution, AgentExecutionCompleted, reply, nil, usage, &fallback, checkpoint...)
+	err := p.finishAgentExecution(ctx, org, execution, executionstate.Completed, reply, nil, usage, &fallback, checkpoint...)
 	if err != nil {
 		return "", err
 	}
@@ -466,15 +475,15 @@ func (p *Database) FinishAgentChat(ctx context.Context, org uuid.UUID, execution
 }
 
 func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, execution AgentExecution,
-	status AgentExecutionStatus, reply string, conclusion *investigation.Conclusion, usage investigation.Usage,
+	status executionstate.Status, reply string, conclusion *investigation.Conclusion, usage investigation.Usage,
 	titleFallback *string, checkpoint ...*agent.AgentState,
 ) error {
-	if status != AgentExecutionFailed && status != AgentExecutionCompleted {
+	if status != executionstate.Failed && status != executionstate.Completed {
 		return errors.New("invalid agent terminal outcome")
 	}
 	var state []byte
 	if len(checkpoint) > 0 {
-		if len(checkpoint) != 1 || status != AgentExecutionCompleted {
+		if len(checkpoint) != 1 || status != executionstate.Completed {
 			return ErrAgentCheckpoint
 		}
 		if execution.ConversationID != uuid.Nil {
@@ -506,7 +515,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 		}
 		return p.useAgentLease(ctx, tx, org, execution, func(tx pgx.Tx) error {
 			queries := p.queries.WithTx(tx)
-			if execution.ConversationID != uuid.Nil && status == AgentExecutionCompleted {
+			if execution.ConversationID != uuid.Nil && status == executionstate.Completed {
 				_, origin, err := agentToolScope(ctx, queries, org, execution)
 				if err != nil {
 					return err
@@ -528,7 +537,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			}
 			var sequence int64
 			if execution.ConversationID != uuid.Nil {
-				if status == AgentExecutionCompleted {
+				if status == executionstate.Completed {
 					var err error
 					sequence, err = p.insertAgentReply(ctx, tx, org, execution, reply)
 					if err != nil {
@@ -564,8 +573,10 @@ func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUI
 		return 0, errors.New("completed Chat reply exceeds the Message limit")
 	}
 	queries := p.queries.WithTx(tx)
-	row, err := queries.ChatExecutionReplyWindow(ctx, dbgen2.ChatExecutionReplyWindowParams{
-		OrgID: org, ConversationID: execution.ConversationID, MessageSequence: execution.MessageSequence,
+	row, err := queries.ChatExecutionReplyWindow(ctx, dbgen.ChatExecutionReplyWindowParams{
+		OrgID:           org,
+		ConversationID:  execution.ConversationID,
+		MessageSequence: execution.MessageSequence,
 	})
 	if err != nil {
 		return 0, err
@@ -576,13 +587,13 @@ func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUI
 }
 
 func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution,
-	status AgentExecutionStatus, conclusion *investigation.Conclusion, usage investigation.Usage,
+	status executionstate.Status, conclusion *investigation.Conclusion, usage investigation.Usage,
 ) error {
 	queries := p.queries.WithTx(tx)
 	ended := investigation.StatusFailed
 	reason := "agent reply failed"
 	result := []byte("{}")
-	if status == AgentExecutionCompleted {
+	if status == executionstate.Completed {
 		if conclusion == nil {
 			return errors.New("completed Investigation requires a validated conclusion")
 		}
@@ -601,10 +612,15 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 		}
 		ended, reason, result = investigation.StatusConcluded, "", encoded
 	}
-	updated, err := queries.FinishAgentInvestigation(ctx, dbgen2.FinishAgentInvestigationParams{
-		OrgID: org, InvestigationID: execution.InvestigationID, Status: int16(ended),
-		Conclusion: result, Error: reason, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens,
-		RunningStatus: int16(investigation.StatusRunning),
+	updated, err := queries.FinishAgentInvestigation(ctx, dbgen.FinishAgentInvestigationParams{
+		OrgID:           org,
+		InvestigationID: execution.InvestigationID,
+		Status:          int16(ended),
+		Conclusion:      result,
+		Error:           reason,
+		InputTokens:     usage.InputTokens,
+		OutputTokens:    usage.OutputTokens,
+		RunningStatus:   int16(investigation.StatusRunning),
 	})
 	if err != nil {
 		return err
@@ -616,11 +632,13 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 }
 
 func revokeAgentExecution(
-	ctx context.Context, queries *dbgen2.Queries, org, conversationID, id, investigationID uuid.UUID,
+	ctx context.Context, queries *dbgen.Queries, org, conversationID, id, investigationID uuid.UUID,
 ) (found, changed bool, err error) {
-	row, err := queries.RevokeAgentExecution(ctx, dbgen2.RevokeAgentExecutionParams{
-		OrgID: org, ConversationID: optionalUUID(conversationID),
-		ExecutionID: optionalUUID(id), InvestigationID: optionalUUID(investigationID),
+	row, err := queries.RevokeAgentExecution(ctx, dbgen.RevokeAgentExecutionParams{
+		OrgID:           org,
+		ConversationID:  optionalUUID(conversationID),
+		ExecutionID:     optionalUUID(id),
+		InvestigationID: optionalUUID(investigationID),
 	})
 	if err == nil && row.Revoked {
 		err = interruptAgentToolRuns(ctx, queries, org, row.RevokedID)

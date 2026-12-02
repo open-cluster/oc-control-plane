@@ -27,7 +27,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
-	"github.com/open-cluster/oc-control-plane/internal/store/migration"
+	"github.com/open-cluster/oc-control-plane/internal/migration"
 )
 
 func TestMain(m *testing.M) {

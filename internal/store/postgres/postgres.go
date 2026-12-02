@@ -9,9 +9,9 @@ import (
 	"github.com/exaring/otelpgx"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
-	"github.com/open-cluster/oc-control-plane/internal/store/migration"
+	"github.com/open-cluster/oc-control-plane/internal/migration"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var ErrUnknownOrganization = errors.New("organization names no tenant")
