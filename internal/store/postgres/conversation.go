@@ -249,42 +249,81 @@ func (p *Database) RenameConversation(ctx context.Context, principal authz.Princ
 	return result, nil
 }
 
-func (p *Database) setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, sequence int64) (string, error) {
-	queries := p.queries.WithTx(tx)
-	text, err := queries.ChatFallbackMessage(ctx, dbgen.ChatFallbackMessageParams{
-		OrgID: org, ConversationID: id, MessageSequence: sequence,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
+func (p *Database) PrepareChatTitle(ctx context.Context, org, id uuid.UUID) (string, error) {
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return "", err
 	}
-	fallback := conversation.CleanAutomaticTitle(text)
-	if fallback == "" {
-		fallback = "New conversation"
-	}
-	return fallback, queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
-		OrgID: org, ConversationID: id, Title: fallback,
+	var text string
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		input, err := lockChatTitle(ctx, queries, org, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		fallback := conversation.FallbackTitle(input.Text)
+		if input.Title == "" {
+			if err := queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
+				OrgID:          org,
+				ConversationID: id,
+				Fallback:       input.Title,
+				Title:          fallback,
+			}); err != nil {
+				return err
+			}
+		} else if input.Title != fallback {
+			return nil
+		}
+		text = input.Text
+		return nil
 	})
-}
-
-func (p *Database) ChatTitleIsCurrent(ctx context.Context, org, id uuid.UUID, fallback string) (bool, error) {
-	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
-		return false, err
+	if err != nil {
+		return "", err
 	}
-	return p.queries.ChatTitleIsCurrent(ctx, dbgen.ChatTitleIsCurrentParams{
-		OrgID: org, ConversationID: id, Fallback: fallback,
-	})
+	return text, nil
 }
 
 func (p *Database) SetAutomaticChatTitle(ctx context.Context, org, id uuid.UUID, fallback, title string) error {
-	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+	pool, err := p.poolAfterOrganizationValidation(org)
+	if err != nil {
 		return err
 	}
-	return p.queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
-		OrgID: org, ConversationID: id, Fallback: fallback, Title: title,
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		input, err := lockChatTitle(ctx, queries, org, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if input.Title != fallback {
+			return nil
+		}
+		return queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
+			OrgID:          org,
+			ConversationID: id,
+			Fallback:       fallback,
+			Title:          title,
+		})
 	})
+}
+
+func lockChatTitle(ctx context.Context, queries *dbgen.Queries, org, id uuid.UUID) (dbgen.LockChatTitleInputRow, error) {
+	input, err := queries.LockChatTitleInput(ctx, dbgen.LockChatTitleInputParams{
+		OrgID:          org,
+		ConversationID: id,
+	})
+	if err != nil {
+		return dbgen.LockChatTitleInputRow{}, err
+	}
+	if err := authorizeAgentActor(ctx, queries, org, authz.ConversationWrite, input.AuthorID); err != nil {
+		return dbgen.LockChatTitleInputRow{}, err
+	}
+	return input, nil
 }
 
 func insertConversationMessage(

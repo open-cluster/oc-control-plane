@@ -43,7 +43,7 @@ type ExecutionProfile struct {
 type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (ExecutionProfile, error)
 
 func runExecutionWorker(ctx context.Context, db *storage.Database, wake, slackWake <-chan struct{}, prepare PrepareExecution,
-	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID, string), modelSecret string,
+	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
 ) {
 	for ctx.Err() == nil {
 		org, execution, err := db.ClaimNextAgentExecution(ctx, executionLease)
@@ -72,14 +72,11 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake, slackWa
 }
 
 func runClaimedExecution(processCtx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
-	prepare PrepareExecution, suggestTitle func(uuid.UUID, uuid.UUID, string), modelSecret string,
+	prepare PrepareExecution, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
 ) error {
-	var fallback string
-	defer func() {
-		if fallback != "" && suggestTitle != nil {
-			suggestTitle(org, execution.ConversationID, fallback)
-		}
-	}()
+	if execution.ConversationID != uuid.Nil && execution.MessageSequence == 1 && suggestTitle != nil {
+		suggestTitle(org, execution.ConversationID)
+	}
 	ctx, revoke := context.WithCancelCause(processCtx)
 	monitored := make(chan struct{})
 	go func() {
@@ -90,12 +87,6 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		revoke(nil)
 		<-monitored
 	}()
-	finishChat := func(checkpoint *agent.AgentState, usage investigation.Usage) error {
-		var err error
-		fallback, err = finishAgentReply(ctx, db, org, execution, checkpoint, usage, modelSecret)
-		return err
-	}
-
 	saver := db.AgentStateSaver(org, execution)
 	checkpoint, writer, err := saver.Restore(ctx)
 	if err == nil {
@@ -120,7 +111,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 				return failAgentExecution(ctx, db, org, execution, checkpointUsage(checkpoint))
 			}
 			if execution.InvestigationID == uuid.Nil {
-				return finishChat(checkpoint, checkpointUsage(checkpoint))
+				return finishAgentReply(ctx, db, org, execution, checkpoint, checkpointUsage(checkpoint), modelSecret)
 			}
 		}
 		recoveredUsage = checkpointUsage(checkpoint)
@@ -241,7 +232,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	if execution.InvestigationID != uuid.Nil {
 		return finishInvestigation(runCtx, ctx, db, org, execution, runtime, outcome.usage)
 	}
-	return finishChat(checkpoint, outcome.usage)
+	return finishAgentReply(ctx, db, org, execution, checkpoint, outcome.usage, modelSecret)
 }
 
 func completedReply(state *agent.AgentState) bool {
@@ -368,10 +359,10 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, saveDraft fu
 
 func finishAgentReply(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
 	checkpoint *agent.AgentState, usage investigation.Usage, modelSecret string,
-) (string, error) {
+) error {
 	index, start := terminalReply(checkpoint)
 	if index < 0 {
-		return "", failAgentExecution(ctx, db, org, execution, usage)
+		return failAgentExecution(ctx, db, org, execution, usage)
 	}
 	nativeMessage := checkpoint.Context[index]
 	var text strings.Builder
@@ -383,18 +374,18 @@ func finishAgentReply(ctx context.Context, db *storage.Database, org uuid.UUID, 
 	native := text.String()
 	reply := redactModelSecret(strings.ReplaceAll(native, "\x00", ""), modelSecretForms(modelSecret))
 	if strings.TrimSpace(reply) == "" || utf8.RuneCountInString(reply) > conversation.MaxMessageTextLength {
-		return "", failAgentExecution(ctx, db, org, execution, usage)
+		return failAgentExecution(ctx, db, org, execution, usage)
 	}
 	var promoted []*agent.AgentState
 	if reply != native {
 		checkpoint.Context[index] = replaceFinalReply(nativeMessage, start, reply)
 		promoted = append(promoted, checkpoint)
 	}
-	fallback, err := db.FinishAgentChat(ctx, org, execution, reply, usage, promoted...)
+	err := db.FinishAgentExecution(ctx, org, execution, executionstate.Completed, reply, nil, usage, promoted...)
 	if errors.Is(err, authz.ErrNotAMember) || errors.Is(err, storage.ErrAgentToolRunUnavailable) {
-		return "", failAgentExecution(ctx, db, org, execution, usage)
+		return failAgentExecution(ctx, db, org, execution, usage)
 	}
-	return fallback, err
+	return err
 }
 
 func failAgentExecution(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,

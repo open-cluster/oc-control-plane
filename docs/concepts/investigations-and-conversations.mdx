@@ -9,7 +9,7 @@ Use web Chat for operational questions and follow-ups. Start an Investigation wh
 
 Keep related questions in the same Conversation. For example, ask “Why did checkout latency rise?” and then “Does the deployment at 09:42 explain it?” Chat can use connected sources to answer. Each submitted Message queues its own reply, and replies use prior context in Conversation order. The Messages endpoint keeps their visible history available. Ask for a fresh read when conditions change.
 
-Create a Conversation with an optional title or Incident association. When the title is empty, OpenCluster names it after the first successful exchange. You can rename it at any time.
+Create a Conversation with an optional title or Incident association. When the title is empty, OpenCluster immediately uses an excerpt of your first Message. As it starts answering, it suggests a short title in the background using the full Message, in the same language. A queued Chat keeps its excerpt until work begins. If title generation is unavailable, the excerpt remains. You can rename the Conversation at any time; an automatic title never replaces your chosen title.
 
 In Slack, mention the app again in the same thread. Slack evidence reads stay in that thread, while other eligible connected systems can supply evidence. See [Slack access boundaries](/integrations/collaboration/slack#read-slack-as-evidence).
 

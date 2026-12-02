@@ -1,14 +1,14 @@
--- name: ChatTitleIsCurrent :one
-SELECT EXISTS (
-    SELECT 1
-    FROM conversation
-    WHERE org_id = sqlc.arg(org_id)
-      AND conversation_id = sqlc.arg(conversation_id)
-      AND source = 'web'
-      AND deleted_at IS NULL
-      AND NOT custom_title
-      AND title = sqlc.arg(fallback)
-);
+-- name: LockChatTitleInput :one
+SELECT m.text, m.author_id, c.title
+FROM conversation c
+JOIN conversation_message m USING (org_id, conversation_id)
+WHERE c.org_id = sqlc.arg(org_id)
+  AND c.conversation_id = sqlc.arg(conversation_id)
+  AND c.source = 'web'
+  AND c.deleted_at IS NULL
+  AND NOT c.custom_title
+  AND m.sequence = 1 AND m.role = 1
+FOR NO KEY UPDATE OF c;
 
 -- name: SetAutomaticChatTitle :exec
 UPDATE conversation
@@ -91,23 +91,6 @@ WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
 UPDATE conversation
 SET deleted_at = now(), title = '', created_by = ''
 WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
-
--- name: ChatFallbackMessage :one
-SELECT m.text
-FROM conversation c
-JOIN conversation_message m USING (org_id, conversation_id)
-WHERE c.org_id = sqlc.arg(org_id)
-  AND c.conversation_id = sqlc.arg(conversation_id)
-  AND c.source = 'web'
-  AND NOT c.custom_title AND c.title = ''
-  AND m.sequence = sqlc.arg(message_sequence)
-  AND NOT EXISTS (
-      SELECT 1
-      FROM agent_execution e
-      WHERE e.org_id = sqlc.arg(org_id)
-        AND e.conversation_id = sqlc.arg(conversation_id)
-        AND e.message_sequence < sqlc.arg(message_sequence) AND e.status = 'completed'
-  );
 
 -- name: InsertConversationMessage :one
 INSERT INTO conversation_message (

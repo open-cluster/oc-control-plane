@@ -34,6 +34,13 @@ func (h Handlers) rename(writer http.ResponseWriter, request *http.Request) {
 	writeJSON(writer, http.StatusOK, conversationViewOf(renamed))
 }
 
+func FallbackTitle(text string) string {
+	if title := CleanAutomaticTitle(text); title != "" {
+		return title
+	}
+	return "New conversation"
+}
+
 func CleanAutomaticTitle(text string) string {
 	text = strings.Map(func(r rune) rune {
 		switch {

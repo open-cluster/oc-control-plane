@@ -108,10 +108,12 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 				DataCollection    string `json:"data_collection"`
 				Sort              string
 			}
-			Messages       json.RawMessage
-			Tools          json.RawMessage
-			ToolChoice     json.RawMessage `json:"tool_choice"`
-			ResponseFormat json.RawMessage `json:"response_format"`
+			Messages            json.RawMessage
+			Tools               json.RawMessage
+			ToolChoice          json.RawMessage `json:"tool_choice"`
+			ResponseFormat      json.RawMessage `json:"response_format"`
+			MaxCompletionTokens int             `json:"max_completion_tokens"`
+			Reasoning           struct{ Effort string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
@@ -165,6 +167,12 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 		}
 		if number == 4 && !bytes.Contains(request.ResponseFormat, []byte(`"json_schema"`)) {
 			t.Error("structured request omitted its response format")
+		}
+		if number == 5 {
+			if request.Reasoning.Effort != "none" || request.MaxCompletionTokens != 64 || len(request.Tools) != 0 {
+				t.Errorf("title request did not disable reasoning and Tools with bounded output: reasoning=%+v, tokens=%d, tools=%s",
+					request.Reasoning, request.MaxCompletionTokens, request.Tools)
+			}
 		}
 		_, _ = fmt.Fprint(w, `{"id":"answer","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"summary\":\"checkout\"}"}}]}`)
 	}))
@@ -240,6 +248,18 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 	}))
 	if err != nil || report.GetTextContent() != `{"summary":"checkout"}` || requests.Load() != 4 {
 		t.Fatalf("structured request failed: %v, requests=%d", err, requests.Load())
+	}
+	capable, ok := chat.(model.ThinkingDisabler)
+	if !ok {
+		t.Fatal("OpenRouter did not expose its supported reasoning toggle")
+	}
+	options := append(capable.DisableThinkingOptions(), model.WithMaxTokens(64), model.WithTools(nil))
+	title, err := chat.Chat(ctx, []*message.Msg{
+		message.NewMsg("title", message.RoleSystem, ai.TitleInstructions),
+		message.UserMsg("user", "Why did checkout retries increase?"),
+	}, options...)
+	if err != nil || title == nil || title.Error != nil || requests.Load() != 5 {
+		t.Fatalf("title request failed: %v, requests=%d", err, requests.Load())
 	}
 }
 
