@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,18 +100,10 @@ func applyPostmortemNarrative(
 		if len(question) < 2 || len(question) > 512 || !strings.HasSuffix(question, "?") {
 			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 		}
-		if !containsQuestion(draft.OpenQuestions, question) {
+		if !slices.Contains(draft.OpenQuestions, question) {
 			draft.OpenQuestions = append(draft.OpenQuestions, question)
 		}
 	}
 	return draft, nil
 }
 
-func containsQuestion(questions []string, question string) bool {
-	for _, existing := range questions {
-		if existing == question {
-			return true
-		}
-	}
-	return false
-}
