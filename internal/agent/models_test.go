@@ -1,4 +1,4 @@
-package ai_test
+package agent_test
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
 
-	"github.com/open-cluster/oc-control-plane/internal/ai"
+	ocagent "github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
@@ -97,7 +97,7 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 					message.UserMsg("operator", "What happened?"),
 					message.AssistantMsg("investigator", []message.ContentBlock{message.TextBlock{Type: "text", Text: "No cause established."}}),
 				}}))
-			if err := runtime.Observe(t.Context(), []*message.Msg{message.UserMsg("operator", ai.ConclusionInstructions)}); err != nil {
+			if err := runtime.Observe(t.Context(), []*message.Msg{message.UserMsg("operator", ocagent.ConclusionInstructions)}); err != nil {
 				t.Fatal(err)
 			}
 			report, err := runtime.GenerateStructuredResponseWithUsage(t.Context(), investigation.ConclusionSchema())
@@ -273,7 +273,7 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 	}
 	options := append(capable.DisableThinkingOptions(), model.WithMaxTokens(64), model.WithTools(nil))
 	title, err := chat.Chat(ctx, []*message.Msg{
-		message.NewMsg("title", message.RoleSystem, ai.TitleInstructions),
+		message.NewMsg("title", message.RoleSystem, ocagent.TitleInstructions),
 		message.UserMsg("user", "Why did checkout retries increase?"),
 	}, options...)
 	if err != nil || title == nil || title.Error != nil || requests.Load() != 5 {
@@ -305,7 +305,7 @@ func TestOpenRouterRejectsIncompleteReplies(t *testing.T) {
 				_, _ = fmt.Fprintf(w, "data: %s\n\n", test.trailer)
 			}))
 			defer provider.Close()
-			runtime, err := ai.NewAgent(ai.Config{
+			runtime, err := ocagent.NewAgent(ocagent.Config{
 				Name:            "fixture",
 				SessionID:       "terminal",
 				Model:           fixtureModel(t, "openrouter", provider.URL),
@@ -371,7 +371,7 @@ func TestProviderRetryCounts(t *testing.T) {
 			if !model.IsRetryableError(err) || buffered.Load() != test.buffered || streaming.Load() != 0 {
 				t.Fatalf("buffered Chat made %d requests, want %d, error=%v", buffered.Load(), test.buffered, err)
 			}
-			runtime, err := ai.NewAgent(ai.Config{
+			runtime, err := ocagent.NewAgent(ocagent.Config{
 				Name:            "fixture",
 				SessionID:       "retry",
 				Model:           chat,
@@ -400,7 +400,7 @@ func TestProviderRetryCounts(t *testing.T) {
 
 func fixtureModel(t *testing.T, provider, endpoint string) model.ChatModel {
 	t.Helper()
-	chat, err := ai.NewChatModel(config.Config{
+	chat, err := ocagent.NewChatModel(config.Config{
 		ModelProvider: provider,
 		ModelName:     "fixture",
 		ModelAPIKey:   "fixture-key",
