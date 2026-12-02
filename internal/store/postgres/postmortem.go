@@ -230,7 +230,7 @@ func readPostmortemGenerationInput(
 	}
 
 	messages, err := tx.Query(ctx, `
-		SELECT m.author_name, m.text, m.created_at
+		SELECT m.conversation_id, m.author_name, m.text, m.created_at
 		  FROM conversation_message m
 		  JOIN conversation c
 		    ON c.org_id = m.org_id AND c.conversation_id = m.conversation_id
@@ -245,7 +245,7 @@ func readPostmortemGenerationInput(
 	}
 	for messages.Next() {
 		var message postmortem.Message
-		if err = messages.Scan(&message.Author, &message.Text, &message.At); err != nil {
+		if err = messages.Scan(&message.ConversationID, &message.Author, &message.Text, &message.At); err != nil {
 			messages.Close()
 			return postmortem.GenerationInput{}, fmt.Errorf("scanning postmortem message: %w", err)
 		}
@@ -283,7 +283,7 @@ func readWebPostmortem(ctx context.Context, queries querier, organization, incid
 
 func (p *Database) CreateDraft(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
-	draft postmortem.Postmortem,
+	draft postmortem.Postmortem, sourceIDs []uuid.UUID,
 ) (postmortem.Postmortem, error) {
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
@@ -299,6 +299,9 @@ func (p *Database) CreateDraft(
 			return err
 		}
 		if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
+			return err
+		}
+		if err := checkPostmortemTestimony(ctx, tx, organization, draft.IncidentID, sourceIDs); err != nil {
 			return err
 		}
 		queries := p.queries.WithTx(tx)
@@ -327,7 +330,7 @@ func (p *Database) CreateDraft(
 
 func (p *Database) ReplaceDraft(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
-	currentStatus postmortem.Status, draft postmortem.Postmortem,
+	currentStatus postmortem.Status, draft postmortem.Postmortem, sourceIDs []uuid.UUID,
 ) (postmortem.Postmortem, error) {
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
@@ -354,6 +357,9 @@ func (p *Database) ReplaceDraft(
 		if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
 			return err
 		}
+		if err := checkPostmortemTestimony(ctx, tx, organization, draft.IncidentID, sourceIDs); err != nil {
+			return err
+		}
 		written, err := scanPostmortem(tx.QueryRow(ctx, `
 				UPDATE postmortem p
 				   SET status = $3, revision = $4, document = $5, updated_at = now(),
@@ -373,6 +379,43 @@ func (p *Database) ReplaceDraft(
 		return postmortem.Postmortem{}, err
 	}
 	return result, nil
+}
+
+// Keep source Conversations locked until the new draft commits. Otherwise a
+// deletion during model generation could publish testimony from a removed source.
+func checkPostmortemTestimony(
+	ctx context.Context,
+	tx pgx.Tx,
+	organization uuid.UUID,
+	incidentID uuid.UUID,
+	sourceIDs []uuid.UUID,
+) error {
+	if len(sourceIDs) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT conversation_id
+		FROM conversation
+		WHERE org_id = $1 AND incident_id = $2
+		  AND source = 'web' AND deleted_at IS NULL
+		  AND conversation_id = ANY($3::uuid[])
+		FOR SHARE`, organization, incidentID, sourceIDs)
+	if err != nil {
+		return err
+	}
+	var found int
+	for rows.Next() {
+		found++
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if found != len(sourceIDs) {
+		return postmortem.ErrSourceChanged
+	}
+	return nil
 }
 
 func validatePostmortemDraft(
