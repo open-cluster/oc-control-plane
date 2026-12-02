@@ -16,7 +16,7 @@ import (
 
 const (
 	requestTimeout  = 30 * time.Second
-	maxRequestBytes = 64 << 10
+	maxRequestBytes = 64 * 1024
 )
 
 type Handlers struct {
