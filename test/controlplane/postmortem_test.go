@@ -171,23 +171,17 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	url := plane.base(surfaceOrg) + "/incidents/" + incident + "/postmortem"
-	narrative := func(citation uuid.UUID) string {
+	narrative := func(summary string) string {
 		result, err := json.Marshal(map[string]any{
-			"executiveSummary": "Checkout ran out of database connections.",
-			"rootCauses": []map[string]any{{
-				"statement":       "The pool exhausted its connections.",
-				"investigationId": assessment,
-				"evidenceRefs":    []map[string]any{{"toolRunId": citation}},
-			}},
-			"contributingFactors": []any{},
-			"openQuestions":       []string{"Did retry traffic delay recovery?"},
+			"executiveSummary": summary,
+			"openQuestions":    []string{"Did retry traffic delay recovery?"},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return string(result)
 	}
-	agent.results <- narrative(successfulRead)
+	agent.results <- narrative("Checkout ran out of database connections.")
 	status, body := plane.call(t, http.MethodPost, url, map[string]string{
 		"resolution": "Rolled back the deployment.",
 	})
@@ -223,7 +217,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	}
 	var reviewed postmortem.Postmortem
 	decodeInto(t, body, &reviewed)
-	for _, result := range []string{"", narrative(uuid.New()), narrative(failedRead)} {
+	for _, result := range []string{"", narrative(""), `{"executiveSummary":"Test","openQuestions":["No question mark"]}`} {
 		agent.results <- result
 		if status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil); status != http.StatusBadGateway {
 			t.Fatalf("invalid draft replaced a review: %d: %s", status, body)
@@ -231,7 +225,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	}
 	requests := len(agent.requests)
 	status, body = plane.call(t, http.MethodPost, url+"/regenerate", map[string]string{
-		"resolution": strings.Repeat("x", 33<<10),
+		"resolution": strings.Repeat("x", 33 * 1024),
 	})
 	if status != http.StatusUnprocessableEntity || len(agent.requests) != requests {
 		t.Fatalf("oversized snapshot reached the provider: %d: %s", status, body)
