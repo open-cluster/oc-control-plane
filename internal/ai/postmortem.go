@@ -53,9 +53,9 @@ type postmortemReport struct {
 	ExecutiveSummary    string                      `json:"executiveSummary"`
 	Impact              string                      `json:"impact"`
 	Detection           string                      `json:"detection"`
-	Timeline            []postmortem.TimelineEntry   `json:"timeline"`
-	RootCauses          []postmortem.CitedStatement  `json:"rootCauses"`
-	ContributingFactors []postmortem.CitedStatement  `json:"contributingFactors"`
+	Timeline            []postmortem.TimelineEntry  `json:"timeline"`
+	RootCauses          []postmortem.CitedStatement `json:"rootCauses"`
+	ContributingFactors []postmortem.CitedStatement `json:"contributingFactors"`
 	Resolution          string                      `json:"resolution"`
 	WhatWentWell        []string                    `json:"whatWentWell"`
 	WhatWentWrong       []string                    `json:"whatWentWrong"`
@@ -163,7 +163,7 @@ func parsePostmortemReport(snapshot postmortemSnapshot, raw []byte) (postmortem.
 			}
 		}
 	}
-	if report.Timeline == nil || report.RootCauses == nil || report.ContributingFactors == nil || report.ActionItems == nil {
+	if len(report.Timeline) == 0 || report.RootCauses == nil || report.ContributingFactors == nil || report.ActionItems == nil {
 		return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 	}
 
@@ -250,15 +250,9 @@ func validCausalStatement(snapshot postmortemSnapshot, statement postmortem.Cite
 			if finding.Kind != kind || len(finding.EvidenceRefs) != len(statement.EvidenceRefs) {
 				continue
 			}
-			if slices.EqualFunc(finding.EvidenceRefs, statement.EvidenceRefs, func(a, b investigation.EvidenceRef) bool {
-				return a == b
-			}) {
-				return true
-			}
-			// A model can reorder citations without changing their identity.
 			matches := true
-			for _, ref := range finding.EvidenceRefs {
-				if !slices.Contains(statement.EvidenceRefs, ref) {
+			for _, ref := range statement.EvidenceRefs {
+				if !slices.Contains(finding.EvidenceRefs, ref) {
 					matches = false
 					break
 				}

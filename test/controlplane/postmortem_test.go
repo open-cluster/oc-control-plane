@@ -114,7 +114,7 @@ func (m postmortemModel) Chat(
 
 func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	agent := postmortemModel{
-		requests: make(chan []*message.Msg, 4),
+		requests: make(chan []*message.Msg, 12),
 		results:  make(chan string, 4),
 	}
 	plane, _ := agentPlane(t, agent)
@@ -171,17 +171,48 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	url := plane.base(surfaceOrg) + "/incidents/" + incident + "/postmortem"
-	narrative := func(summary string) string {
+	var firstSeenAt time.Time
+	if err := connection.QueryRow(t.Context(), `
+		SELECT first_seen_at FROM incident
+		WHERE org_id = $1 AND incident_id = $2`, surfaceOrg, incident).Scan(&firstSeenAt); err != nil {
+		t.Fatal(err)
+	}
+	report := func(summary string, citation uuid.UUID, at time.Time) string {
+		t.Helper()
 		result, err := json.Marshal(map[string]any{
 			"executiveSummary": summary,
-			"openQuestions":    []string{"Did retry traffic delay recovery?"},
+			"impact":           "Customer impact has not been quantified.",
+			"detection":        "CheckoutUnavailable alert.",
+			"timeline": []map[string]any{{
+				"at":              at,
+				"description":     "Checkout incident first recorded.",
+				"investigationId": "",
+				"evidenceRefs":    []any{},
+			}},
+			"rootCauses": []map[string]any{{
+				"statement":       "Connection pool exhaustion prevented checkout from obtaining database connections.",
+				"investigationId": assessment,
+				"evidenceRefs":    []map[string]any{{"toolRunId": citation}},
+			}},
+			"contributingFactors": []any{},
+			"resolution":          "The on-call operator reported a rollback.",
+			"whatWentWell":        []string{"The checkout alert recorded the degradation."},
+			"whatWentWrong":       []string{"Connection pool exhaustion prevented checkout from obtaining connections."},
+			"detectionGaps":       []string{"The supplied records do not establish the time of initial customer impact."},
+			"actionItems": []map[string]any{{
+				"title":           "Bound checkout database connection pools.",
+				"verification":    "Verify that checkout load stays within the database connection budget.",
+				"investigationId": assessment,
+				"evidenceRefs":    []map[string]any{{"toolRunId": citation}},
+			}},
+			"openQuestions": []string{"Did retry traffic delay recovery?"},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return string(result)
 	}
-	agent.results <- narrative("Checkout ran out of database connections.")
+	agent.results <- report("Checkout ran out of database connections.", successfulRead, firstSeenAt)
 	status, body := plane.call(t, http.MethodPost, url, map[string]string{
 		"resolution": "Rolled back the deployment.",
 	})
@@ -190,9 +221,17 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	}
 	var draft postmortem.Postmortem
 	decodeInto(t, body, &draft)
-	if draft.ExecutiveSummary != "Checkout ran out of database connections." || len(draft.RootCauses) != 1 ||
-		len(draft.RootCauses[0].EvidenceRefs) != 1 || draft.RootCauses[0].EvidenceRefs[0].ToolRunID != successfulRead {
-		t.Fatalf("native draft lost the approved causal evidence: %+v", draft.RootCauses)
+	if draft.ExecutiveSummary != "Checkout ran out of database connections." ||
+		draft.Impact != "Customer impact has not been quantified." ||
+		draft.Resolution != "Rolled back the deployment." ||
+		len(draft.RootCauses) != 1 || len(draft.RootCauses[0].EvidenceRefs) != 1 ||
+		draft.RootCauses[0].EvidenceRefs[0].ToolRunID != successfulRead ||
+		len(draft.ActionItems) != 1 || draft.ActionItems[0].Owner != postmortem.NeedsHumanInput ||
+		draft.ActionItems[0].Deadline != postmortem.NeedsHumanInput ||
+		len(draft.WhatWentWell) != 1 || len(draft.WhatWentWrong) != 1 ||
+		len(draft.DetectionGaps) != 1 || len(draft.Timeline) != 1 ||
+		!draft.Timeline[0].At.Equal(firstSeenAt) {
+		t.Fatalf("native draft lost report sections, human input, or approved evidence: %+v", draft)
 	}
 	select {
 	case captured := <-agent.requests:
@@ -217,7 +256,13 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	}
 	var reviewed postmortem.Postmortem
 	decodeInto(t, body, &reviewed)
-	for _, result := range []string{"", narrative(""), `{"executiveSummary":"Test","openQuestions":["No question mark"]}`} {
+	for _, result := range []string{
+		"",
+		report("", successfulRead, firstSeenAt),
+		report("Unverified finding.", failedRead, firstSeenAt),
+		report("Unverified finding.", uuid.New(), firstSeenAt),
+		report("Invalid event time.", successfulRead, firstSeenAt.Add(100*time.Hour)),
+	} {
 		agent.results <- result
 		if status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil); status != http.StatusBadGateway {
 			t.Fatalf("invalid draft replaced a review: %d: %s", status, body)
