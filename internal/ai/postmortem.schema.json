@@ -2,6 +2,16 @@
   "type": "object",
   "required": [
     "executiveSummary",
+    "impact",
+    "detection",
+    "timeline",
+    "rootCauses",
+    "contributingFactors",
+    "resolution",
+    "whatWentWell",
+    "whatWentWrong",
+    "detectionGaps",
+    "actionItems",
     "openQuestions"
   ],
   "additionalProperties": false,
@@ -9,10 +19,146 @@
     "executiveSummary": {
       "type": "string"
     },
+    "impact": {
+      "type": "string"
+    },
+    "detection": {
+      "type": "string"
+    },
+    "timeline": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "at",
+          "description",
+          "investigationId",
+          "evidenceRefs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "investigationId": {
+            "type": "string"
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/evidenceRef"
+            }
+          }
+        }
+      }
+    },
+    "rootCauses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/citedStatement"
+      }
+    },
+    "contributingFactors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/citedStatement"
+      }
+    },
+    "resolution": {
+      "type": "string"
+    },
+    "whatWentWell": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "whatWentWrong": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "detectionGaps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "actionItems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "title",
+          "verification",
+          "investigationId",
+          "evidenceRefs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "verification": {
+            "type": "string"
+          },
+          "investigationId": {
+            "type": "string"
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/evidenceRef"
+            }
+          }
+        }
+      }
+    },
     "openQuestions": {
       "type": "array",
       "items": {
         "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "evidenceRef": {
+      "type": "object",
+      "required": [
+        "toolRunId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "toolRunId": {
+          "type": "string"
+        }
+      }
+    },
+    "citedStatement": {
+      "type": "object",
+      "required": [
+        "statement",
+        "investigationId",
+        "evidenceRefs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "statement": {
+          "type": "string"
+        },
+        "investigationId": {
+          "type": "string"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
       }
     }
   }
