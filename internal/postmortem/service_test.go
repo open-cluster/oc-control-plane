@@ -30,12 +30,12 @@ func (s *serviceStore) Postmortem(context.Context, uuid.UUID,
 	return s.current, nil
 }
 func (s *serviceStore) CreateDraft(_ context.Context, _ authz.Principal,
-	_ uuid.UUID, draft Postmortem) (Postmortem, error) {
+	_ uuid.UUID, draft Postmortem, _ []uuid.UUID) (Postmortem, error) {
 	s.created = draft
 	return draft, nil
 }
 func (s *serviceStore) ReplaceDraft(_ context.Context, _ authz.Principal,
-	_ uuid.UUID, _ Status, draft Postmortem) (Postmortem, error) {
+	_ uuid.UUID, _ Status, draft Postmortem, _ []uuid.UUID) (Postmortem, error) {
 	s.replaced = draft
 	return draft, nil
 }
