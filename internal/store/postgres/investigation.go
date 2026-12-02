@@ -175,23 +175,27 @@ func (p *Database) ToolRunObservation(
 	if err != nil {
 		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, err
 	}
-	match := "r.tool_run_id = $2"
-	ownerScope := "(i.investigation_id IS NOT NULL AND " + webInvestigationSource + ")"
-	args := []any{org, ref.ToolRunID}
-	if ref.ToolRunOrdinal > 0 {
-		match = "r.investigation_id = $2 AND r.ordinal = $3"
-		args = []any{org, ref.InvestigationID, ref.ToolRunOrdinal}
-	} else {
-		ownerScope += ` OR (r.investigation_id IS NULL AND e.investigation_id IS NULL
-			AND e.conversation_id IS NOT NULL AND source.conversation_id = e.conversation_id
-			AND source.source = 'web' AND source.deleted_at IS NULL)`
-	}
-	row := pool.QueryRow(ctx, `SELECT `+investigationRunColumns+`, r.observation_text,
+	query := `SELECT ` + investigationRunColumns + `, r.observation_text,
 		coalesce(integration.name, ''), coalesce(integration.provider, ''), i.investigation_id,
 		e.conversation_id, CASE WHEN e.conversation_id IS NOT NULL THEN e.execution_id END
-		FROM investigation_tool_run r `+toolRunOwnerJoins+`
+		FROM investigation_tool_run r ` + toolRunOwnerJoins + `
 		LEFT JOIN integration ON integration.org_id = r.org_id AND integration.integration_id = r.integration_id
-		WHERE r.org_id = $1 AND r.outcome IS NOT NULL AND `+match+` AND (`+ownerScope+`)`, args...)
+		WHERE r.org_id = $1 AND r.outcome IS NOT NULL`
+	args := []any{org, ref.ToolRunID}
+	if ref.ToolRunOrdinal > 0 {
+		query += `
+			AND r.investigation_id = $2 AND r.ordinal = $3
+			AND ` + webInvestigationSource
+		args = []any{org, ref.InvestigationID, ref.ToolRunOrdinal}
+	} else {
+		query += `
+			AND r.tool_run_id = $2
+			AND ((i.investigation_id IS NOT NULL AND ` + webInvestigationSource + `)
+			OR (r.investigation_id IS NULL AND e.investigation_id IS NULL
+				AND e.conversation_id IS NOT NULL AND source.conversation_id = e.conversation_id
+				AND source.source = 'web' AND source.deleted_at IS NULL))`
+	}
+	row := pool.QueryRow(ctx, query, args...)
 	var owner investigation.ToolRunObservationOwner
 	run, err := scanToolRun(row, &owner)
 	if errors.Is(err, pgx.ErrNoRows) {
