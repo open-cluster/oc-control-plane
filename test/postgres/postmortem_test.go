@@ -229,7 +229,13 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 			)
 			done <- err
 		}()
-		<-started
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("generation stopped before the source-change test: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("regeneration did not reach the snapshot boundary")
+		}
 		if _, err := pool.Exec(t.Context(), `
 			UPDATE conversation SET deleted_at = now()
 			WHERE org_id = $1 AND conversation_id = $2`,
