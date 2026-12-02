@@ -29,9 +29,8 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
-const readHeaderTimeout = 10 * time.Second
-
 const (
+	ollamaContextSize              = 32_768
 	defaultServiceName             = "oc-control-plane"
 	defaultShutdownTimeout         = 15 * time.Second
 	defaultInventoryInterval       = 5 * time.Minute
@@ -39,16 +38,10 @@ const (
 	defaultInvestigationWindowLead = conversation.DefaultIncidentWindowLead
 )
 
-const (
-	serverReadTimeout  = 30 * time.Second
-	serverWriteTimeout = 30 * time.Second
-	serverIdleTimeout  = 60 * time.Second
-)
-
 type Options struct {
 	Version           string
 	OnListen          func(net.Addr)
-	PrepareExecution  PrepareExecution
+	PrepareExecution  ai.PrepareExecution
 	ExecutionWake     <-chan struct{}
 	Model             model.ChatModel
 	ModelBaseURL      string
@@ -151,7 +144,7 @@ func Run(
 	}
 	if prepare == nil && chatModel != nil {
 		interactivity := cfg.SlackInteractivity && slackInstaller != nil && cfg.SlackSigningSecret != "" && sealer.Configured()
-		prepare = prepareAgentExecution(database, catalog, sealer, logger, chatModel, interactivity)
+		prepare = ai.PrepareAgentExecution(database, catalog, sealer, logger, chatModel, interactivity)
 	}
 
 	return serve(ctx, assembled{
@@ -186,7 +179,7 @@ type assembled struct {
 	database          *storage.Database
 	catalog           integrations.Catalog
 	sealer            seal.Sealer
-	prepareExecution  PrepareExecution
+	prepareExecution  ai.PrepareExecution
 	chatModel         model.ChatModel
 	executionWake     <-chan struct{}
 	slackWake         chan struct{}

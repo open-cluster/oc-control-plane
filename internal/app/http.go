@@ -1,17 +1,11 @@
 package app
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"log/slog"
-	"net"
 	"net/http"
 	"strings"
-	"sync"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/open-cluster/oc-control-plane/internal/api"
 	"github.com/open-cluster/oc-control-plane/internal/auth/identity"
@@ -25,83 +19,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/telemetry"
 	"github.com/open-cluster/oc-control-plane/internal/webhooks"
 )
-
-func serve(ctx context.Context, process assembled) error {
-	cfg, logger := process.config, process.logger
-	process.streamContext = ctx
-
-	handler, err := httpRoutes(process)
-	if err != nil {
-		return err
-	}
-	server := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: readHeaderTimeout,
-		ReadTimeout:       serverReadTimeout,
-		WriteTimeout:      serverWriteTimeout,
-		IdleTimeout:       serverIdleTimeout,
-		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
-	}
-
-	listener, err := net.Listen("tcp", cfg.HTTPListenAddress)
-	if err != nil {
-		return fmt.Errorf("listening on %s: %w", cfg.HTTPListenAddress, err)
-	}
-	logger.Info("HTTP listener started", slog.String("address", listener.Addr().String()))
-
-	failed := make(chan error, 2)
-	go func() {
-		if serveErr := server.Serve(listener); serveErr != nil &&
-			!errors.Is(serveErr, http.ErrServerClosed) {
-			failed <- serveErr
-			return
-		}
-		failed <- nil
-	}()
-	defer func() { _ = server.Close() }()
-
-	relays, err := startRelayEndpoint(process, failed)
-	if err != nil {
-		return err
-	}
-	defer relays.stop(defaultShutdownTimeout, logger)
-
-	if process.onListen != nil {
-		process.onListen(listener.Addr())
-	}
-
-	workerCtx, stopWorkers := context.WithCancel(ctx)
-	workers, workerCtx := errgroup.WithContext(workerCtx)
-	startWorkers(workerCtx, workers, process)
-	defer func() {
-		stopWorkers()
-		_ = workers.Wait()
-	}()
-
-	select {
-	case serveErr := <-failed:
-		return serveErr
-	case <-ctx.Done():
-	}
-
-	logger.Info("Listeners draining", slog.Int64("timeout_ms", defaultShutdownTimeout.Milliseconds()))
-	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultShutdownTimeout)
-	defer cancel()
-
-	var stopped sync.WaitGroup
-	stopped.Go(func() {
-		relays.stop(defaultShutdownTimeout, logger)
-	})
-
-	err = server.Shutdown(drainCtx)
-	stopped.Wait()
-	if err != nil {
-		return fmt.Errorf("draining: %w", err)
-	}
-	<-failed
-	logger.Info("HTTP listener drained")
-	return nil
-}
 
 func httpRoutes(process assembled) (http.Handler, error) {
 	healthRouter := health.Handlers{
@@ -179,7 +96,9 @@ func webhookRouter(process assembled) http.Handler {
 	cfg := process.config
 	agentAvailable := process.agentAvailable()
 	slackAgent := &webhooks.SlackAgent{
-		SigningSecret: cfg.SlackSigningSecret, AgentAvailable: agentAvailable, WakeExecution: process.slackWake,
+		SigningSecret:  cfg.SlackSigningSecret,
+		AgentAvailable: agentAvailable,
+		WakeExecution:  process.slackWake,
 	}
 	if cfg.SlackInteractivity {
 		slackAgent.InteractionClient = process.slackClient

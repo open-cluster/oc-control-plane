@@ -52,6 +52,26 @@ func TestNoPackageImportsKubernetes(t *testing.T) {
 	}
 }
 
+func TestHTTPServerImportsNoApplicationPackages(t *testing.T) {
+	t.Parallel()
+
+	found := false
+	for _, loaded := range loadPackages(t) {
+		if internalPackagePath(loaded.PkgPath) != "internal/server" {
+			continue
+		}
+		found = true
+		for imported := range loaded.Imports {
+			if strings.HasPrefix(imported, modulePath+"/internal/") {
+				t.Errorf("internal/server imports %s; HTTP transport accepts an assembled handler", imported)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("internal/server was not found; the gate would pass vacuously")
+	}
+}
+
 func requiredModules(t *testing.T) []string {
 	t.Helper()
 
