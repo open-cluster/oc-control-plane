@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,6 +77,7 @@ type Postmortem struct {
 	ReviewedAt          time.Time        `json:"reviewedAt,omitempty"`
 	ReviewedByUserID    *uuid.UUID       `json:"reviewedByUserId,omitempty"`
 	historical          investigation.HistoricalCitations
+	manualFields        map[string]bool
 }
 
 func (document Postmortem) MarshalJSON() ([]byte, error) {
@@ -85,6 +87,25 @@ func (document Postmortem) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	return investigation.WithHistoricalCitations(encoded, document.historical)
+}
+
+// MarshalStored retains field ownership in the database document without
+// exposing it through the public Postmortem API.
+func MarshalStored(document Postmortem) ([]byte, error) {
+	encoded, err := json.Marshal(document)
+	if err != nil || len(document.manualFields) == 0 {
+		return encoded, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return nil, err
+	}
+	manual, err := json.Marshal(document.manualFields)
+	if err != nil {
+		return nil, err
+	}
+	fields["_manualFields"] = manual
+	return json.Marshal(fields)
 }
 
 func (document *Postmortem) UnmarshalJSON(encoded []byte) error {
@@ -97,8 +118,15 @@ func (document *Postmortem) UnmarshalJSON(encoded []byte) error {
 	if err != nil {
 		return err
 	}
+	var metadata struct {
+		ManualFields map[string]bool `json:"_manualFields"`
+	}
+	if err := json.Unmarshal(encoded, &metadata); err != nil {
+		return err
+	}
 	*document = Postmortem(decoded)
 	document.historical = historical
+	document.manualFields = metadata.ManualFields
 	return nil
 }
 
@@ -146,50 +174,133 @@ type InvestigationResult struct {
 	Conclusion      investigation.Conclusion
 }
 
+func (document *Postmortem) markManual(field string) {
+	if document.manualFields == nil {
+		document.manualFields = make(map[string]bool)
+	}
+	document.manualFields[field] = true
+}
+
+// PreserveManualFields protects explicitly corrected values when a new
+// Incident snapshot is used to regenerate the rest of the document.
+func PreserveManualFields(current, draft Postmortem) Postmortem {
+	for field := range current.manualFields {
+		switch field {
+		case "title":
+			draft.Title = current.Title
+		case "executiveSummary":
+			draft.ExecutiveSummary = current.ExecutiveSummary
+		case "impact":
+			draft.Impact = current.Impact
+		case "detection":
+			draft.Detection = current.Detection
+		case "timeline":
+			draft.Timeline = append([]TimelineEntry(nil), current.Timeline...)
+		case "rootCauses":
+			draft.RootCauses = append([]CitedStatement(nil), current.RootCauses...)
+		case "contributingFactors":
+			draft.ContributingFactors = append([]CitedStatement(nil), current.ContributingFactors...)
+		case "resolution":
+			draft.Resolution = current.Resolution
+		case "whatWentWell":
+			draft.WhatWentWell = append([]string(nil), current.WhatWentWell...)
+		case "whatWentWrong":
+			draft.WhatWentWrong = append([]string(nil), current.WhatWentWrong...)
+		case "detectionGaps":
+			draft.DetectionGaps = append([]string(nil), current.DetectionGaps...)
+		case "actionItems":
+			draft.ActionItems = append([]ActionItem(nil), current.ActionItems...)
+		case "openQuestions":
+			draft.OpenQuestions = append([]string(nil), current.OpenQuestions...)
+		}
+	}
+	draft.manualFields = maps.Clone(current.manualFields)
+	return draft
+}
+
+// MarkHumanInput treats supplied operator fields as authoritative across
+// later regeneration requests.
+func MarkHumanInput(draft Postmortem, human HumanInput) Postmortem {
+	if strings.TrimSpace(human.Impact) != "" {
+		draft.Impact = human.Impact
+		draft.markManual("impact")
+	}
+	if strings.TrimSpace(human.Resolution) != "" {
+		draft.Resolution = human.Resolution
+		draft.markManual("resolution")
+	}
+	if len(human.WhatWentWell) > 0 {
+		draft.WhatWentWell = append([]string(nil), human.WhatWentWell...)
+		draft.markManual("whatWentWell")
+	}
+	if len(human.WhatWentWrong) > 0 {
+		draft.WhatWentWrong = append([]string(nil), human.WhatWentWrong...)
+		draft.markManual("whatWentWrong")
+	}
+	if len(human.DetectionGaps) > 0 {
+		draft.DetectionGaps = append([]string(nil), human.DetectionGaps...)
+		draft.markManual("detectionGaps")
+	}
+	return draft
+}
+
 func ApplyCorrections(document Postmortem, corrections Corrections) Postmortem {
 	document.historical = maps.Clone(document.historical)
 	if corrections.Title != nil {
 		document.Title = *corrections.Title
+		document.markManual("title")
 	}
 	if corrections.ExecutiveSummary != nil {
 		document.ExecutiveSummary = *corrections.ExecutiveSummary
+		document.markManual("executiveSummary")
 	}
 	if corrections.Impact != nil {
 		document.Impact = *corrections.Impact
+		document.markManual("impact")
 	}
 	if corrections.Detection != nil {
 		document.Detection = *corrections.Detection
+		document.markManual("detection")
 	}
 	if corrections.Timeline != nil {
 		document.Timeline = append([]TimelineEntry(nil), (*corrections.Timeline)...)
 		delete(document.historical, "timeline")
+		document.markManual("timeline")
 	}
 	if corrections.RootCauses != nil {
 		document.RootCauses = append([]CitedStatement(nil), (*corrections.RootCauses)...)
 		delete(document.historical, "rootCauses")
+		document.markManual("rootCauses")
 	}
 	if corrections.ContributingFactors != nil {
 		document.ContributingFactors = append([]CitedStatement(nil), (*corrections.ContributingFactors)...)
 		delete(document.historical, "contributingFactors")
+		document.markManual("contributingFactors")
 	}
 	if corrections.Resolution != nil {
 		document.Resolution = *corrections.Resolution
+		document.markManual("resolution")
 	}
 	if corrections.WhatWentWell != nil {
 		document.WhatWentWell = append([]string(nil), (*corrections.WhatWentWell)...)
+		document.markManual("whatWentWell")
 	}
 	if corrections.WhatWentWrong != nil {
 		document.WhatWentWrong = append([]string(nil), (*corrections.WhatWentWrong)...)
+		document.markManual("whatWentWrong")
 	}
 	if corrections.DetectionGaps != nil {
 		document.DetectionGaps = append([]string(nil), (*corrections.DetectionGaps)...)
+		document.markManual("detectionGaps")
 	}
 	if corrections.ActionItems != nil {
 		document.ActionItems = append([]ActionItem(nil), (*corrections.ActionItems)...)
 		delete(document.historical, "actionItems")
+		document.markManual("actionItems")
 	}
 	if corrections.OpenQuestions != nil {
 		document.OpenQuestions = append([]string(nil), (*corrections.OpenQuestions)...)
+		document.markManual("openQuestions")
 	}
 	return document
 }
