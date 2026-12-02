@@ -107,10 +107,11 @@ func readPostmortemGenerationInput(
 	}
 
 	results, err := tx.Query(ctx, `
-		SELECT investigation_id, conclusion
-		  FROM investigation i
-		 WHERE incident_id = $1 AND org_id = $2 AND status = $3 AND `+webInvestigationSource+`
-		 ORDER BY created_at, investigation_id LIMIT $4`, incidentID, organization,
+		SELECT i.investigation_id, i.conclusion
+		  FROM investigation i`+investigationExecutionJoin+`
+		 WHERE i.incident_id = $1 AND i.org_id = $2 AND `+investigationLifecycleStatus+` = $3
+		   AND `+webInvestigationSource+`
+		 ORDER BY i.created_at, i.investigation_id LIMIT $4`, incidentID, organization,
 		int16(investigation.StatusConcluded), maxPostmortemSnapshotRows+1)
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem conclusions: %w", err)
@@ -202,7 +203,7 @@ func readPostmortemGenerationInput(
 		  CROSS JOIN LATERAL (VALUES
 		      (e.started_at, 'Investigation started'),
 		      (i.concluded_at,
-		       CASE i.status WHEN 2 THEN 'Investigation concluded'
+		       CASE `+investigationLifecycleStatus+` WHEN 2 THEN 'Investigation concluded'
 		                     WHEN 3 THEN 'Investigation failed'
 		                     WHEN 4 THEN 'Investigation cancelled' END)
 		  ) point(at, description)

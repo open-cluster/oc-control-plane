@@ -5,6 +5,7 @@ import "errors"
 var (
 	ErrUnknown             = errors.New("investigation unknown")
 	ErrAlreadyEnded        = errors.New("investigation has already ended")
+	ErrConversationBusy   = errors.New("conversation already has an active investigation")
 	ErrIncidentUnknown     = errors.New("incident unknown")
 	ErrQueueFull           = errors.New("this organization has too many investigations waiting")
 	ErrReasonerUnavailable = errors.New("the reasoning boundary is unavailable")

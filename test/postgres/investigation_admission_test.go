@@ -54,6 +54,24 @@ func TestCreateInvestigationEnforcesBacklogAtomically(t *testing.T) {
 	}
 }
 
+func TestConversationRefusesOverlappingInvestigations(t *testing.T) {
+	database, organization := migratedDatabase(t)
+	opened := openConversation(t, database, organization, "checkout is slow")
+	principal := ownerOf(t, organization)
+	request := investigation.NewInvestigation{
+		ConversationID: opened.ID,
+		Subject:        "checkout connection pool",
+		WindowFrom:     time.Now().Add(-time.Hour),
+		WindowUntil:    time.Now(),
+	}
+	if _, err := database.CreateInvestigation(t.Context(), principal, organization, request, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateInvestigation(t.Context(), principal, organization, request, 10); !errors.Is(err, investigation.ErrConversationBusy) {
+		t.Fatalf("duplicate active Investigation returned %v, want a conflict", err)
+	}
+}
+
 func awaitInvestigationAdmissionWaiters(t *testing.T, ctx context.Context, pool *pgxpool.Pool, wanted int) {
 	t.Helper()
 	ticker := time.NewTicker(10 * time.Millisecond)

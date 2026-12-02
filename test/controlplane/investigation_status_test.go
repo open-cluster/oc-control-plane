@@ -54,6 +54,21 @@ func TestInvestigationStatusFollowsTheExecutionLeaseThroughRecovery(t *testing.T
 		t.Fatal(err)
 	}
 	assertStatus("running")
+	// A retained Investigation status cannot override a current lease.
+	var priorStatus *int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM investigation WHERE org_id = $1 AND investigation_id = $2`, org, claimed.InvestigationID).Scan(&priorStatus); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE investigation SET status = 3, concluded_at = now(), error = 'retained failure'
+		WHERE org_id = $1 AND investigation_id = $2`, org, claimed.InvestigationID); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus("running")
+	if _, err := pool.Exec(ctx, `UPDATE investigation SET status = $3, concluded_at = NULL, error = ''
+		WHERE org_id = $1 AND investigation_id = $2`, org, claimed.InvestigationID, priorStatus); err != nil {
+		t.Fatal(err)
+	}
+
 	resumed, err := database.ClaimAgentExecution(ctx, org, claimed.ID, time.Minute)
 	if err != nil || resumed.LeaseToken == claimed.LeaseToken {
 		t.Fatalf("recovery = %+v: %v", resumed, err)
