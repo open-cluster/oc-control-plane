@@ -61,10 +61,12 @@ type runView struct {
 
 type observationView struct {
 	runView
-	InvestigationID string  `json:"investigationId"`
-	ObservationText *string `json:"observationText"`
-	IntegrationName string  `json:"integrationName,omitempty"`
-	IntegrationType string  `json:"integrationType,omitempty"`
+	InvestigationID uuid.UUID `json:"investigationId,omitzero"`
+	ConversationID  uuid.UUID `json:"conversationId,omitzero"`
+	ExecutionID     uuid.UUID `json:"executionId,omitzero"`
+	ObservationText *string   `json:"observationText"`
+	IntegrationName string    `json:"integrationName,omitempty"`
+	IntegrationType string    `json:"integrationType,omitempty"`
 }
 
 type detailView struct {
