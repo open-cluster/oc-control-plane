@@ -157,10 +157,14 @@ func DraftFrom(input GenerationInput) Postmortem {
 		draft.ContributingFactors = []CitedStatement{{Statement: NeedsHumanInput}}
 	}
 	if len(draft.ActionItems) == 0 {
-		draft.ActionItems = []ActionItem{{Title:        NeedsHumanInput,
-			Owner:        NeedsHumanInput,
-			Deadline:     NeedsHumanInput,
-			Verification: NeedsHumanInput}}
+		draft.ActionItems = []ActionItem{
+			{
+				Title:        NeedsHumanInput,
+				Owner:        NeedsHumanInput,
+				Deadline:     NeedsHumanInput,
+				Verification: NeedsHumanInput,
+			},
+		}
 	}
 	if len(draft.OpenQuestions) == 0 {
 		draft.OpenQuestions = []string{NeedsHumanInput}
