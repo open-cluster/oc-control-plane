@@ -294,7 +294,7 @@ func (p *Database) CreateDraft(
 	}
 	var result postmortem.Postmortem
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		document, err := json.Marshal(draft)
+		document, err := postmortem.MarshalStored(draft)
 		if err != nil {
 			return err
 		}
@@ -350,7 +350,7 @@ func (p *Database) ReplaceDraft(
 		}
 		draft.ReviewedAt = time.Time{}
 		draft.ReviewedByUserID = nil
-		document, err := json.Marshal(draft)
+		document, err := postmortem.MarshalStored(draft)
 		if err != nil {
 			return err
 		}
@@ -516,7 +516,7 @@ func (p *Database) Correct(
 		}
 		current = postmortem.ApplyCorrections(current, corrections)
 		current.Revision++
-		document, err := json.Marshal(current)
+		document, err := postmortem.MarshalStored(current)
 		if err != nil {
 			return err
 		}
