@@ -158,7 +158,7 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		t.Fatalf("wrong testimony in Postmortem: %s", testimony)
 	}
 	created, err := database.CreateDraft(context.Background(), principal,
-		organization, draft)
+		organization, draft, nil)
 	if err != nil || created.Revision != 1 || created.Status != postmortem.StatusDraft ||
 		created.CreatedAt.IsZero() || created.UpdatedAt.IsZero() {
 		t.Fatalf("created = %+v err=%v", created, err)
@@ -167,7 +167,7 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	draft.Revision = 2
 	draft.Resolution = "Rolled back the deployment."
 	replaced, err := database.ReplaceDraft(context.Background(), principal,
-		organization, postmortem.StatusDraft, draft)
+		organization, postmortem.StatusDraft, draft, nil)
 	if err != nil || replaced.Revision != 2 || replaced.Resolution != draft.Resolution {
 		t.Fatalf("replaced = %+v err=%v", replaced, err)
 	}
