@@ -195,23 +195,23 @@ func PreserveManualFields(current, draft Postmortem) Postmortem {
 		case "detection":
 			draft.Detection = current.Detection
 		case "timeline":
-			draft.Timeline = append([]TimelineEntry(nil), current.Timeline...)
+			draft.Timeline = append([]TimelineEntry{}, current.Timeline...)
 		case "rootCauses":
-			draft.RootCauses = append([]CitedStatement(nil), current.RootCauses...)
+			draft.RootCauses = append([]CitedStatement{}, current.RootCauses...)
 		case "contributingFactors":
-			draft.ContributingFactors = append([]CitedStatement(nil), current.ContributingFactors...)
+			draft.ContributingFactors = append([]CitedStatement{}, current.ContributingFactors...)
 		case "resolution":
 			draft.Resolution = current.Resolution
 		case "whatWentWell":
-			draft.WhatWentWell = append([]string(nil), current.WhatWentWell...)
+			draft.WhatWentWell = append([]string{}, current.WhatWentWell...)
 		case "whatWentWrong":
-			draft.WhatWentWrong = append([]string(nil), current.WhatWentWrong...)
+			draft.WhatWentWrong = append([]string{}, current.WhatWentWrong...)
 		case "detectionGaps":
-			draft.DetectionGaps = append([]string(nil), current.DetectionGaps...)
+			draft.DetectionGaps = append([]string{}, current.DetectionGaps...)
 		case "actionItems":
-			draft.ActionItems = append([]ActionItem(nil), current.ActionItems...)
+			draft.ActionItems = append([]ActionItem{}, current.ActionItems...)
 		case "openQuestions":
-			draft.OpenQuestions = append([]string(nil), current.OpenQuestions...)
+			draft.OpenQuestions = append([]string{}, current.OpenQuestions...)
 		}
 	}
 	draft.manualFields = maps.Clone(current.manualFields)
@@ -230,15 +230,15 @@ func MarkHumanInput(draft Postmortem, human HumanInput) Postmortem {
 		draft.markManual("resolution")
 	}
 	if len(human.WhatWentWell) > 0 {
-		draft.WhatWentWell = append([]string(nil), human.WhatWentWell...)
+		draft.WhatWentWell = append([]string{}, human.WhatWentWell...)
 		draft.markManual("whatWentWell")
 	}
 	if len(human.WhatWentWrong) > 0 {
-		draft.WhatWentWrong = append([]string(nil), human.WhatWentWrong...)
+		draft.WhatWentWrong = append([]string{}, human.WhatWentWrong...)
 		draft.markManual("whatWentWrong")
 	}
 	if len(human.DetectionGaps) > 0 {
-		draft.DetectionGaps = append([]string(nil), human.DetectionGaps...)
+		draft.DetectionGaps = append([]string{}, human.DetectionGaps...)
 		draft.markManual("detectionGaps")
 	}
 	return draft
@@ -246,6 +246,7 @@ func MarkHumanInput(draft Postmortem, human HumanInput) Postmortem {
 
 func ApplyCorrections(document Postmortem, corrections Corrections) Postmortem {
 	document.historical = maps.Clone(document.historical)
+	document.manualFields = maps.Clone(document.manualFields)
 	if corrections.Title != nil {
 		document.Title = *corrections.Title
 		document.markManual("title")
@@ -263,17 +264,17 @@ func ApplyCorrections(document Postmortem, corrections Corrections) Postmortem {
 		document.markManual("detection")
 	}
 	if corrections.Timeline != nil {
-		document.Timeline = append([]TimelineEntry(nil), (*corrections.Timeline)...)
+		document.Timeline = append([]TimelineEntry{}, (*corrections.Timeline)...)
 		delete(document.historical, "timeline")
 		document.markManual("timeline")
 	}
 	if corrections.RootCauses != nil {
-		document.RootCauses = append([]CitedStatement(nil), (*corrections.RootCauses)...)
+		document.RootCauses = append([]CitedStatement{}, (*corrections.RootCauses)...)
 		delete(document.historical, "rootCauses")
 		document.markManual("rootCauses")
 	}
 	if corrections.ContributingFactors != nil {
-		document.ContributingFactors = append([]CitedStatement(nil), (*corrections.ContributingFactors)...)
+		document.ContributingFactors = append([]CitedStatement{}, (*corrections.ContributingFactors)...)
 		delete(document.historical, "contributingFactors")
 		document.markManual("contributingFactors")
 	}
@@ -282,24 +283,24 @@ func ApplyCorrections(document Postmortem, corrections Corrections) Postmortem {
 		document.markManual("resolution")
 	}
 	if corrections.WhatWentWell != nil {
-		document.WhatWentWell = append([]string(nil), (*corrections.WhatWentWell)...)
+		document.WhatWentWell = append([]string{}, (*corrections.WhatWentWell)...)
 		document.markManual("whatWentWell")
 	}
 	if corrections.WhatWentWrong != nil {
-		document.WhatWentWrong = append([]string(nil), (*corrections.WhatWentWrong)...)
+		document.WhatWentWrong = append([]string{}, (*corrections.WhatWentWrong)...)
 		document.markManual("whatWentWrong")
 	}
 	if corrections.DetectionGaps != nil {
-		document.DetectionGaps = append([]string(nil), (*corrections.DetectionGaps)...)
+		document.DetectionGaps = append([]string{}, (*corrections.DetectionGaps)...)
 		document.markManual("detectionGaps")
 	}
 	if corrections.ActionItems != nil {
-		document.ActionItems = append([]ActionItem(nil), (*corrections.ActionItems)...)
+		document.ActionItems = append([]ActionItem{}, (*corrections.ActionItems)...)
 		delete(document.historical, "actionItems")
 		document.markManual("actionItems")
 	}
 	if corrections.OpenQuestions != nil {
-		document.OpenQuestions = append([]string(nil), (*corrections.OpenQuestions)...)
+		document.OpenQuestions = append([]string{}, (*corrections.OpenQuestions)...)
 		document.markManual("openQuestions")
 	}
 	return document
