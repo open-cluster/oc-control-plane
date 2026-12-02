@@ -28,10 +28,13 @@ const investigationRunColumns = `r.tool_run_id, r.integration_id, coalesce(r.ord
 const investigationExecutionJoin = `
 	LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id`
 
-const investigationLifecycleStatus = `CASE e.status
-	WHEN 'completed' THEN 2 WHEN 'failed' THEN 3 WHEN 'cancelled' THEN 4
-	ELSE CASE WHEN e.execution_id IS NOT NULL THEN 1 ELSE i.status END
-	END::smallint`
+const investigationLifecycleStatus = `CASE
+	WHEN e.status = 'completed' THEN 2
+	WHEN e.status = 'failed' THEN 3
+	WHEN e.status = 'cancelled' THEN 4
+	WHEN e.execution_id IS NOT NULL THEN 1
+	ELSE i.status
+END::smallint`
 
 const investigationColumns = `i.investigation_id, i.incident_id,
 	       i.conversation_id, i.subject, i.window_from, i.window_until, ` + investigationLifecycleStatus + `, i.conclusion,
