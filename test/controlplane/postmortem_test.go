@@ -1,12 +1,18 @@
 package controlplane
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
 
@@ -79,5 +85,163 @@ func TestResolvedIncidentPostmortemDraftCanBeCorrectedRegeneratedAndReviewed(t *
 		draft.ReviewedByUserID == nil || *draft.ReviewedByUserID == uuid.Nil ||
 		draft.Impact != "A subset of checkout requests failed." {
 		t.Fatalf("reviewed draft = %+v", draft)
+	}
+}
+
+type postmortemModel struct {
+	bufferedModel
+	requests chan []*message.Msg
+	results  chan string
+}
+
+func (m postmortemModel) Chat(
+	ctx context.Context, prompt []*message.Msg, options ...model.CallOption,
+) (*model.ChatResponse, error) {
+	if !reportRequested(options) {
+		return nil, errors.New("unexpected model request")
+	}
+	m.requests <- prompt
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-m.results:
+		if result == "" {
+			return nil, errors.New("controlled provider failure")
+		}
+		return toolResponse("postmortem", "generate_structured_output", result), nil
+	}
+}
+
+func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
+	agent := postmortemModel{
+		requests: make(chan []*message.Msg, 4),
+		results:  make(chan string, 4),
+	}
+	plane, _ := agentPlane(t, agent)
+	created := plane.createAlertmanager(t, "Alertmanager for native draft")
+	name, fingerprint := "CheckoutUnavailable", "native-postmortem"
+	key := `{}:{alertname="CheckoutUnavailable"}`
+	started := time.Now().UTC().Add(-time.Hour)
+	for _, payload := range []string{
+		grouped(key, fingerprint, name, started),
+		groupedResolution(key, fingerprint, name, started, started.Add(20*time.Minute)),
+	} {
+		if status, body := plane.deliver(t, created.Integration.ID, created.WebhookSecret,
+			[]byte(payload)); status != http.StatusAccepted {
+			t.Fatalf("delivery = %d: %s", status, body)
+		}
+	}
+	incident := plane.incidentByTitle(t, name)
+	connection, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close(t.Context()) }()
+	if _, err := connection.Exec(t.Context(), `
+		WITH sources AS (
+		    INSERT INTO conversation (org_id, conversation_id, incident_id, source, title)
+		    SELECT $1, gen_random_uuid(), $2, source, source
+		      FROM (VALUES ('web'), ('slack')) allowed(source)
+		    RETURNING org_id, conversation_id, source
+		)
+		INSERT INTO conversation_message (org_id, conversation_id, sequence, role, author_id, author_name,
+		    text, window_from, window_until)
+		SELECT org_id, conversation_id, 1, 1, 'author', 'On call',
+		       CASE source WHEN 'web' THEN 'Observed the rollback.' ELSE 'Private Slack testimony.' END,
+		       now()-interval '1 hour', now() FROM sources`, surfaceOrg, incident); err != nil {
+		t.Fatal(err)
+	}
+	assessment, successfulRead, failedRead := uuid.New(), uuid.New(), uuid.New()
+	if _, err := connection.Exec(t.Context(), `
+		INSERT INTO investigation (org_id, investigation_id, incident_id, subject, window_from,
+		    window_until, status, concluded_at, conclusion)
+		VALUES ($1, $3, $2, 'Checkout unavailable', now()-interval '1 hour', now(), 2, now(),
+		    jsonb_build_object('status', 'supported_explanation', 'summary', 'Checkout exhausted its connections.',
+		        'findings', jsonb_build_array(jsonb_build_object('kind', 'cause', 'statement', 'The pool exhausted its connections.',
+		            'evidenceRefs', jsonb_build_array(jsonb_build_object('toolRunId', $4::uuid))))))`,
+		surfaceOrg, incident, assessment, successfulRead); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(t.Context(), `
+		INSERT INTO investigation_tool_run (org_id, investigation_id, tool_run_id, ordinal, tool,
+		    purpose, window_from, window_until, outcome, error, started_at, finished_at)
+		VALUES ($1, $2, $3, 1, 'read', 'Checked the pool', now()-interval '1 hour', now(), 1, '', now(), now()),
+		       ($1, $2, $4, 2, 'read', 'Checked retries', now()-interval '1 hour', now(), 2, 'read failed', now(), now())`,
+		surfaceOrg, assessment, successfulRead, failedRead); err != nil {
+		t.Fatal(err)
+	}
+	url := plane.base(surfaceOrg) + "/incidents/" + incident + "/postmortem"
+	narrative := func(citation uuid.UUID) string {
+		result, err := json.Marshal(map[string]any{
+			"executiveSummary": "Checkout ran out of database connections.",
+			"rootCauses": []map[string]any{{
+				"statement":       "The pool exhausted its connections.",
+				"investigationId": assessment,
+				"evidenceRefs":    []map[string]any{{"toolRunId": citation}},
+			}},
+			"contributingFactors": []any{},
+			"openQuestions":       []string{"Did retry traffic delay recovery?"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(result)
+	}
+	agent.results <- narrative(successfulRead)
+	status, body := plane.call(t, http.MethodPost, url, map[string]string{
+		"resolution": "Rolled back the deployment.",
+	})
+	if status != http.StatusCreated || !strings.Contains(body, "Did retry traffic delay recovery?") {
+		t.Fatalf("native draft = %d: %s", status, body)
+	}
+	var draft postmortem.Postmortem
+	decodeInto(t, body, &draft)
+	if draft.ExecutiveSummary != "Checkout ran out of database connections." || len(draft.RootCauses) != 1 ||
+		len(draft.RootCauses[0].EvidenceRefs) != 1 || draft.RootCauses[0].EvidenceRefs[0].ToolRunID != successfulRead {
+		t.Fatalf("native draft lost the approved causal evidence: %+v", draft.RootCauses)
+	}
+	select {
+	case captured := <-agent.requests:
+		if len(captured) != 2 || captured[1].GetTextContent("") == nil {
+			t.Fatalf("expected one prepared snapshot, got %d messages", len(captured))
+		}
+		snapshot := *captured[1].GetTextContent("")
+		for _, fact := range []string{incident, name, "On call", "Observed the rollback.", "Rolled back the deployment.",
+			assessment.String(), successfulRead.String()} {
+			if !strings.Contains(snapshot, fact) {
+				t.Errorf("snapshot omitted %q", fact)
+			}
+		}
+		if strings.Contains(snapshot, "Private Slack testimony.") {
+			t.Error("native draft exposed private Slack testimony")
+		}
+	default:
+		t.Fatal("the configured native model was not used")
+	}
+	if status, body = plane.call(t, http.MethodPost, url+"/review", nil); status != http.StatusOK {
+		t.Fatalf("review = %d: %s", status, body)
+	}
+	var reviewed postmortem.Postmortem
+	decodeInto(t, body, &reviewed)
+	for _, result := range []string{"", narrative(uuid.New()), narrative(failedRead)} {
+		agent.results <- result
+		if status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil); status != http.StatusBadGateway {
+			t.Fatalf("invalid draft replaced a review: %d: %s", status, body)
+		}
+	}
+	requests := len(agent.requests)
+	status, body = plane.call(t, http.MethodPost, url+"/regenerate", map[string]string{
+		"resolution": strings.Repeat("x", 33<<10),
+	})
+	if status != http.StatusUnprocessableEntity || len(agent.requests) != requests {
+		t.Fatalf("oversized snapshot reached the provider: %d: %s", status, body)
+	}
+	status, body = plane.call(t, http.MethodGet, url, nil)
+	var saved postmortem.Postmortem
+	decodeInto(t, body, &saved)
+	if status != http.StatusOK || saved.Status != postmortem.StatusReviewed ||
+		saved.Revision != reviewed.Revision || !saved.ReviewedAt.Equal(reviewed.ReviewedAt) ||
+		saved.Resolution != reviewed.Resolution || !strings.Contains(body, "Did retry traffic delay recovery?") {
+		t.Fatalf("failed regenerations changed the reviewed Postmortem: %d: %s", status, body)
 	}
 }

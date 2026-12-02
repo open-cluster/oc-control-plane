@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "required": ["executiveSummary", "rootCauses", "contributingFactors", "openQuestions"],
+  "additionalProperties": false,
+  "properties": {
+    "executiveSummary": {"type": "string"},
+    "rootCauses": {"type": "array", "items": {"$ref": "#/$defs/citedStatement"}},
+    "contributingFactors": {"type": "array", "items": {"$ref": "#/$defs/citedStatement"}},
+    "openQuestions": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "citedStatement": {
+      "type": "object",
+      "required": ["statement", "investigationId", "evidenceRefs"],
+      "additionalProperties": false,
+      "properties": {
+        "statement": {"type": "string"},
+        "investigationId": {"type": "string"},
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["toolRunId"],
+            "additionalProperties": false,
+            "properties": {"toolRunId": {"type": "string"}}
+          }
+        }
+      }
+    }
+  }
+}

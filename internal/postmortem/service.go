@@ -2,6 +2,7 @@ package postmortem
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 
@@ -32,14 +33,27 @@ type Store interface {
 	CreateDraft(ctx context.Context, who authz.Principal, org uuid.UUID,
 		draft Postmortem) (Postmortem, error)
 	ReplaceDraft(ctx context.Context, who authz.Principal, org uuid.UUID,
-		draft Postmortem) (Postmortem, error)
+		currentStatus Status, draft Postmortem) (Postmortem, error)
 	Correct(ctx context.Context, who authz.Principal, org uuid.UUID,
 		incident uuid.UUID, corrections Corrections) (Postmortem, error)
 	Review(ctx context.Context, who authz.Principal, org uuid.UUID,
 		incident uuid.UUID) (Postmortem, error)
 }
 
-type Service struct{ Store Store }
+// DraftGenerator produces a Postmortem from an authorized Incident snapshot.
+type DraftGenerator func(context.Context, GenerationInput, string) (Postmortem, error)
+
+type Service struct {
+	Store Store
+	Draft DraftGenerator
+}
+
+func (s Service) generateDraft(ctx context.Context, input GenerationInput, author string) (Postmortem, error) {
+	if s.Draft != nil {
+		return s.Draft(ctx, input, author)
+	}
+	return DraftFrom(input), nil
+}
 
 func (s Service) Generate(
 	ctx context.Context,
@@ -52,9 +66,22 @@ func (s Service) Generate(
 	if err != nil {
 		return Postmortem{}, err
 	}
+	if s.Draft != nil {
+		_, err := s.Store.Postmortem(ctx, organization, incident)
+		switch {
+		case err == nil:
+			return Postmortem{}, ErrAlreadyExists
+		case !errors.Is(err, ErrUnknown):
+			return Postmortem{}, err
+		}
+	}
 	input.IncidentID = incident
 	input.Human = human
-	return s.Store.CreateDraft(ctx, who, organization, DraftFrom(input))
+	draft, err := s.generateDraft(ctx, input, who.DisplayName())
+	if err != nil {
+		return Postmortem{}, err
+	}
+	return s.Store.CreateDraft(ctx, who, organization, draft)
 }
 
 func (s Service) Regenerate(
@@ -74,7 +101,10 @@ func (s Service) Regenerate(
 	}
 	input.IncidentID = incident
 	input.Human = human
-	draft := DraftFrom(input)
+	draft, err := s.generateDraft(ctx, input, who.DisplayName())
+	if err != nil {
+		return Postmortem{}, err
+	}
 	draft.Revision = current.Revision + 1
-	return s.Store.ReplaceDraft(ctx, who, organization, draft)
+	return s.Store.ReplaceDraft(ctx, who, organization, current.Status, draft)
 }

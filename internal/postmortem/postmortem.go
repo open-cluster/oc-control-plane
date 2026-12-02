@@ -25,6 +25,9 @@ var (
 	ErrNotEligible         = errors.New("incident is not resolved")
 	ErrAlreadyExists       = errors.New("postmortem already exists")
 	ErrAlreadyReviewed     = errors.New("postmortem is already reviewed")
+	ErrDraftGeneration     = errors.New("postmortem draft generation failed")
+	ErrSnapshotTooLarge    = errors.New("postmortem incident snapshot is too large")
+	ErrRevisionChanged     = errors.New("postmortem changed during generation")
 	ErrUnavailableEvidence = errors.New("postmortem correction cites unavailable evidence")
 )
 

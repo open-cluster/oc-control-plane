@@ -35,7 +35,7 @@ func (s *serviceStore) CreateDraft(_ context.Context, _ authz.Principal,
 	return draft, nil
 }
 func (s *serviceStore) ReplaceDraft(_ context.Context, _ authz.Principal,
-	_ uuid.UUID, draft Postmortem) (Postmortem, error) {
+	_ uuid.UUID, _ Status, draft Postmortem) (Postmortem, error) {
 	s.replaced = draft
 	return draft, nil
 }

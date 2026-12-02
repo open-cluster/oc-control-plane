@@ -167,9 +167,13 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "postmortem not found"})
 	case errors.Is(err, ErrUnavailableEvidence):
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
+	case errors.Is(err, ErrDraftGeneration):
+		writeJSON(writer, http.StatusBadGateway, errorView{Error: err.Error()})
+	case errors.Is(err, ErrSnapshotTooLarge):
+		writeJSON(writer, http.StatusUnprocessableEntity, errorView{Error: err.Error()})
 	case errors.Is(err, ErrNotEligible):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
-	case errors.Is(err, ErrAlreadyExists), errors.Is(err, ErrAlreadyReviewed):
+	case errors.Is(err, ErrAlreadyExists), errors.Is(err, ErrAlreadyReviewed), errors.Is(err, ErrRevisionChanged):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
 	default:
 		if h.Logger != nil {

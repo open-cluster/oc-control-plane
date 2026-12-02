@@ -42,7 +42,27 @@ func (p *Database) GenerationInput(
 	if err != nil {
 		return postmortem.GenerationInput{}, err
 	}
-	record, err := p.queries.PostmortemIncident(ctx, dbgen.PostmortemIncidentParams{
+	var input postmortem.GenerationInput
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	}, func(tx pgx.Tx) error {
+		var err error
+		input, err = readPostmortemGenerationInput(ctx, tx, p.queries.WithTx(tx), organization, incidentID)
+		return err
+	})
+	if err != nil {
+		return postmortem.GenerationInput{}, err
+	}
+	return input, nil
+}
+
+const maxPostmortemSnapshotRows = 256
+
+func readPostmortemGenerationInput(
+	ctx context.Context, tx pgx.Tx, queries *dbgen.Queries, organization, incidentID uuid.UUID,
+) (postmortem.GenerationInput, error) {
+	record, err := queries.PostmortemIncident(ctx, dbgen.PostmortemIncidentParams{
 		OrgID: organization, IncidentID: incidentID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -61,11 +81,11 @@ func (p *Database) GenerationInput(
 		IncidentID: incidentID, Title: record.Title,
 		FirstSeenAt: record.FirstSeenAt, ResolvedAt: record.ResolvedAt.Time,
 	}
-	alerts, err := pool.Query(ctx, `
+	alerts, err := tx.Query(ctx, `
 		SELECT title, summary, started_at
 		  FROM alert_event
 		 WHERE incident_id = $1 AND org_id = $2
-		 ORDER BY started_at, alert_event_id`, incidentID, organization)
+		 ORDER BY started_at, alert_event_id LIMIT $3`, incidentID, organization, maxPostmortemSnapshotRows+1)
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem alert events: %w", err)
 	}
@@ -79,21 +99,30 @@ func (p *Database) GenerationInput(
 	}
 	err = alerts.Err()
 	alerts.Close()
+	if len(input.AlertEvents) > maxPostmortemSnapshotRows {
+		return postmortem.GenerationInput{}, postmortem.ErrSnapshotTooLarge
+	}
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem alert events: %w", err)
 	}
 
-	results, err := pool.Query(ctx, `
+	results, err := tx.Query(ctx, `
 		SELECT investigation_id, conclusion
 		  FROM investigation i
 		 WHERE incident_id = $1 AND org_id = $2 AND status = $3 AND `+webInvestigationSource+`
-		 ORDER BY created_at, investigation_id`, incidentID, organization,
-		int16(investigation.StatusConcluded))
+		 ORDER BY created_at, investigation_id LIMIT $4`, incidentID, organization,
+		int16(investigation.StatusConcluded), maxPostmortemSnapshotRows+1)
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem conclusions: %w", err)
 	}
 	var retainedReports map[uuid.UUID]investigation.HistoricalCitations
+	var conclusions int
 	for results.Next() {
+		conclusions++
+		if conclusions > maxPostmortemSnapshotRows {
+			results.Close()
+			return postmortem.GenerationInput{}, postmortem.ErrSnapshotTooLarge
+		}
 		var result postmortem.InvestigationResult
 		var document []byte
 		if err = results.Scan(&result.InvestigationID, &document); err != nil {
@@ -125,12 +154,13 @@ func (p *Database) GenerationInput(
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem conclusions: %w", err)
 	}
 
-	runs, err := pool.Query(ctx, `
+	runs, err := tx.Query(ctx, `
 		SELECT i.investigation_id, r.tool_run_id, coalesce(r.ordinal, 0), r.tool, r.purpose,
 		       r.outcome, r.summary, r.started_at, r.finished_at
 		  FROM investigation_tool_run r `+toolRunOwnerJoins+`
 		 WHERE i.incident_id = $1 AND r.org_id = $2 AND r.outcome IS NOT NULL AND `+webInvestigationSource+`
-		 ORDER BY i.created_at, r.ordinal, r.started_at, r.tool_run_id`, incidentID, organization)
+		 ORDER BY i.created_at, r.ordinal, r.started_at, r.tool_run_id LIMIT $3`,
+		incidentID, organization, maxPostmortemSnapshotRows+1)
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem tool runs: %w", err)
 	}
@@ -152,6 +182,9 @@ func (p *Database) GenerationInput(
 	}
 	err = runs.Err()
 	runs.Close()
+	if len(input.Runs) > maxPostmortemSnapshotRows {
+		return postmortem.GenerationInput{}, postmortem.ErrSnapshotTooLarge
+	}
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem tool runs: %w", err)
 	}
@@ -162,7 +195,7 @@ func (p *Database) GenerationInput(
 		}
 	}
 
-	timeline, err := pool.Query(ctx, `
+	timeline, err := tx.Query(ctx, `
 		SELECT i.investigation_id::text, point.at, point.description
 		  FROM investigation i
 		  LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
@@ -174,7 +207,8 @@ func (p *Database) GenerationInput(
 		                     WHEN 4 THEN 'Investigation cancelled' END)
 		  ) point(at, description)
 		 WHERE i.incident_id = $1 AND i.org_id = $2 AND point.at IS NOT NULL AND point.description IS NOT NULL
-		   AND `+webInvestigationSource+` ORDER BY point.at, i.investigation_id`, incidentID, organization)
+		   AND `+webInvestigationSource+` ORDER BY point.at, i.investigation_id LIMIT $3`,
+		incidentID, organization, maxPostmortemSnapshotRows+1)
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading Postmortem Investigation timeline: %w", err)
 	}
@@ -188,11 +222,14 @@ func (p *Database) GenerationInput(
 	}
 	err = timeline.Err()
 	timeline.Close()
+	if len(input.InvestigationTimeline) > maxPostmortemSnapshotRows {
+		return postmortem.GenerationInput{}, postmortem.ErrSnapshotTooLarge
+	}
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading Postmortem Investigation timeline: %w", err)
 	}
 
-	messages, err := pool.Query(ctx, `
+	messages, err := tx.Query(ctx, `
 		SELECT m.author_name, m.text, m.created_at
 		  FROM conversation_message m
 		  JOIN conversation c
@@ -201,8 +238,8 @@ func (p *Database) GenerationInput(
 		    ON i.org_id = m.org_id AND i.investigation_id = m.investigation_id
 		 WHERE c.incident_id = $1 AND m.org_id = $2 AND c.source = 'web' AND c.deleted_at IS NULL
 		   AND m.role = $3 AND btrim(m.author_id) <> '' AND btrim(m.author_name) <> '' AND `+webInvestigationSource+`
-		 ORDER BY m.created_at, m.conversation_id, m.sequence`,
-		incidentID, organization, int16(conversation.RoleUser))
+		 ORDER BY m.created_at, m.conversation_id, m.sequence LIMIT $4`,
+		incidentID, organization, int16(conversation.RoleUser), maxPostmortemSnapshotRows+1)
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem messages: %w", err)
 	}
@@ -216,6 +253,9 @@ func (p *Database) GenerationInput(
 	}
 	err = messages.Err()
 	messages.Close()
+	if len(input.Messages) > maxPostmortemSnapshotRows {
+		return postmortem.GenerationInput{}, postmortem.ErrSnapshotTooLarge
+	}
 	if err != nil {
 		return postmortem.GenerationInput{}, fmt.Errorf("reading postmortem messages: %w", err)
 	}
@@ -258,6 +298,9 @@ func (p *Database) CreateDraft(
 		if err != nil {
 			return err
 		}
+		if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
+			return err
+		}
 		queries := p.queries.WithTx(tx)
 		row, err := queries.CreatePostmortemDraft(ctx, dbgen.CreatePostmortemDraftParams{
 			OrgID: organization, IncidentID: draft.IncidentID, Status: string(postmortem.StatusDraft), Document: document,
@@ -284,7 +327,7 @@ func (p *Database) CreateDraft(
 
 func (p *Database) ReplaceDraft(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
-	draft postmortem.Postmortem,
+	currentStatus postmortem.Status, draft postmortem.Postmortem,
 ) (postmortem.Postmortem, error) {
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
@@ -295,10 +338,20 @@ func (p *Database) ReplaceDraft(
 	}
 	var result postmortem.Postmortem
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		current, err := readWebPostmortem(ctx, tx, organization, draft.IncidentID, true)
+		if err != nil {
+			return err
+		}
+		if current.Revision+1 != draft.Revision || current.Status != currentStatus {
+			return postmortem.ErrRevisionChanged
+		}
 		draft.ReviewedAt = time.Time{}
 		draft.ReviewedByUserID = nil
 		document, err := json.Marshal(draft)
 		if err != nil {
+			return err
+		}
+		if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
 			return err
 		}
 		written, err := scanPostmortem(tx.QueryRow(ctx, `
@@ -320,6 +373,48 @@ func (p *Database) ReplaceDraft(
 		return postmortem.Postmortem{}, err
 	}
 	return result, nil
+}
+
+func validatePostmortemDraft(
+	ctx context.Context, tx pgx.Tx, organization uuid.UUID, draft postmortem.Postmortem, document []byte,
+) error {
+	var cited, timeline []investigation.EvidenceRef
+	for _, statements := range [][]postmortem.CitedStatement{draft.RootCauses, draft.ContributingFactors} {
+		for _, statement := range statements {
+			cited = append(cited, statement.EvidenceRefs...)
+		}
+	}
+	for _, action := range draft.ActionItems {
+		cited = append(cited, action.EvidenceRefs...)
+	}
+	for _, entry := range draft.Timeline {
+		timeline = append(timeline, entry.EvidenceRefs...)
+	}
+	missing, err := evidenceMissing(ctx, tx, organization, uuid.Nil, cited, false)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return postmortem.ErrDraftGeneration
+	}
+	missing, err = evidenceMissing(ctx, tx, organization, uuid.Nil, timeline, true)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return postmortem.ErrDraftGeneration
+	}
+	var private bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM (SELECT $1::uuid AS org_id, $2::jsonb AS body) doc `+privatePostmortemReferences+`)`,
+		organization, document).Scan(&private)
+	if err != nil {
+		return err
+	}
+	if private {
+		return postmortem.ErrDraftGeneration
+	}
+	return nil
 }
 
 func (p *Database) Correct(
