@@ -1,8 +1,8 @@
 package postmortem
 
 import (
-	"context"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
