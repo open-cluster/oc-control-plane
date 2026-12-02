@@ -354,7 +354,7 @@ func (p *Database) createInvestigation(ctx context.Context, tx pgx.Tx, principal
 			return investigation.Investigation{}, err
 		}
 		if pending {
-			return investigation.Investigation{}, errors.New("the Conversation already has an active Investigation")
+			return investigation.Investigation{}, investigation.ErrConversationBusy
 		}
 	}
 	if err := checkWaitingInvestigationCapacity(ctx, queries, org, maxPending, 1); err != nil {
