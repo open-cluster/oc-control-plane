@@ -22,6 +22,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
 	"github.com/open-cluster/oc-control-plane/internal/config"
+	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 )
 
@@ -225,13 +226,46 @@ func awaitChatMessages(t *testing.T, plane *integrationPlane, path string, count
 
 type titleModel struct {
 	concludingModel
-	started chan []*message.Msg
-	release chan struct{}
-	fails   bool
+	started       chan titleRequest
+	release       chan struct{}
+	fails         bool
+	responseError error
+	title         string
+	replyStarted  chan struct{}
+	replyRelease  <-chan struct{}
+}
+
+type titleRequest struct {
+	prompt []*message.Msg
+	done   <-chan struct{}
+}
+
+func (m titleModel) awaitTitle(t *testing.T) titleRequest {
+	t.Helper()
+	select {
+	case request := <-m.started:
+		return request
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first Message did not request a title")
+		return titleRequest{}
+	}
+}
+
+func (r titleRequest) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the title request did not finish")
+	}
+}
+
+func (titleModel) DisableThinkingOptions() []model.CallOption {
+	return []model.CallOption{model.WithThinkingDisabled()}
 }
 
 func (m titleModel) Chat(ctx context.Context, prompt []*message.Msg, opts ...model.CallOption) (*model.ChatResponse, error) {
-	if len(prompt) == 1 {
+	if len(prompt) > 0 && prompt[0].Name == "title" {
 		var options model.CallOptions
 		for _, option := range opts {
 			option(&options)
@@ -239,8 +273,11 @@ func (m titleModel) Chat(ctx context.Context, prompt []*message.Msg, opts ...mod
 		if len(options.Tools) != 0 {
 			return nil, errors.New("title request offered Tools")
 		}
+		if options.ThinkingEnable == nil || *options.ThinkingEnable || options.MaxTokens == nil || *options.MaxTokens > 64 {
+			return nil, errors.New("title request did not disable thinking and bound its output")
+		}
 		select {
-		case m.started <- prompt:
+		case m.started <- titleRequest{prompt: prompt, done: ctx.Done()}:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -253,16 +290,129 @@ func (m titleModel) Chat(ctx context.Context, prompt []*message.Msg, opts ...mod
 			return nil, ctx.Err()
 		}
 		reply := investigationRecap()
-		reply.Content = []message.ContentBlock{message.TextBlock{Type: "text", Text: "Checkout Releases"}}
+		title := m.title
+		if title == "" {
+			title = "Checkout Releases"
+		}
+		reply.Content = []message.ContentBlock{message.TextBlock{Type: "text", Text: title}}
+		reply.Error = m.responseError
 		return reply, nil
+	}
+	if m.replyStarted != nil {
+		select {
+		case m.replyStarted <- struct{}{}:
+		default:
+		}
+	}
+	if m.replyRelease != nil {
+		select {
+		case <-m.replyRelease:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	return m.concludingModel.Chat(ctx, prompt, opts...)
 }
 
+func TestChatTitleUsesFullFirstMessageBeforeReplyAndSurvivesCancellation(t *testing.T) {
+	model := titleModel{
+		started:      make(chan titleRequest, 1),
+		release:      make(chan struct{}),
+		replyStarted: make(chan struct{}, 1),
+		replyRelease: make(chan struct{}),
+	}
+	plane, _ := agentPlane(t, model)
+	id, _ := plane.openConversation(t, "", "")
+	path := plane.base(surfaceOrg) + "/conversations/" + id
+	question := strings.Repeat("Here is the context before the actual question. ", 3) +
+		"Why did checkout retries increase after the release?"
+	status, body := plane.call(t, http.MethodPost, path+"/messages", map[string]string{
+		"clientMessageId": uuid.NewString(),
+		"text":            question,
+	})
+	if status != http.StatusAccepted {
+		t.Fatalf("send = %d: %s", status, body)
+	}
+	var accepted struct{ ExecutionID string }
+	decodeInto(t, body, &accepted)
+	request := model.awaitTitle(t)
+	if len(request.prompt) != 2 || request.prompt[0].Role != message.RoleSystem || request.prompt[1].Role != message.RoleUser {
+		t.Fatalf("title request did not separate instructions and input: %+v", request.prompt)
+	}
+	if text := request.prompt[1].GetTextContent(""); text == nil || *text != question {
+		t.Fatalf("title request lost the full first Message: %v", text)
+	}
+	select {
+	case <-model.replyStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the reply did not start independently of title generation")
+	}
+	status, body = plane.call(t, http.MethodGet, path, nil)
+	var chat struct{ Title string }
+	decodeInto(t, body, &chat)
+	if status != http.StatusOK || chat.Title != strings.TrimSpace(question[:72]) {
+		t.Fatalf("first Message did not save its fallback before the reply: %d %s", status, body)
+	}
+	status, body = plane.call(t, http.MethodPost, path+"/executions/"+accepted.ExecutionID+"/cancel", nil)
+	if status != http.StatusOK || !strings.Contains(body, `"status":"cancelled"`) {
+		t.Fatalf("cancel = %d: %s", status, body)
+	}
+	close(model.release)
+	request.wait(t)
+	status, body = plane.call(t, http.MethodGet, path, nil)
+	decodeInto(t, body, &chat)
+	if status != http.StatusOK || chat.Title != "Checkout Releases" {
+		t.Fatalf("reply cancellation stopped the independent title: %d %s", status, body)
+	}
+	status, body = plane.call(t, http.MethodGet, path+"/messages", nil)
+	var history struct{ Items []struct{ Role string } }
+	decodeInto(t, body, &history)
+	if status != http.StatusOK || len(history.Items) != 1 || history.Items[0].Role != "user" {
+		t.Fatalf("naming a Chat required or published a reply: %d %s", status, body)
+	}
+}
+
 func TestChatKeepsFallbackWhenTitleModelFails(t *testing.T) {
-	release := make(chan struct{})
-	close(release)
-	model := titleModel{started: make(chan []*message.Msg, 1), release: release, fails: true}
+	for _, scenario := range []struct {
+		name          string
+		callError     bool
+		responseError error
+	}{
+		{name: "call-error", callError: true},
+		{name: "partial-response-error", responseError: errors.New("title provider failed after partial output")},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			release := make(chan struct{})
+			close(release)
+			model := titleModel{
+				started:       make(chan titleRequest, 1),
+				release:       release,
+				fails:         scenario.callError,
+				responseError: scenario.responseError,
+			}
+			plane, _ := agentPlane(t, model)
+			id, _ := plane.openConversation(t, "", "")
+			path := "/conversations/" + id
+			status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+path+"/messages",
+				map[string]string{"clientMessageId": uuid.NewString(), "text": "Checkout latency"})
+			if status != http.StatusAccepted {
+				t.Fatalf("send = %d: %s", status, body)
+			}
+			awaitChatMessages(t, plane, path+"/messages", 2)
+			model.awaitTitle(t).wait(t)
+			status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
+			if status != http.StatusOK || !strings.Contains(body, `"title":"Checkout latency"`) {
+				t.Fatalf("read after title model failure = %d: %s", status, body)
+			}
+		})
+	}
+}
+
+func TestChatTitleRechecksAuthorAfterModelReturns(t *testing.T) {
+	model := titleModel{
+		started: make(chan titleRequest, 1),
+		release: make(chan struct{}),
+	}
 	plane, _ := agentPlane(t, model)
 	id, _ := plane.openConversation(t, "", "")
 	path := "/conversations/" + id
@@ -271,20 +421,162 @@ func TestChatKeepsFallbackWhenTitleModelFails(t *testing.T) {
 	if status != http.StatusAccepted {
 		t.Fatalf("send = %d: %s", status, body)
 	}
+	request := model.awaitTitle(t)
 	awaitChatMessages(t, plane, path+"/messages", 2)
-	select {
-	case <-model.started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("first successful exchange did not try to name the Conversation")
+	conn, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(t.Context(), `UPDATE organization_membership SET role = 'viewer'
+		WHERE org_id = $1 AND user_id = (SELECT author_id::uuid FROM conversation_message
+		WHERE org_id = $1 AND conversation_id = $2 AND sequence = 1)`, surfaceOrg, id); err != nil {
+		t.Fatal(err)
+	}
+	close(model.release)
+	request.wait(t)
 	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
 	if status != http.StatusOK || !strings.Contains(body, `"title":"Checkout latency"`) {
-		t.Fatalf("read after title model failure = %d: %s", status, body)
+		t.Fatalf("title published after author lost permission = %d: %s", status, body)
+	}
+}
+
+func TestChatTitleRedactsProviderSecretBeforeTruncating(t *testing.T) {
+	const secret = "canary-title-provider-secret"
+	prefix := "Checkout " + strings.Repeat("x", 50) + " "
+	release := make(chan struct{})
+	close(release)
+	model := titleModel{
+		started: make(chan titleRequest, 1),
+		release: release,
+		title:   prefix + secret,
+	}
+	address := freeAddress(t)
+	var dsn string
+	running := startControlPlaneRunning(t, func(cfg *config.Config) {
+		cfg.HTTPListenAddress = address
+		cfg.ModelAPIKey = secret
+		dsn = cfg.DatabaseDSN
+	}, app.Options{Model: model})
+	plane := &integrationPlane{
+		controlPlane: running,
+		api:          address,
+		intake:       address,
+		dsn:          dsn,
+	}
+	id, _ := plane.openConversation(t, "", "")
+	path := "/conversations/" + id
+	status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+path+"/messages",
+		map[string]string{"clientMessageId": uuid.NewString(), "text": "Checkout latency"})
+	if status != http.StatusAccepted {
+		t.Fatalf("send = %d: %s", status, body)
+	}
+	model.awaitTitle(t).wait(t)
+	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
+	var chat struct{ Title string }
+	decodeInto(t, body, &chat)
+	if status != http.StatusOK || chat.Title != prefix+"[redacted]" || strings.Contains(plane.logs.String(), secret) {
+		t.Fatalf("title did not redact the provider key before truncation: %d %s", status, body)
+	}
+}
+
+func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+		busy bool
+	}{
+		{name: "model-fails"},
+		{name: "title-slot-busy", busy: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			address := freeAddress(t)
+			var dsn string
+			initial := startControlPlaneRunning(t, func(cfg *config.Config) {
+				cfg.HTTPListenAddress = address
+				dsn = cfg.DatabaseDSN
+			}, app.Options{})
+			plane := &integrationPlane{
+				controlPlane: initial,
+				api:          address,
+				intake:       address,
+				dsn:          dsn,
+			}
+			id, _ := plane.openConversation(t, "", "")
+			database := openDatabase(t, dsn)
+			signed, err := database.SessionByToken(t.Context(), session.Digest(session.Token(plane.sessionCookie)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			principal, err := authz.NewPrincipal(signed.User.ID, signed.Session.ID, signed.User.DisplayName, signed.User.Email, signed.Membership)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario.busy {
+				blocker, _ := plane.openConversation(t, "", "")
+				if _, err := database.AdmitAgentChat(t.Context(), principal, uuid.MustParse(surfaceOrg), uuid.MustParse(blocker), uuid.New(),
+					conversation.NewMessage{Text: "Name another Chat"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := database.AdmitAgentChat(t.Context(), principal, uuid.MustParse(surfaceOrg), uuid.MustParse(id), uuid.New(),
+				conversation.NewMessage{Text: "Checkout latency"}); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := pgx.Connect(t.Context(), dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			if _, err := conn.Exec(t.Context(), `UPDATE conversation SET title = ''
+				WHERE org_id = $1 AND conversation_id = $2`, surfaceOrg, id); err != nil {
+				t.Fatal(err)
+			}
+			initial.shutdown()
+			release := make(chan struct{})
+			if !scenario.busy {
+				close(release)
+			}
+			model := titleModel{
+				started: make(chan titleRequest, 1),
+				release: release,
+				fails:   !scenario.busy,
+			}
+			address = freeAddress(t)
+			restarted := startControlPlaneRunning(t, func(cfg *config.Config) {
+				cfg.DatabaseDSN = dsn
+				cfg.InvestigationWorkers = 1
+				cfg.HTTPListenAddress = address
+			}, app.Options{Model: model})
+			restarted.sessionCookie = initial.sessionCookie
+			plane = &integrationPlane{
+				controlPlane: restarted,
+				api:          address,
+				intake:       address,
+				dsn:          dsn,
+			}
+			request := model.awaitTitle(t)
+			path := "/conversations/" + id
+			awaitChatMessages(t, plane, path+"/messages", 2)
+			if scenario.busy {
+				if len(model.started) != 0 {
+					t.Fatal("a queued Chat bypassed the occupied title slot")
+				}
+				close(release)
+			}
+			request.wait(t)
+			status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
+			if status != http.StatusOK || !strings.Contains(body, `"title":"Checkout latency"`) {
+				t.Fatalf("previously queued Chat lost its title fallback: %d %s", status, body)
+			}
+		})
 	}
 }
 
 func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
-	model := titleModel{started: make(chan []*message.Msg, 2), release: make(chan struct{})}
+	model := titleModel{
+		started: make(chan titleRequest, 2),
+		release: make(chan struct{}),
+	}
 	plane, _ := agentPlane(t, model)
 	base := plane.base(surfaceOrg) + "/conversations"
 	status, body := plane.call(t, http.MethodPost, base, map[string]string{})
@@ -303,11 +595,7 @@ func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
 		}
 	}
 	send("What changed?\n\tIn checkout?")
-	select {
-	case <-model.started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first successful exchange did not request a title")
-	}
+	request := model.awaitTitle(t)
 	awaitChatMessages(t, plane, path+"/messages", 2)
 	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
 	if status != http.StatusOK || !strings.Contains(body, `"title":"What changed? In checkout?"`) {
@@ -320,6 +608,7 @@ func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
 		t.Fatalf("rename = %d: %s", status, body)
 	}
 	close(model.release)
+	request.wait(t)
 	plane.shutdown()
 
 	conn, err := pgx.Connect(t.Context(), plane.dsn)

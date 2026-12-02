@@ -54,6 +54,10 @@ func newOpenRouterChatModel(
 
 func (m *openRouterChatModel) ModelName() string { return m.name }
 
+func (m *openRouterChatModel) DisableThinkingOptions() []model.CallOption {
+	return []model.CallOption{model.WithThinkingDisabled()}
+}
+
 func (m *openRouterChatModel) CountTokens(msgs []*message.Msg, tools []model.ToolSchema) int {
 	return (&model.OpenAIChatModel{}).CountTokens(msgs, tools)
 }

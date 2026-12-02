@@ -4,15 +4,113 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
 const turnWindowLead = time.Hour
+
+func TestChatTitlesRequireTheAuthorsCurrentPermission(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		revoke string
+	}{
+		{
+			name: "removed",
+			revoke: `DELETE FROM organization_membership
+				WHERE org_id = $1 AND user_id = $2`,
+		},
+		{
+			name: "viewer",
+			revoke: `UPDATE organization_membership SET role = 'viewer'
+				WHERE org_id = $1 AND user_id = $2`,
+		},
+		{
+			name: "disabled",
+			revoke: `UPDATE app_user SET disabled_at = now()
+				WHERE user_id = $2 AND EXISTS (SELECT 1 FROM organization_membership
+				WHERE org_id = $1 AND user_id = $2)`,
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			database, org, _ := twoOrganizationsInOneDatabase(t)
+			principal := executionOwner(t, database, org)
+			chat := openConversation(t, database, org, "")
+			ctx := t.Context()
+			const question = "Why did checkout retries increase?"
+			if _, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, uuid.New(), conversation.NewMessage{Text: question}); err != nil {
+				t.Fatal(err)
+			}
+			if input, err := database.PrepareChatTitle(ctx, org, chat.ID); err != nil || input != question {
+				t.Fatalf("authorized title input = %q: %v", input, err)
+			}
+			pool, err := poolForTest(database, org)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, scenario.revoke, org, principal.UserID()); err != nil {
+				t.Fatal(err)
+			}
+			if input, err := database.PrepareChatTitle(ctx, org, chat.ID); !errors.Is(err, authz.ErrNotAMember) || input != "" {
+				t.Fatalf("unauthorized title preparation returned %q: %v", input, err)
+			}
+			if err := database.SetAutomaticChatTitle(ctx, org, chat.ID, question, "Checkout retries"); !errors.Is(err, authz.ErrNotAMember) {
+				t.Fatalf("unauthorized late title publication = %v", err)
+			}
+			got, err := database.WebConversation(ctx, org, chat.ID)
+			if err != nil || got.Title != question {
+				t.Fatalf("unauthorized title changed fallback to %q: %v", got.Title, err)
+			}
+		})
+	}
+}
+
+func TestChatAdmissionSavesFallbackAndPreservesChosenTitles(t *testing.T) {
+	database, org, other := twoOrganizationsInOneDatabase(t)
+	principal := executionOwner(t, database, org)
+	chat := openConversation(t, database, org, "")
+	ctx := t.Context()
+	messageID := uuid.New()
+	question := strings.Repeat("Context ", 12) + "Why did checkout retries increase?"
+	accepted, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, messageID, conversation.NewMessage{Text: question})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := database.WebConversation(ctx, org, chat.ID)
+	if err != nil || got.Title != strings.TrimSpace(question[:72]) || accepted.Status != "queued" {
+		t.Fatalf("queued Chat fallback = %q, status %q: %v", got.Title, accepted.Status, err)
+	}
+	fallback := got.Title
+	if input, err := database.PrepareChatTitle(ctx, org, chat.ID); err != nil || input != question {
+		t.Fatalf("full title input = %q: %v", input, err)
+	}
+	if input, err := database.PrepareChatTitle(ctx, other, chat.ID); err != nil || input != "" {
+		t.Fatalf("another Organization read title input: %q, %v", input, err)
+	}
+	if _, err := database.RenameConversation(ctx, principal, org, chat.ID, "My checkout review"); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, messageID, conversation.NewMessage{Text: question})
+	if err != nil || replayed.ID != accepted.ID {
+		t.Fatalf("replayed admission = %+v: %v", replayed, err)
+	}
+	if err := database.SetAutomaticChatTitle(ctx, org, chat.ID, fallback, "Generated checkout title"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = database.WebConversation(ctx, org, chat.ID)
+	if err != nil || got.Title != "My checkout review" {
+		t.Fatalf("late title or repeated admission replaced manual title = %q: %v", got.Title, err)
+	}
+	if input, err := database.PrepareChatTitle(ctx, org, chat.ID); err != nil || input != "" {
+		t.Fatalf("manually named Chat requested another title: %q, %v", input, err)
+	}
+}
 
 func twoOrganizationsInOneDatabase(
 	t *testing.T,

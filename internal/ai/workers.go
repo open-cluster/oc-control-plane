@@ -27,18 +27,26 @@ type Workers struct {
 func (w Workers) Run(ctx context.Context) {
 	var titles sync.WaitGroup
 	slots := make(chan struct{}, max(1, w.Count))
-	suggestTitle := func(org, id uuid.UUID, fallback string) {
-		if w.Model == nil || ctx.Err() != nil {
+	suggestTitle := func(org, id uuid.UUID) {
+		if ctx.Err() != nil {
+			return
+		}
+		titleCtx, cancel := context.WithTimeout(ctx, titleTimeout)
+		input, err := w.Database.PrepareChatTitle(titleCtx, org, id)
+		if err != nil || input == "" || w.Model == nil {
+			cancel()
 			return
 		}
 		select {
 		case slots <- struct{}{}:
 			titles.Go(func() {
+				defer cancel()
 				defer func() { <-slots }()
-				w.generateChatTitle(ctx, org, id, fallback)
+				w.generateChatTitle(titleCtx, org, id, input)
 			})
 		default:
 			// The first-question excerpt is already durable.
+			cancel()
 		}
 	}
 	var running sync.WaitGroup

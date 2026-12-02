@@ -192,6 +192,15 @@ func (p *Database) admitAgentChat(
 	if err != nil {
 		return AgentExecution{}, err
 	}
+	if message.Sequence == 1 {
+		if err := queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
+			OrgID:          organization,
+			ConversationID: conversationID,
+			Title:          conversation.FallbackTitle(message.Text),
+		}); err != nil {
+			return AgentExecution{}, err
+		}
+	}
 	execution, err := queueAgentChat(ctx, queries, organization, conversationID, message.Sequence)
 	if err != nil {
 		return AgentExecution{}, err
@@ -460,24 +469,6 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 	status executionstate.Status, reply string, conclusion *investigation.Conclusion, usage investigation.Usage,
 	checkpoint ...*agent.AgentState,
 ) error {
-	return p.finishAgentExecution(ctx, org, execution, status, reply, conclusion, usage, nil, checkpoint...)
-}
-
-func (p *Database) FinishAgentChat(ctx context.Context, org uuid.UUID, execution AgentExecution,
-	reply string, usage investigation.Usage, checkpoint ...*agent.AgentState,
-) (string, error) {
-	var fallback string
-	err := p.finishAgentExecution(ctx, org, execution, executionstate.Completed, reply, nil, usage, &fallback, checkpoint...)
-	if err != nil {
-		return "", err
-	}
-	return fallback, nil
-}
-
-func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, execution AgentExecution,
-	status executionstate.Status, reply string, conclusion *investigation.Conclusion, usage investigation.Usage,
-	titleFallback *string, checkpoint ...*agent.AgentState,
-) error {
 	if status != executionstate.Failed && status != executionstate.Completed {
 		return errors.New("invalid agent terminal outcome")
 	}
@@ -542,17 +533,6 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 					sequence, err = p.insertAgentReply(ctx, tx, org, execution, reply)
 					if err != nil {
 						return err
-					}
-					if titleFallback != nil {
-						var fallback string
-						err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
-							var err error
-							fallback, err = p.setChatFallbackTitle(ctx, savepoint, org, execution.ConversationID, execution.MessageSequence)
-							return err
-						})
-						if err == nil {
-							*titleFallback = fallback
-						}
 					}
 				}
 			} else {

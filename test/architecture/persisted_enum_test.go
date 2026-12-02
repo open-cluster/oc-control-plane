@@ -129,6 +129,7 @@ var (
 )
 
 var enumColumns = map[string]map[string][]int{
+	"LockChatTitleInput":           {"role": conversationRoleValues},
 	"CountWaitingInvestigations":   {"status": investigationStatusValues},
 	"CancelInvestigationRelayJobs": {"status": jobStatusValues},
 	"CancelIntegrationRelayJobs":   {"status": jobStatusValues},

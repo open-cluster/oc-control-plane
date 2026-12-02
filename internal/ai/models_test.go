@@ -26,13 +26,19 @@ import (
 func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 	for _, provider := range []string{"anthropic", "openrouter"} {
 		t.Run(provider, func(t *testing.T) {
+			failures := int32(1)
+			if provider == "openrouter" {
+				failures = 2
+			}
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct {
-					Stream   bool
-					Messages []struct{ Role string }
-					Tools    []json.RawMessage
-					Provider struct {
+					Stream     bool
+					Messages   []struct{ Role string }
+					Tools      []json.RawMessage
+					ToolChoice json.RawMessage `json:"tool_choice"`
+					Reasoning  struct{ Effort string }
+					Provider   struct {
 						ZDR               bool
 						AllowFallbacks    *bool  `json:"allow_fallbacks"`
 						RequireParameters bool   `json:"require_parameters"`
@@ -45,6 +51,7 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
+				attempt := calls.Add(1)
 				if request.Stream || len(request.Messages) == 0 || request.Messages[len(request.Messages)-1].Role != "user" ||
 					len(request.Tools) != 1 || !bytes.Contains(request.Tools[0], []byte("generate_structured_output")) ||
 					!bytes.Contains(request.Tools[0], []byte("toolRunId")) {
@@ -59,9 +66,20 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 						!policy.RequireParameters || policy.DataCollection != "deny" || policy.Sort != "price" {
 						t.Error("OpenRouter report omitted its deployment policy")
 					}
+					choice, thinking := `"required"`, ""
+					if attempt == 2 {
+						choice = ""
+					}
+					if attempt == 3 {
+						thinking = "none"
+					}
+					if string(request.ToolChoice) != choice || request.Reasoning.Effort != thinking {
+						t.Errorf("OpenRouter compatibility attempt %d sent tool_choice=%s and reasoning=%q",
+							attempt, request.ToolChoice, request.Reasoning.Effort)
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if calls.Add(1) == 1 {
+				if attempt <= failures {
 					w.WriteHeader(http.StatusBadRequest)
 					_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","code":400,"message":"tool_choice is not supported while thinking (provider-canary)"}}`)
 					return
@@ -87,7 +105,7 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 				t.Fatalf("structured generation failed after %d calls: %v", calls.Load(), err)
 			}
 			conclusion, err := investigation.ParseConclusion(report.Output)
-			if err != nil || conclusion.Summary != "Cause remains unknown." || calls.Load() != 2 {
+			if err != nil || conclusion.Summary != "Cause remains unknown." || calls.Load() != failures+1 {
 				t.Fatalf("got report %q after %d calls, error=%v", report.Output, calls.Load(), err)
 			}
 		})
@@ -108,10 +126,12 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 				DataCollection    string `json:"data_collection"`
 				Sort              string
 			}
-			Messages       json.RawMessage
-			Tools          json.RawMessage
-			ToolChoice     json.RawMessage `json:"tool_choice"`
-			ResponseFormat json.RawMessage `json:"response_format"`
+			Messages            json.RawMessage
+			Tools               json.RawMessage
+			ToolChoice          json.RawMessage `json:"tool_choice"`
+			ResponseFormat      json.RawMessage `json:"response_format"`
+			MaxCompletionTokens int             `json:"max_completion_tokens"`
+			Reasoning           struct{ Effort string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
@@ -165,6 +185,12 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 		}
 		if number == 4 && !bytes.Contains(request.ResponseFormat, []byte(`"json_schema"`)) {
 			t.Error("structured request omitted its response format")
+		}
+		if number == 5 {
+			if request.Reasoning.Effort != "none" || request.MaxCompletionTokens != 64 || len(request.Tools) != 0 {
+				t.Errorf("title request did not disable reasoning and Tools with bounded output: reasoning=%+v, tokens=%d, tools=%s",
+					request.Reasoning, request.MaxCompletionTokens, request.Tools)
+			}
 		}
 		_, _ = fmt.Fprint(w, `{"id":"answer","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"summary\":\"checkout\"}"}}]}`)
 	}))
@@ -240,6 +266,18 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 	}))
 	if err != nil || report.GetTextContent() != `{"summary":"checkout"}` || requests.Load() != 4 {
 		t.Fatalf("structured request failed: %v, requests=%d", err, requests.Load())
+	}
+	capable, ok := chat.(model.ThinkingDisabler)
+	if !ok {
+		t.Fatal("OpenRouter did not expose its supported reasoning toggle")
+	}
+	options := append(capable.DisableThinkingOptions(), model.WithMaxTokens(64), model.WithTools(nil))
+	title, err := chat.Chat(ctx, []*message.Msg{
+		message.NewMsg("title", message.RoleSystem, ai.TitleInstructions),
+		message.UserMsg("user", "Why did checkout retries increase?"),
+	}, options...)
+	if err != nil || title == nil || title.Error != nil || requests.Load() != 5 {
+		t.Fatalf("title request failed: %v, requests=%d", err, requests.Load())
 	}
 }
 

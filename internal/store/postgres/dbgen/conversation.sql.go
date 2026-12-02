@@ -83,63 +83,6 @@ func (q *Queries) ChatExecutionReplyWindow(ctx context.Context, arg ChatExecutio
 	return i, err
 }
 
-const chatFallbackMessage = `-- name: ChatFallbackMessage :one
-SELECT m.text
-FROM conversation c
-JOIN conversation_message m USING (org_id, conversation_id)
-WHERE c.org_id = $1
-  AND c.conversation_id = $2
-  AND c.source = 'web'
-  AND NOT c.custom_title AND c.title = ''
-  AND m.sequence = $3
-  AND NOT EXISTS (
-      SELECT 1
-      FROM agent_execution e
-      WHERE e.org_id = $1
-        AND e.conversation_id = $2
-        AND e.message_sequence < $3 AND e.status = 'completed'
-  )
-`
-
-type ChatFallbackMessageParams struct {
-	OrgID           uuid.UUID
-	ConversationID  uuid.UUID
-	MessageSequence int64
-}
-
-func (q *Queries) ChatFallbackMessage(ctx context.Context, arg ChatFallbackMessageParams) (string, error) {
-	row := q.db.QueryRow(ctx, chatFallbackMessage, arg.OrgID, arg.ConversationID, arg.MessageSequence)
-	var text string
-	err := row.Scan(&text)
-	return text, err
-}
-
-const chatTitleIsCurrent = `-- name: ChatTitleIsCurrent :one
-SELECT EXISTS (
-    SELECT 1
-    FROM conversation
-    WHERE org_id = $1
-      AND conversation_id = $2
-      AND source = 'web'
-      AND deleted_at IS NULL
-      AND NOT custom_title
-      AND title = $3
-)
-`
-
-type ChatTitleIsCurrentParams struct {
-	OrgID          uuid.UUID
-	ConversationID uuid.UUID
-	Fallback       string
-}
-
-func (q *Queries) ChatTitleIsCurrent(ctx context.Context, arg ChatTitleIsCurrentParams) (bool, error) {
-	row := q.db.QueryRow(ctx, chatTitleIsCurrent, arg.OrgID, arg.ConversationID, arg.Fallback)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const clearConversationPendingInput = `-- name: ClearConversationPendingInput :exec
 UPDATE agent_execution
 SET pending_input = NULL
@@ -349,6 +292,37 @@ func (q *Queries) ListRevocableConversationExecutions(ctx context.Context, arg L
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockChatTitleInput = `-- name: LockChatTitleInput :one
+SELECT m.text, m.author_id, c.title
+FROM conversation c
+JOIN conversation_message m USING (org_id, conversation_id)
+WHERE c.org_id = $1
+  AND c.conversation_id = $2
+  AND c.source = 'web'
+  AND c.deleted_at IS NULL
+  AND NOT c.custom_title
+  AND m.sequence = 1 AND m.role = 1
+FOR NO KEY UPDATE OF c
+`
+
+type LockChatTitleInputParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+type LockChatTitleInputRow struct {
+	Text     string
+	AuthorID string
+	Title    string
+}
+
+func (q *Queries) LockChatTitleInput(ctx context.Context, arg LockChatTitleInputParams) (LockChatTitleInputRow, error) {
+	row := q.db.QueryRow(ctx, lockChatTitleInput, arg.OrgID, arg.ConversationID)
+	var i LockChatTitleInputRow
+	err := row.Scan(&i.Text, &i.AuthorID, &i.Title)
+	return i, err
 }
 
 const lockConversation = `-- name: LockConversation :one
