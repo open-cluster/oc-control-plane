@@ -185,6 +185,7 @@ func (p *Database) ToolRunObservation(
 	if ref.ToolRunOrdinal > 0 {
 		query += `
 			AND r.investigation_id = $2 AND r.ordinal = $3
+			AND i.investigation_id IS NOT NULL
 			AND ` + webInvestigationSource
 		args = []any{org, ref.InvestigationID, ref.ToolRunOrdinal}
 	} else {
