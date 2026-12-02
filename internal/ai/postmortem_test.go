@@ -1,0 +1,64 @@
+package ai
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	"github.com/open-cluster/oc-control-plane/internal/postmortem"
+)
+
+func TestPostmortemDraftCanDescribeAnIncidentWithAnUnresolvedCause(t *testing.T) {
+	started := time.Date(2026, time.August, 27, 9, 0, 0, 0, time.UTC)
+	resolved := started.Add(15 * time.Minute)
+	incidentID := uuid.New()
+	snapshot := newPostmortemSnapshot(postmortem.GenerationInput{
+		IncidentID:  incidentID,
+		Title:       "Checkout latency",
+		FirstSeenAt: started,
+		ResolvedAt:  resolved,
+		Results: []postmortem.InvestigationResult{
+			{
+				InvestigationID: uuid.New(),
+				Conclusion: investigation.Conclusion{
+					Status:  investigation.Inconclusive,
+					Summary: "The source of the latency remains unresolved.",
+				},
+			},
+		},
+	}, "On-call engineer")
+
+	report := postmortemReport{
+		ExecutiveSummary: "Checkout latency was reported. The cause remains unresolved.",
+		Impact:           "The number of affected users is unknown.",
+		Detection:        "Needs human input.",
+		Timeline: []postmortem.TimelineEntry{
+			{At: resolved, Description: "Incident marked resolved."},
+			{At: started, Description: "Incident first recorded."},
+		},
+		RootCauses:          []postmortem.CitedStatement{},
+		ContributingFactors: []postmortem.CitedStatement{},
+		Resolution:          "The recovery mechanism remains unknown.",
+		WhatWentWell:        []string{},
+		WhatWentWrong:       []string{},
+		DetectionGaps:       []string{},
+		ActionItems:         []postmortemAction{},
+		OpenQuestions:       []string{"What caused the latency, and how was recovery verified?"},
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := parsePostmortemReport(snapshot, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draft.IncidentID != incidentID || draft.ExecutiveSummary != report.ExecutiveSummary ||
+		len(draft.RootCauses) != 0 || len(draft.Timeline) != 2 ||
+		!draft.Timeline[0].At.Equal(started) || !draft.Timeline[1].At.Equal(resolved) {
+		t.Fatalf("the draft did not preserve the incident facts and unresolved cause: %+v", draft)
+	}
+}

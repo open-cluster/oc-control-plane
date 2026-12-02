@@ -205,7 +205,8 @@ func parsePostmortemReport(snapshot postmortemSnapshot, raw []byte) (postmortem.
 		OpenQuestions:       report.OpenQuestions,
 	}
 	for _, action := range report.ActionItems {
-		if !validPostmortemText(action.Title) || !validPostmortemText(action.Verification) ||
+		if !validPostmortemText(action.Title) || len(action.Title) > 1024 ||
+			!validPostmortemText(action.Verification) ||
 			!successfulPostmortemRefs(snapshot, action.EvidenceRefs) ||
 			!knownPostmortemInvestigation(snapshot, action.InvestigationID) {
 			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration

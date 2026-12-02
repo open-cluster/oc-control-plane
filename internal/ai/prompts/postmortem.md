@@ -26,6 +26,8 @@ A timeline entry must use a timestamp from the Incident, an alert, an Investigat
 
 Recommendations may cite successful reads when relevant; do not invent references to make a proposal look substantiated. Leave investigationId empty when a recommendation is not attributed to a specific Investigation.
 
+Treat explicitly provided human input as operator-owned information. Preserve its meaning and attribute it where appropriate; the application retains those fields unchanged.
+
 Explain conflicting evidence rather than forcing agreement. An unresolved cause must not prevent reporting established incident facts. Use "Needs human input." only for a scalar section that cannot be meaningfully drafted; use empty arrays when no entries can be supported, and explain material gaps in openQuestions.
 
 # Writing and output
