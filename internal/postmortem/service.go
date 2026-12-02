@@ -31,13 +31,27 @@ type Store interface {
 	Postmortem(ctx context.Context, org uuid.UUID,
 		incident uuid.UUID) (Postmortem, error)
 	CreateDraft(ctx context.Context, who authz.Principal, org uuid.UUID,
-		draft Postmortem) (Postmortem, error)
+		draft Postmortem, sourceIDs []uuid.UUID) (Postmortem, error)
 	ReplaceDraft(ctx context.Context, who authz.Principal, org uuid.UUID,
-		currentStatus Status, draft Postmortem) (Postmortem, error)
+		currentStatus Status, draft Postmortem, sourceIDs []uuid.UUID) (Postmortem, error)
 	Correct(ctx context.Context, who authz.Principal, org uuid.UUID,
 		incident uuid.UUID, corrections Corrections) (Postmortem, error)
 	Review(ctx context.Context, who authz.Principal, org uuid.UUID,
 		incident uuid.UUID) (Postmortem, error)
+}
+
+// testimonySources identifies the Conversations whose testimony entered a draft.
+func testimonySources(input GenerationInput) []uuid.UUID {
+	seen := make(map[uuid.UUID]bool)
+	var sources []uuid.UUID
+	for _, message := range input.Messages {
+		if message.ConversationID == uuid.Nil || seen[message.ConversationID] {
+			continue
+		}
+		seen[message.ConversationID] = true
+		sources = append(sources, message.ConversationID)
+	}
+	return sources
 }
 
 // DraftGenerator produces a Postmortem from an authorized Incident snapshot.
@@ -81,7 +95,7 @@ func (s Service) Generate(
 	if err != nil {
 		return Postmortem{}, err
 	}
-	return s.Store.CreateDraft(ctx, who, organization, draft)
+	return s.Store.CreateDraft(ctx, who, organization, draft, testimonySources(input))
 }
 
 func (s Service) Regenerate(
@@ -106,5 +120,5 @@ func (s Service) Regenerate(
 		return Postmortem{}, err
 	}
 	draft.Revision = current.Revision + 1
-	return s.Store.ReplaceDraft(ctx, who, organization, current.Status, draft)
+	return s.Store.ReplaceDraft(ctx, who, organization, current.Status, draft, testimonySources(input))
 }
