@@ -95,6 +95,7 @@ func (s Service) Generate(
 	if err != nil {
 		return Postmortem{}, err
 	}
+	draft = MarkHumanInput(draft, human)
 	return s.Store.CreateDraft(ctx, who, organization, draft, testimonySources(input))
 }
 
@@ -119,6 +120,8 @@ func (s Service) Regenerate(
 	if err != nil {
 		return Postmortem{}, err
 	}
+	draft = PreserveManualFields(current, draft)
+	draft = MarkHumanInput(draft, human)
 	draft.Revision = current.Revision + 1
 	return s.Store.ReplaceDraft(ctx, who, organization, current.Status, draft, testimonySources(input))
 }
