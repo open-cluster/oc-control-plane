@@ -20,9 +20,9 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func TestAlertBatchSharesCapacityWithManualConversationAndSlackProducers(t *testing.T) {
+func TestAlertBatchSharesAdmissionLockWithManualInvestigationAndChat(t *testing.T) {
 	database := openDatabaseForTest(t, postgresDSN(t)+"&pool_max_conns=6")
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	organization := uuid.MustParse(testOrganization)
@@ -34,16 +34,6 @@ func TestAlertBatchSharesCapacityWithManualConversationAndSlackProducers(t *test
 	slack, err := connectSlack(t, database, organization, "Slack", slackInstallation("TSHARED"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := database.RecordSlackMessage(ctx, organization, storage.SlackMessage{
-		Integration: slack.ID, ContentDigest: randomDigest(t), Channel: "CSHARED", Thread: "1.0",
-		Subject: "slack question", AuthorID: "USHARED", Text: "investigate",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	work, found, err := database.ClaimSlackMessageWork(ctx, "slack-worker", time.Minute)
-	if err != nil || !found {
-		t.Fatalf("Slack job: found=%t err=%v", found, err)
 	}
 	pool, err := poolForTest(database, organization)
 	if err != nil {
@@ -74,12 +64,18 @@ func TestAlertBatchSharesCapacityWithManualConversationAndSlackProducers(t *test
 		manual <- err
 	}()
 	go func() {
-		_, _, _, err := database.AppendMessageAndOpenTurn(ctx, principal, organization, chat.ID,
-			conversation.NewMessage{Role: conversation.RoleUser,
-				AuthorID: principal.UserID().String(), Text: "investigate"}, time.Hour, 3)
+		_, err := database.AdmitAgentChat(ctx, principal, organization, chat.ID, uuid.New(),
+			conversation.NewMessage{Text: "What changed?"})
 		web <- err
 	}()
-	go func() { slackResult <- database.ApplySlackMessageWork(ctx, organization, work, time.Hour, 3) }()
+	digest := randomDigest(t)
+	go func() {
+		_, err := database.RecordSlackMessage(ctx, organization, storage.SlackMessage{
+			Integration: slack.ID, ContentDigest: digest, Channel: "CSHARED", Thread: "1.0", MessageID: "1.0",
+			Subject: "slack question", AuthorID: "USHARED", Text: "investigate",
+		})
+		slackResult <- err
+	}()
 	awaitInvestigationAdmissionWaiters(t, ctx, pool, 3)
 	if err := fence.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -90,19 +86,11 @@ func TestAlertBatchSharesCapacityWithManualConversationAndSlackProducers(t *test
 	if err := <-manual; !errors.Is(err, investigation.ErrQueueFull) {
 		t.Fatalf("manual producer: %v", err)
 	}
-	if err := <-web; !errors.Is(err, conversation.ErrQueueFull) {
+	if err := <-web; err != nil {
 		t.Fatalf("Conversation producer: %v", err)
 	}
-	if err := <-slackResult; !errors.Is(err, storage.ErrInvestigationCapacity) {
+	if err := <-slackResult; err != nil {
 		t.Fatalf("Slack producer: %v", err)
-	}
-	for range 3 {
-		if _, _, found, err := database.ClaimInvestigation(ctx, aClaim("alert")); err != nil || !found {
-			t.Fatalf("claiming alert batch: found=%t err=%v", found, err)
-		}
-	}
-	if err := database.ApplySlackMessageWork(ctx, organization, work, time.Hour, 3); err != nil {
-		t.Fatalf("Slack retry after alert batch was claimed: %v", err)
 	}
 }
 
@@ -139,7 +127,7 @@ func TestAcceptedAlertDeliveryLeavesAnInvestigationClaimableWithoutAWebhookWorke
 	if err != nil || outcome.IncidentsOpened != 1 {
 		t.Fatalf("accepting alert: %+v, %v", outcome, err)
 	}
-	org, claimed, found, err := database.ClaimInvestigation(ctx, aClaim("alert-runner"))
+	org, claimed, found, err := claimFixtureInvestigation(ctx, database)
 	if err != nil || !found || org != organization {
 		t.Fatalf("claim after acceptance: found=%t org=%s err=%v", found, org, err)
 	}
@@ -151,21 +139,16 @@ func TestAcceptedAlertDeliveryLeavesAnInvestigationClaimableWithoutAWebhookWorke
 		read.WindowUntil.UTC().Format(time.RFC3339) != "2026-09-29T10:00:00Z" {
 		t.Fatalf("Investigation used incomplete Incident window: %s to %s", read.WindowFrom, read.WindowUntil)
 	}
-	if _, found, err := database.ClaimSlackMessageWork(ctx, "unused-alert-worker", time.Minute); err != nil || found {
-		t.Fatalf("new alert delivery queued webhook work: found=%t err=%v", found, err)
-	}
 	pool, err := poolForTest(database, organization)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var deliveries, work int
-	if err := pool.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM webhook_delivery WHERE org_id = $1),
-		(SELECT count(*) FROM slack_message_work WHERE org_id = $1)`, organization).Scan(&deliveries, &work); err != nil {
+	var deliveries int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM webhook_delivery WHERE org_id = $1`, organization).Scan(&deliveries); err != nil {
 		t.Fatal(err)
 	}
-	if deliveries != 1 || work != 0 {
-		t.Fatalf("accepted alert idempotency rows=%d slack work=%d", deliveries, work)
+	if deliveries != 1 {
+		t.Fatalf("accepted alert idempotency rows=%d", deliveries)
 	}
 }
 
@@ -253,7 +236,7 @@ func TestAlertBatchRefusalRollsBackAndRetrySucceedsAfterCapacityIsClaimed(t *tes
 	if err != nil || len(page.Incidents) != 1 || page.Incidents[0].Status != incident.StatusOpen {
 		t.Fatalf("refused delivery left Incidents: %+v, %v", page, err)
 	}
-	if _, _, found, err := database.ClaimInvestigation(ctx, aClaim("existing-runner")); err != nil || !found {
+	if _, _, found, err := claimFixtureInvestigation(ctx, database); err != nil || !found {
 		t.Fatalf("claiming existing capacity: found=%t err=%v", found, err)
 	}
 	accepted, err := database.RecordDelivery(ctx, organization, delivery, policy)
@@ -356,10 +339,10 @@ func TestConcurrentExactAlertDuplicatesOpenOneAutomaticInvestigation(t *testing.
 	if opened != 1 || duplicates != 1 {
 		t.Fatalf("concurrent duplicates opened=%d duplicate=%d", opened, duplicates)
 	}
-	if _, _, found, err := database.ClaimInvestigation(ctx, aClaim("one")); err != nil || !found {
+	if _, _, found, err := claimFixtureInvestigation(ctx, database); err != nil || !found {
 		t.Fatalf("automatic Investigation claim: %t %v", found, err)
 	}
-	if _, _, found, err := database.ClaimInvestigation(ctx, aClaim("two")); err != nil || found {
+	if _, _, found, err := claimFixtureInvestigation(ctx, database); err != nil || found {
 		t.Fatalf("duplicate Investigation claim: %t %v", found, err)
 	}
 }
@@ -459,6 +442,68 @@ func TestAMerge_LeavesBothRecordsIntact(t *testing.T) {
 	if !recordedIncidentMerge(t, database, organization, absorbed) {
 		t.Error("no audit event names the merged incident; a grouping correction nobody can " +
 			"attribute is one an auditor cannot answer for")
+	}
+}
+
+func TestIncidentMergeLocksRowsInIdentifierOrder(t *testing.T) {
+	database, org := migratedDatabase(t)
+	integration := alertmanagerIntegration(t, database, org)
+	first := recordIncident(t, database, org, integration, "first")
+	second := recordIncident(t, database, org, integration, "second")
+	if first.String() > second.String() {
+		first, second = second, first
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = guard.Rollback(t.Context()) }()
+	var guardPID int32
+	if err := guard.QueryRow(ctx, `SELECT pg_backend_pid() FROM incident WHERE org_id = $1 AND incident_id = $2 FOR UPDATE`,
+		org, first).Scan(&guardPID); err != nil {
+		t.Fatal(err)
+	}
+	principal := ownerOf(t, org)
+	finished := make(chan error, 1)
+	go func() {
+		_, err := database.MergeIncidents(ctx, principal, org, incident.Merge{
+			Absorbed: second, Into: first, Reason: "same rollout",
+		})
+		finished <- err
+	}()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))`, guardPID).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("merge did not wait for the lower Incident identifier")
+		}
+	}
+	if _, err := guard.Exec(ctx, `SELECT 1 FROM incident WHERE org_id = $1 AND incident_id = $2 FOR UPDATE NOWAIT`,
+		org, second); err != nil {
+		t.Fatalf("merge locked the higher Incident first: %v", err)
+	}
+	if err := guard.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -576,10 +621,10 @@ func TestTwoDeliveriesCarryingOneGroupAtOnce_ProduceOneIncidentAndBothSucceed(t 
 		t.Errorf("the incident reports basis %v, want the source's own grouping",
 			page.Incidents[0].Basis)
 	}
-	if _, _, found, err := database.ClaimInvestigation(context.Background(), aClaim("first")); err != nil || !found {
+	if _, _, found, err := claimFixtureInvestigation(context.Background(), database); err != nil || !found {
 		t.Fatalf("concurrent deliveries left no automatic Investigation: found=%t err=%v", found, err)
 	}
-	if _, _, found, err := database.ClaimInvestigation(context.Background(), aClaim("second")); err != nil || found {
+	if _, _, found, err := claimFixtureInvestigation(context.Background(), database); err != nil || found {
 		t.Fatalf("concurrent deliveries left a second automatic Investigation: found=%t err=%v", found, err)
 	}
 }
@@ -651,7 +696,7 @@ func TestAutomaticIncidentInvestigationIsUniqueAndManualWorkCanCoexist(t *testin
 	}
 }
 
-func TestAutomaticIncidentInvestigationRequiresAnIncidentAndCannotBeAConversationTurn(t *testing.T) {
+func TestAutomaticIncidentInvestigationRequiresAnIncidentAndCannotBelongToAConversation(t *testing.T) {
 	database, organization, _ := twoOrganizationsInOneDatabase(t)
 	incident := recordIncident(t, database, organization,
 		alertmanagerIntegration(t, database, organization), "shape")
@@ -664,17 +709,16 @@ func TestAutomaticIncidentInvestigationRequiresAnIncidentAndCannotBeAConversatio
 		name         string
 		incident     any
 		conversation any
-		turn         any
 	}{
 		{name: "missing Incident"},
-		{name: "Conversation turn", incident: incident, conversation: chat.ID, turn: 1},
+		{name: "Conversation association", incident: incident, conversation: chat.ID},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := pool.Exec(context.Background(), `INSERT INTO investigation
-				(investigation_id, org_id, incident_id, conversation_id, turn,
+				(investigation_id, org_id, incident_id, conversation_id,
 				 subject, window_from, window_until, automatic_incident)
-				VALUES ($1, $2, $3, $4, $5, 'service', now(), now(), true)`,
-				uuid.New(), organization, test.incident, test.conversation, test.turn)
+				VALUES ($1, $2, $3, $4, 'service', now(), now(), true)`,
+				uuid.New(), organization, test.incident, test.conversation)
 			var violation *pgconn.PgError
 			if !errors.As(err, &violation) || violation.Code != "23514" {
 				t.Fatalf("invalid automatic Investigation error = %v, want check violation", err)

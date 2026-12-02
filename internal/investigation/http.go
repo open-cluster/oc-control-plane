@@ -2,6 +2,7 @@ package investigation
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -15,7 +16,9 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/api/listing"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
@@ -25,26 +28,26 @@ const (
 )
 
 type Handlers struct {
-	Resolve       func(*http.Request) (authz.Principal, error)
-	Store         HTTPStore
-	Runner        *Runner
-	Logger        *slog.Logger
-	MaxPending    int
-	StreamContext context.Context
-	WindowLead    time.Duration
+	Resolve        func(*http.Request) (authz.Principal, error)
+	Store          HTTPStore
+	AgentAvailable bool
+	Logger         *slog.Logger
+	MaxPending     int
+	StreamContext  context.Context
+	WindowLead     time.Duration
 }
 
 type HTTPStore interface {
 	CreateInvestigation(context.Context, authz.Principal, uuid.UUID,
 		NewInvestigation, int) (Investigation, error)
-	Investigation(context.Context, uuid.UUID, uuid.UUID) (Investigation, error)
-	InvestigationToolRuns(context.Context, uuid.UUID, uuid.UUID) ([]ToolRun, error)
-	InvestigationToolRunObservation(context.Context, uuid.UUID, uuid.UUID, int) (ToolRun, error)
+	WebInvestigation(context.Context, uuid.UUID, uuid.UUID) (Investigation, error)
+	InvestigationToolRuns(context.Context, uuid.UUID, uuid.UUID) ([]ToolRunRead, error)
+	ToolRunObservation(context.Context, uuid.UUID, HistoricalEvidenceRef) (ToolRunRead, uuid.UUID, error)
 	QueryInvestigations(context.Context, authz.Principal, uuid.UUID, Query) (List, error)
 	CancelInvestigation(context.Context, authz.Principal, uuid.UUID,
 		uuid.UUID) (Investigation, error)
 	TriggerIncident(context.Context, uuid.UUID, uuid.UUID) (Trigger, error)
-	Events(context.Context, uuid.UUID, uuid.UUID, int64, int) ([]Event, error)
+	InvestigationExecutionSnapshot(context.Context, uuid.UUID, uuid.UUID) (execution.Snapshot, error)
 }
 
 func (h Handlers) Routes() []authz.Route {
@@ -75,6 +78,12 @@ func (h Handlers) Routes() []authz.Route {
 			Handler:    http.HandlerFunc(h.readObservation),
 		},
 		{
+			Method:     http.MethodGet,
+			Pattern:    base + "/tool-runs/{toolRun}/observation",
+			Permission: authz.InvestigationObservationRead,
+			Handler:    http.HandlerFunc(h.readObservation),
+		},
+		{
 			Method:     http.MethodPost,
 			Pattern:    base + "/investigations/{investigation}/cancel",
 			Permission: authz.InvestigationCancel,
@@ -90,17 +99,15 @@ func (h Handlers) Routes() []authz.Route {
 }
 
 type openRequest struct {
-	IncidentID string `json:"incidentId"`
+	conversation.WindowInput
+	IncidentID     uuid.UUID `json:"incidentId"`
+	ConversationID uuid.UUID `json:"conversationId"`
+	Question       string    `json:"question"`
 }
 
 func (h Handlers) open(writer http.ResponseWriter, request *http.Request) {
 	principal := h.caller(request)
 	organization := h.organization(request)
-	if h.Runner == nil || h.Runner.Agent == nil {
-		writeJSON(writer, http.StatusServiceUnavailable, errorView{
-			Error: "this deployment has no model provider configured, so it cannot investigate"})
-		return
-	}
 	var askedRequest openRequest
 	if !h.decode(writer, request, &askedRequest) {
 		return
@@ -109,22 +116,59 @@ func (h Handlers) open(writer http.ResponseWriter, request *http.Request) {
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
 
-	trigger, refusal, err := h.resolveTrigger(ctx, organization, askedRequest)
+	now := time.Now().UTC()
+	requestedWindow, err := askedRequest.Parse(now)
 	if err != nil {
-		h.fail(writer, request, err)
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
 		return
 	}
-	if refusal != "" {
-		writeJSON(writer, http.StatusBadRequest, errorView{Error: refusal})
+	question := strings.TrimSpace(askedRequest.Question)
+	if (askedRequest.IncidentID == uuid.Nil) == (question == "") || len([]rune(question)) > 1024 {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give an incidentId or a question of at most 1024 characters"})
 		return
 	}
-	window := windowOf(trigger, h.WindowLead)
-	opened, err := h.Store.CreateInvestigation(ctx, principal, organization, NewInvestigation{
-		IncidentID:  trigger.IncidentID,
-		Subject:     subjectOf(trigger),
-		WindowFrom:  window.from,
-		WindowUntil: window.until,
-	}, h.MaxPending)
+	key := strings.TrimSpace(request.Header.Get("Idempotency-Key"))
+	if len(request.Header.Values("Idempotency-Key")) > 1 || len(key) > 128 ||
+		(key == "" && (askedRequest.ConversationID != uuid.Nil || question != "" || requestedWindow != nil)) {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give an Idempotency-Key of at most 128 bytes"})
+		return
+	}
+	wanted := NewInvestigation{
+		IncidentID: askedRequest.IncidentID, ConversationID: askedRequest.ConversationID,
+		Subject: question, RequestKey: key, ReplayOnly: !h.AgentAvailable,
+		WindowFrom: now.Add(-conversation.QuestionWindow(h.WindowLead)), WindowUntil: now,
+	}
+	if key != "" {
+		input, err := json.Marshal(struct {
+			IncidentID, ConversationID uuid.UUID
+			Question                   string
+			Window                     *conversation.Window
+		}{
+			IncidentID: askedRequest.IncidentID, ConversationID: askedRequest.ConversationID,
+			Question: question, Window: requestedWindow,
+		})
+		if err != nil {
+			writeJSON(writer, http.StatusBadRequest, errorView{Error: "invalid Investigation request"})
+			return
+		}
+		wanted.RequestHash = sha256.Sum256(input)
+	}
+	if requestedWindow != nil {
+		wanted.WindowFrom, wanted.WindowUntil = requestedWindow.From, requestedWindow.Until
+	}
+	if wanted.IncidentID != uuid.Nil {
+		trigger, err := h.Store.TriggerIncident(ctx, organization, wanted.IncidentID)
+		if err != nil {
+			h.fail(writer, request, err)
+			return
+		}
+		wanted.Subject = subjectOf(trigger)
+		if requestedWindow == nil {
+			window := windowOf(trigger, h.WindowLead)
+			wanted.WindowFrom, wanted.WindowUntil = window.from, window.until
+		}
+	}
+	opened, err := h.Store.CreateInvestigation(ctx, principal, organization, wanted, h.MaxPending)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -132,32 +176,12 @@ func (h Handlers) open(writer http.ResponseWriter, request *http.Request) {
 	observability.LoggerFor(ctx, h.Logger, correlation.From(ctx)).InfoContext(ctx, "investigation opened",
 		slog.String("org_id", organization.String()),
 		slog.String("investigation_id", opened.ID.String()),
-		slog.String("incident_id", trigger.IncidentID.String()))
+		slog.String("incident_id", opened.IncidentID.String()))
 
-	writeJSON(writer, http.StatusAccepted, investigationViewOf(opened))
-}
-
-func (h Handlers) resolveTrigger(
-	ctx context.Context, organization uuid.UUID, asked openRequest,
-) (Trigger, string, error) {
-	incidentID := strings.TrimSpace(asked.IncidentID)
-	if incidentID == "" {
-		return Trigger{}, "give an incidentId", nil
-	}
-	id, parsed := parseIdentity(incidentID)
-	if !parsed {
-		return Trigger{}, "incidentId is not an identity", nil
-	}
-	trigger, err := h.Store.TriggerIncident(ctx, organization, id)
-	if err != nil {
-		return Trigger{}, "", err
-	}
-	return trigger, "", nil
-}
-
-func parseIdentity(value string) (uuid.UUID, bool) {
-	id, err := uuid.Parse(value)
-	return id, err == nil
+	view := investigationViewOf(opened)
+	view.ExecutionID = opened.ExecutionID.String()
+	view.EventsURL = "/api/v1/investigations/" + opened.ID.String() + "/events"
+	writeJSON(writer, http.StatusAccepted, view)
 }
 
 const maxSubjectLength = 512
@@ -167,7 +191,7 @@ func subjectOf(trigger Trigger) string {
 	if title == "" {
 		return "an unnamed incident"
 	}
-	return bounded(title, maxSubjectLength)
+	return conversation.Bounded(title, maxSubjectLength)
 }
 
 type window struct {
@@ -239,7 +263,7 @@ func (h Handlers) read(writer http.ResponseWriter, request *http.Request) {
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
 
-	found, err := h.Store.Investigation(ctx, organization, id)
+	found, err := h.Store.WebInvestigation(ctx, organization, id)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -265,25 +289,33 @@ func (h Handlers) cancel(writer http.ResponseWriter, request *http.Request) {
 		h.fail(writer, request, err)
 		return
 	}
-	if h.Runner != nil {
-		h.Runner.Cancel(id)
-	}
 	writeJSON(writer, http.StatusOK, investigationViewOf(ended))
 }
 
 func (h Handlers) readObservation(writer http.ResponseWriter, request *http.Request) {
-	organization, id, ok := h.addressed(writer, request)
-	if !ok {
-		return
-	}
-	ordinal, err := strconv.ParseInt(request.PathValue("ordinal"), 10, 32)
-	if err != nil || ordinal <= 0 || id == uuid.Nil {
-		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give an Investigation identity and positive Tool Run ordinal"})
-		return
+	var ref HistoricalEvidenceRef
+	if selector := request.PathValue("toolRun"); selector != "" {
+		id, err := uuid.Parse(selector)
+		if err != nil || id == uuid.Nil {
+			writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a valid Tool Run UUID"})
+			return
+		}
+		ref.ToolRunID = id
+	} else {
+		_, id, ok := h.addressed(writer, request)
+		if !ok {
+			return
+		}
+		ordinal, err := strconv.ParseInt(request.PathValue("ordinal"), 10, 32)
+		if err != nil || ordinal <= 0 || id == uuid.Nil {
+			writeJSON(writer, http.StatusBadRequest, errorView{Error: "give an Investigation identity and positive Tool Run ordinal"})
+			return
+		}
+		ref.InvestigationID, ref.ToolRunOrdinal = id, int(ordinal)
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
-	run, err := h.Store.InvestigationToolRunObservation(ctx, organization, id, int(ordinal))
+	run, id, err := h.Store.ToolRunObservation(ctx, h.organization(request), ref)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -342,6 +374,12 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "investigation not found"})
 	case errors.Is(err, ErrIncidentUnknown):
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "incident not found"})
+	case errors.Is(err, conversation.ErrUnknown):
+		writeJSON(writer, http.StatusNotFound, errorView{Error: "conversation not found"})
+	case errors.Is(err, ErrRequestConflict):
+		writeJSON(writer, http.StatusConflict, errorView{Error: ErrRequestConflict.Error()})
+	case errors.Is(err, ErrAgentUnavailable):
+		writeJSON(writer, http.StatusServiceUnavailable, errorView{Error: ErrAgentUnavailable.Error()})
 	case errors.Is(err, ErrQueueFull):
 		writeJSON(writer, http.StatusTooManyRequests, errorView{
 			Error: "this Organization has reached its pending Investigation limit; wait for work to start and try again"})

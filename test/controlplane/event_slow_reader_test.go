@@ -10,14 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/open-cluster/oc-control-plane/internal/app"
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 )
 
-func TestEventStreamBoundsSlowReaders(t *testing.T) {
+func TestTerminalSnapshotStreamClosesForSlowReaders(t *testing.T) {
 	for _, proxy := range []bool{false, true} {
 		name := "listener"
 		if proxy {
@@ -26,14 +24,11 @@ func TestEventStreamBoundsSlowReaders(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			address := freeAddress(t)
-			var dsn string
 			running := startControlPlaneRunning(t, func(cfg *config.Config) {
 				cfg.HTTPListenAddress = address
-				dsn = cfg.DatabaseDSN
-			}, app.Options{Agent: &blockingAgentMain{}})
+			}, app.Options{Model: &blockingModel{}})
 			plane := &integrationPlane{controlPlane: running, api: address, intake: address}
 			_, turn := plane.openConversation(t, "large replay", "investigate checkout")
-			seedEventBacklog(t, dsn, turn)
 			status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/investigations/"+turn+"/cancel", nil)
 			if status != http.StatusOK {
 				t.Fatalf("cancel = %d: %s", status, body)
@@ -43,24 +38,6 @@ func TestEventStreamBoundsSlowReaders(t *testing.T) {
 			}
 			assertSlowEventReader(t, plane, turn)
 		})
-	}
-}
-
-func seedEventBacklog(t *testing.T, dsn, turn string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	connection, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = connection.Close(context.Background()) }()
-	_, err = connection.Exec(ctx, `INSERT INTO investigation_event
-		(investigation_id, org_id, sequence, at, type, payload)
-		SELECT $1, $2, sequence, clock_timestamp(), 2, jsonb_build_object('text', repeat('x', 512))
-		FROM generate_series(1, 20000) AS sequence`, turn, surfaceOrg)
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -104,23 +81,17 @@ func assertSlowEventReader(t *testing.T, plane *integrationPlane, turn string) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("stream status=%d", response.StatusCode)
 	}
-	time.Sleep(15 * time.Second)
-	// Allow queued proxy data to drain after its write timeout.
-	if err := connection.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+	time.Sleep(time.Second)
+	if err := connection.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	body, err := io.ReadAll(response.Body)
-	if err == nil || strings.Contains(string(body), "event: cancelled") {
-		t.Fatalf("slow reader remained connected: bytes=%d, error=%v", len(body), err)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err != nil || len(body) == 4096 || !strings.Contains(string(body), `"status":"cancelled"`) {
+		t.Fatalf("slow reader received more than the current snapshot: bytes=%d, error=%v", len(body), err)
 	}
-	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-		t.Fatalf("server did not close the slow reader: %v", err)
-	}
-	replay := openEventStream(t, plane, turn, "?after=20000")
-	defer func() { _ = replay.Body.Close() }()
-	ending, err := io.ReadAll(replay.Body)
-	if err != nil || !strings.Contains(string(ending), "event: cancelled") {
-		t.Fatalf("reconnect lost the terminal event: %q, error=%v", ending, err)
+	snapshots := assertSerializedSnapshots(t, string(body))
+	if len(snapshots) != 1 {
+		t.Fatalf("terminal stream returned %d snapshots", len(snapshots))
 	}
 }
 

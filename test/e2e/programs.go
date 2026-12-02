@@ -24,6 +24,9 @@ var (
 		return build("controlplane-e2e", filepath.Join(controlPlaneSource(), "test", "e2e"),
 			"./cmd/controlplane-e2e")
 	})
+	migrationBinary = sync.OnceValues(func() (string, error) {
+		return build("migration", controlPlaneSource(), "./cmd/migration")
+	})
 	relayBinary = sync.OnceValues(func() (string, error) {
 		source, err := relaySource()
 		if err != nil {

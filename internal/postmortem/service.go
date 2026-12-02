@@ -78,17 +78,3 @@ func (s Service) Regenerate(
 	draft.Revision = current.Revision + 1
 	return s.Store.ReplaceDraft(ctx, who, organization, draft)
 }
-
-func (s Service) Correct(
-	ctx context.Context, who authz.Principal, organization uuid.UUID,
-	incident uuid.UUID, corrections Corrections,
-) (Postmortem, error) {
-	return s.Store.Correct(ctx, who, organization, incident, corrections)
-}
-
-func (s Service) Review(
-	ctx context.Context, who authz.Principal, organization uuid.UUID,
-	incident uuid.UUID,
-) (Postmortem, error) {
-	return s.Store.Review(ctx, who, organization, incident)
-}

@@ -1,15 +1,11 @@
 package investigation
 
 import (
-	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
-
-type Agent interface {
-	Run(context.Context, uuid.UUID, Investigation) error
-}
 
 type Status int16
 
@@ -18,13 +14,6 @@ const (
 	StatusConcluded
 	StatusFailed
 	StatusCancelled
-)
-
-const (
-	StoppedByToolRuns      = "tool_runs"
-	StoppedByReasonerTurns = "reasoner_turns"
-	StoppedByWallClock     = "wall_clock"
-	StoppedByContext       = "context"
 )
 
 func (s Status) String() string {
@@ -58,14 +47,13 @@ const (
 
 type Finding struct {
 	Statement    string        `json:"statement"`
-	Kind         FindingKind   `json:"kind"`
-	Mechanism    string        `json:"mechanism"`
-	RunRefs      []int         `json:"runRefs"`
+	Kind         FindingKind   `json:"kind,omitempty"`
+	Mechanism    string        `json:"mechanism,omitempty"`
 	EvidenceRefs []EvidenceRef `json:"evidenceRefs,omitempty"`
 }
 
 type Conclusion struct {
-	Status      ConclusionStatus   `json:"status"`
+	Status      ConclusionStatus   `json:"status,omitempty"`
 	Summary     string             `json:"summary"`
 	Impact      Impact             `json:"impact"`
 	Findings    []Finding          `json:"findings"`
@@ -80,19 +68,12 @@ const (
 	VerifiedCause        ConclusionStatus = "verified_cause"
 	SupportedExplanation ConclusionStatus = "supported_explanation"
 	Inconclusive         ConclusionStatus = "inconclusive"
-	AnswerOnly           ConclusionStatus = "answer_only"
+	HistoricalAnswerOnly ConclusionStatus = "answer_only"
 )
 
-var ConclusionStatuses = []string{
-	string(VerifiedCause),
-	string(SupportedExplanation),
-	string(Inconclusive),
-	string(AnswerOnly),
-}
-
 type Impact struct {
-	Summary string `json:"summary"`
-	RunRefs []int  `json:"runRefs"`
+	Summary      string        `json:"summary"`
+	EvidenceRefs []EvidenceRef `json:"evidenceRefs,omitempty"`
 }
 
 type FindingKind string
@@ -100,16 +81,8 @@ type FindingKind string
 const (
 	FindingCause              FindingKind = "cause"
 	FindingContributingFactor FindingKind = "contributing_factor"
-	FindingRuledOut           FindingKind = "ruled_out"
 	FindingObservation        FindingKind = "observation"
 )
-
-var FindingKinds = []string{
-	string(FindingCause),
-	string(FindingContributingFactor),
-	string(FindingObservation),
-	string(FindingRuledOut),
-}
 
 type HypothesisStatus string
 
@@ -119,49 +92,24 @@ const (
 	HypothesisUnresolved HypothesisStatus = "unresolved"
 )
 
-var HypothesisStatuses = []string{
-	string(HypothesisSupported),
-	string(HypothesisRuledOut),
-	string(HypothesisUnresolved),
-}
-
 type HypothesisResult struct {
-	Statement string           `json:"statement"`
-	Status    HypothesisStatus `json:"status"`
-	Test      string           `json:"test"`
-	RunRefs   []int            `json:"runRefs"`
+	Statement    string           `json:"statement"`
+	Status       HypothesisStatus `json:"status"`
+	Test         string           `json:"test"`
+	EvidenceRefs []EvidenceRef    `json:"evidenceRefs,omitempty"`
 }
 
 type ActionProposal struct {
-	Title        string `json:"title"`
-	Rationale    string `json:"rationale"`
-	Verification string `json:"verification"`
-	RunRefs      []int  `json:"runRefs"`
-}
-
-type LimitationType string
-
-const (
-	LimitationMissingTelemetry     LimitationType = "missing_telemetry"
-	LimitationMissingAccess        LimitationType = "missing_access"
-	LimitationContradiction        LimitationType = "contradiction"
-	LimitationUnresolvedAssumption LimitationType = "unresolved_assumption"
-	LimitationEssentialHumanInput  LimitationType = "essential_human_input"
-)
-
-var LimitationTypes = []string{
-	string(LimitationMissingTelemetry),
-	string(LimitationMissingAccess),
-	string(LimitationContradiction),
-	string(LimitationUnresolvedAssumption),
-	string(LimitationEssentialHumanInput),
+	Title        string        `json:"title"`
+	Rationale    string        `json:"rationale"`
+	Verification string        `json:"verification"`
+	EvidenceRefs []EvidenceRef `json:"evidenceRefs,omitempty"`
 }
 
 type Limitation struct {
-	Type             LimitationType `json:"type"`
-	Statement        string         `json:"statement"`
-	RunRefs          []int          `json:"runRefs"`
-	MessageSequences []int64        `json:"messageSequences,omitempty"`
+	Type         string        `json:"type,omitempty"`
+	Statement    string        `json:"statement"`
+	EvidenceRefs []EvidenceRef `json:"evidenceRefs,omitempty"`
 }
 
 const (
@@ -184,27 +132,28 @@ func (u Usage) Add(other Usage) Usage {
 }
 
 type Investigation struct {
-	ID             uuid.UUID
-	IncidentID     uuid.UUID
-	ConversationID uuid.UUID
-	Turn           int
-	Subject        string
-	WindowFrom     time.Time
-	WindowUntil    time.Time
-	Status         Status
-	Claimed        bool
-	ClaimToken     uuid.UUID `json:"-"`
-	Conclusion     Conclusion
-	StoppedBy      string
-	Error          string
-	Usage          Usage
-	CreatedAt      time.Time
-	ConcludedAt    time.Time
+	ExecutionID         uuid.UUID
+	ID                  uuid.UUID
+	IncidentID          uuid.UUID
+	ConversationID      uuid.UUID
+	Subject             string
+	WindowFrom          time.Time
+	WindowUntil         time.Time
+	Status              Status
+	Claimed             bool
+	Conclusion          Conclusion
+	Historical          HistoricalCitations
+	EvidenceUnavailable bool
+	StoppedBy           string
+	Error               string
+	Usage               Usage
+	CreatedAt           time.Time
+	ConcludedAt         time.Time
 }
 
 type ToolRun struct {
+	ID              uuid.UUID
 	IntegrationID   uuid.UUID
-	Ordinal         int
 	Tool            string
 	Purpose         string
 	Arguments       map[string]any
@@ -225,12 +174,27 @@ type ToolRun struct {
 	IntegrationType string
 }
 
-type NewInvestigation struct {
-	IncidentID  uuid.UUID
-	Subject     string
-	WindowFrom  time.Time
-	WindowUntil time.Time
+// ToolRunRead includes the retained address of evidence written before UUID citations.
+type ToolRunRead struct {
+	ToolRun
+	Ordinal int
 }
+
+type NewInvestigation struct {
+	IncidentID     uuid.UUID
+	ConversationID uuid.UUID
+	Subject        string
+	WindowFrom     time.Time
+	WindowUntil    time.Time
+	RequestKey     string
+	RequestHash    [32]byte
+	ReplayOnly     bool
+}
+
+var (
+	ErrRequestConflict  = errors.New("Idempotency-Key already names a different Investigation request")
+	ErrAgentUnavailable = errors.New("this deployment has no model provider configured, so it cannot investigate")
+)
 
 type Trigger struct {
 	IncidentID    uuid.UUID

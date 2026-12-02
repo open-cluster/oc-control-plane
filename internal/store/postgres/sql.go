@@ -4,18 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type querier interface {
-	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
-}
-
-type scanned interface {
-	Scan(destination ...any) error
 }
 
 type executor interface {
@@ -32,13 +30,6 @@ func isForeignKeyViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
-func nullableText(value string) *string {
-	if value == "" {
-		return nil
-	}
-	return &value
-}
-
 func decodeStringArray(raw []byte) ([]string, error) {
 	if len(raw) == 0 {
 		return []string{}, nil
@@ -51,4 +42,17 @@ func decodeStringArray(raw []byte) ([]string, error) {
 		return []string{}, nil
 	}
 	return values, nil
+}
+
+func optionalUUID(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: id != uuid.Nil}
+}
+
+func checkFiniteTimestamps(timestamps ...pgtype.Timestamptz) error {
+	for _, timestamp := range timestamps {
+		if timestamp.InfinityModifier != pgtype.Finite {
+			return fmt.Errorf("cannot represent PostgreSQL timestamp %v in Go", timestamp.InfinityModifier)
+		}
+	}
+	return nil
 }

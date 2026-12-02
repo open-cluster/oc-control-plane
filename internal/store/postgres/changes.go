@@ -17,7 +17,7 @@ func (p *Database) OpenInventoryScopes(
 	ctx context.Context, organization uuid.UUID,
 	registrationID uuid.UUID, requestedInterval time.Duration,
 ) ([]changes.Scope, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (p *Database) RecordInventoryDelta(
 	ctx context.Context, organization uuid.UUID,
 	registrationID uuid.UUID, delta changes.Delta,
 ) (changes.Recorded, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return changes.Recorded{}, err
 	}
@@ -187,7 +187,7 @@ func (p *Database) RecordInventoryFreshness(
 	if len(stamps) == 0 {
 		return nil
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func orEmptyFields(fields []changes.FieldChange) []changes.FieldChange {
 func (p *Database) WorkloadInventory(
 	ctx context.Context, organization uuid.UUID, limit int,
 ) ([]string, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return nil, err
 	}

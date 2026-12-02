@@ -5,9 +5,11 @@ import (
 	"errors"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 )
 
 type Source string
@@ -47,25 +49,28 @@ func (r Role) String() string {
 }
 
 const (
-	MaxSubjectLength     = 512
+	MaxTitleLength       = 512
 	MaxMessageTextLength = 8192
 	MaxAuthorIDLength    = 256
 	MaxAuthorNameLength  = 256
 )
 
 var (
-	ErrUnknown         = errors.New("conversation unknown")
-	ErrIncidentUnknown = errors.New("incident unknown")
-	ErrSourceMismatch  = errors.New("authenticated Messages cannot be appended to a Slack Conversation")
-	ErrBadCursor       = errors.New("after is not a page position from a previous response")
-	ErrQueueFull       = errors.New("this organization has too much work waiting")
+	ErrUnknown               = errors.New("conversation unknown")
+	ErrIncidentUnknown       = errors.New("incident unknown")
+	ErrBadCursor             = errors.New("after is not a page position from a previous response")
+	ErrQueueFull             = errors.New("this organization has too much work waiting")
+	ErrClientMessageConflict = errors.New("client message ID already names different input")
+	ErrChatUnavailable       = errors.New("this deployment has no model provider configured for Chat")
+	ErrInputConflict         = errors.New("the question is no longer pending or already has a different answer")
+	ErrInvalidInputAnswer    = errors.New("the answer does not match the pending questions")
 )
 
 type Conversation struct {
 	ID             uuid.UUID
 	IncidentID     uuid.UUID
 	Source         Source
-	Subject        string
+	Title          string
 	CreatedBy      string
 	CreatedAt      time.Time
 	LastActivityAt time.Time
@@ -80,25 +85,14 @@ type Message struct {
 	Text                    string
 	SourceReference         string
 	InvestigationID         uuid.UUID
+	ExecutionID             uuid.UUID
 	CreatedAt               time.Time
-}
-
-func (m Message) Queued() bool { return m.InvestigationID == uuid.Nil }
-
-type Turn struct {
-	InvestigationID uuid.UUID
-	Ordinal         int
-	Status          string
-	StoppedBy       string
-	Error           string
-	CreatedAt       time.Time
-	ConcludedAt     time.Time
 }
 
 type NewConversation struct {
 	IncidentID uuid.UUID
 	Source     Source
-	Subject    string
+	Title      string
 	CreatedBy  string
 }
 
@@ -108,6 +102,12 @@ type NewMessage struct {
 	AuthorID   string
 	AuthorName string
 	Text       string
+}
+
+type AcceptedMessage struct {
+	Message     Message
+	ExecutionID uuid.UUID
+	Status      string
 }
 
 func boundedRunes(text string, limit int) string {
@@ -132,16 +132,9 @@ type List struct {
 	Next          string
 }
 
-type Detail struct {
-	Conversation Conversation
-	Messages     []Message
-	Turns        []Turn
-	TurnsNext    string
-}
-
-type TurnPage struct {
-	Turns []Turn
-	Next  string
+type MessagePage struct {
+	Messages []Message
+	Next     string
 }
 
 type Store interface {
@@ -149,18 +142,14 @@ type Store interface {
 		wanted NewConversation) (Conversation, error)
 	QueryConversations(ctx context.Context, who authz.Principal,
 		org uuid.UUID, page Page) (List, error)
-	ConversationDetail(ctx context.Context, org uuid.UUID, id uuid.UUID,
-		messages int) (Detail, error)
-	ConversationTurns(ctx context.Context, org uuid.UUID, id uuid.UUID,
-		limit int, cursor string) (TurnPage, error)
-	AppendMessageAndOpenTurn(
-		ctx context.Context,
-		who authz.Principal,
-		org uuid.UUID,
-		id uuid.UUID,
-		said NewMessage,
-		lead time.Duration,
-		maxPending int) (Message, Turn, bool, error)
+	WebConversation(ctx context.Context, org, id uuid.UUID) (Conversation, error)
+	RenameConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID, title string) (Conversation, error)
+	DeleteConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID) error
+	ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (MessagePage, error)
+	AdmitConversationMessage(ctx context.Context, who authz.Principal, org, id, clientMessageID uuid.UUID, input NewMessage, replayOnly bool) (AcceptedMessage, error)
+	ChatExecutionSnapshot(ctx context.Context, viewer authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
+	AnswerChatInput(ctx context.Context, who authz.Principal, org, chat, id, occurrence uuid.UUID, answer tool.AskUserMetadata) error
+	CancelChatExecution(ctx context.Context, who authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
 }
 
 func Bounded(text string, limit int) string { return boundedRunes(text, limit) }

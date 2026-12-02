@@ -2,109 +2,136 @@ package slack
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
+	"strings"
+	"unicode/utf8"
 )
 
 const (
-	methodStartStream  = "chat.startStream"
-	methodAppendStream = "chat.appendStream"
-	methodStopStream   = "chat.stopStream"
-	methodPostMessage  = "chat.postMessage"
-	methodUpdate       = "chat.update"
+	methodPostMessage = "chat.postMessage"
+	methodUpdate      = "chat.update"
 )
 
-var unavailableCodes = map[string]bool{
-	"unknown_method":         true,
-	"method_not_supported":   true,
-	"method_deprecated":      true,
-	"missing_scope":          true,
-	"not_allowed_token_type": true,
-}
-
-type Stream struct {
-	Channel string
-	Thread  string
-	TS      string
-	Native  bool
-}
-
-func (s Stream) Held() bool { return s.TS != "" }
-
-func (c *Client) StartStream(ctx context.Context, token, channel, thread string) (Stream, error) {
-	streamed, err := c.write(ctx, token, methodStartStream, url.Values{
-		"channel":   {channel},
-		"thread_ts": {thread},
-	})
-	switch {
-	case err == nil && streamed.TS != "":
-		return Stream{Channel: channel, Thread: thread, TS: streamed.TS, Native: true}, nil
-	case err != nil && !isUnavailable(err):
-		return Stream{}, err
-	}
-
-	posted, err := c.write(ctx, token, methodPostMessage, url.Values{
-		"channel":   {channel},
-		"thread_ts": {thread},
-		"text":      {placeholder("")},
-	})
+func (c *Client) PostReply(ctx context.Context, token, channel, thread, text, action string) (string, error) {
+	form, err := replyForm(text, action)
 	if err != nil {
-		return Stream{}, err
+		return "", errors.Join(errRequestNotSent, err)
 	}
-	return Stream{Channel: channel, Thread: thread, TS: posted.TS}, nil
+	form.Set("channel", channel)
+	form.Set("thread_ts", thread)
+	form.Set("mrkdwn", "false")
+	form.Set("unfurl_links", "false")
+	form.Set("unfurl_media", "false")
+	posted, err := c.write(ctx, token, methodPostMessage, form)
+	if err != nil {
+		return "", err
+	}
+	if posted.TS == "" {
+		return "", errors.New("slack did not provide a reply timestamp")
+	}
+	return posted.TS, nil
 }
 
-func (c *Client) AppendStream(
-	ctx context.Context, token string, stream Stream, text string,
-) error {
-	if text == "" {
-		return nil
+func (c *Client) UpdateReply(ctx context.Context, token, channel, messageTS, text, action string) error {
+	form, err := replyForm(text, action)
+	if err != nil {
+		return err
 	}
-	_, err := c.write(ctx, token, methodAppendStream, url.Values{
-		"channel":       {stream.Channel},
-		"ts":            {stream.TS},
-		"markdown_text": {text},
-	})
+	form.Set("channel", channel)
+	form.Set("ts", messageTS)
+	form.Set("parse", "full")
+	_, err = c.write(ctx, token, methodUpdate, form)
 	return err
 }
 
-func (c *Client) ReplaceStream(
-	ctx context.Context, token string, stream Stream, text string,
-) error {
-	_, err := c.write(ctx, token, methodUpdate, url.Values{
-		"channel": {stream.Channel},
-		"ts":      {stream.TS},
-		"text":    {placeholder(text)},
-	})
-	return err
+type textObject struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
-func (c *Client) StopStream(ctx context.Context, token string, stream Stream) error {
-	if !stream.Native {
-		return nil
+type block struct {
+	Type     string         `json:"type"`
+	ID       string         `json:"block_id,omitempty"`
+	Text     *textObject    `json:"text,omitempty"`
+	Label    *textObject    `json:"label,omitempty"`
+	Optional bool           `json:"optional,omitempty"`
+	Element  *blockElement  `json:"element,omitempty"`
+	Elements []blockElement `json:"elements,omitempty"`
+}
+
+type blockElement struct {
+	Type      string        `json:"type"`
+	Action    string        `json:"action_id"`
+	Text      *textObject   `json:"text,omitempty"`
+	Value     string        `json:"value,omitempty"`
+	Options   []blockOption `json:"options,omitempty"`
+	MaxLength int           `json:"max_length,omitempty"`
+}
+
+type blockOption struct {
+	Text  *textObject `json:"text"`
+	Value string      `json:"value"`
+}
+
+func replyForm(text, action string) (url.Values, error) {
+	fallback := plainReplyText(text)
+	form := url.Values{"text": {fallback}, "blocks": {"[]"}}
+	long := utf8.RuneCountInString(fallback) > 4000
+	if !long && action == "" {
+		return form, nil
 	}
-	_, err := c.write(ctx, token, methodStopStream, url.Values{
-		"channel": {stream.Channel},
-		"ts":      {stream.TS},
-	})
+	blocks := appendTextBlocks(nil, text)
+	if action != "" {
+		blocks = append(blocks, block{Type: "actions", Elements: []blockElement{
+			{Type: "button", Action: askUserAction, Text: plainText("Answer question"), Value: action},
+			{Type: "button", Action: cancelReplyAction, Text: plainText("Cancel reply"), Value: action},
+		}})
+	}
+	encoded, err := json.Marshal(blocks)
+	if err != nil {
+		return nil, err
+	}
+	if long {
+		// Slack builds accessible text from supported blocks when no fallback is supplied.
+		form.Del("text")
+	}
+	form.Set("blocks", string(encoded))
+	return form, nil
+}
+
+func appendTextBlocks(blocks []block, text string) []block {
+	runes := []rune(text)
+	for len(runes) > 0 {
+		length := min(3000, len(runes))
+		blocks = append(blocks, block{Type: "section", Text: plainText(string(runes[:length]))})
+		runes = runes[length:]
+	}
+	return blocks
+}
+
+func postDefinitelyRejected(err error) bool {
+	if errors.Is(err, ErrRateLimited) {
+		return true
+	}
 	var refusal *APIError
-	if isUnavailable(err) || (errors.As(err, &refusal) && refusal.Code == "message_not_in_streaming_state") {
-		return nil
+	if !errors.As(err, &refusal) {
+		return false
 	}
-	return err
+	switch refusal.Code {
+	case "invalid_auth", "token_revoked", "not_authed", "missing_scope", "not_in_channel", "channel_not_found",
+		"is_archived", "invalid_arguments", "invalid_arg_name", "invalid_thread_ts", "ratelimited",
+		"invalid_blocks", "invalid_blocks_format", "msg_too_long", "no_text":
+		return true
+	default:
+		return false
+	}
 }
 
-func placeholder(text string) string {
-	if text == "" {
-		return "_Working on it…_"
-	}
-	return text
-}
+var replyEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-func isUnavailable(err error) bool {
-	var refusal *APIError
-	return errors.As(err, &refusal) && unavailableCodes[refusal.Code]
-}
+func plainReplyText(text string) string { return replyEscaper.Replace(text) }
 
 type written struct {
 	TS      string `json:"ts"`

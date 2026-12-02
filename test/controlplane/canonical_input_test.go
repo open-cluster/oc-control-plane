@@ -1,72 +1,43 @@
 package controlplane
 
 import (
-	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
-	"github.com/open-cluster/oc-control-plane/internal/app"
-	"github.com/open-cluster/oc-control-plane/internal/config"
-	modelagent "github.com/open-cluster/oc-control-plane/internal/investigation/agent"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/google/uuid"
 )
 
-func TestAssignedMessageBeyondPreviewReachesModel(t *testing.T) {
-	address := freeAddress(t)
-	prompts := make(chan modelagent.Prompt, 4)
-	running := startControlPlaneRunning(t, func(cfg *config.Config) {
-		cfg.HTTPListenAddress = address
-		cfg.ModelProvider, cfg.ModelName, cfg.ModelAPIKey = "openrouter", "z-ai/glm-4.7", "scripted-model-key"
-	}, app.Options{Completer: concludingModel{prompts: prompts}})
-	plane := &integrationPlane{controlPlane: running, api: address, intake: address}
-	request := strings.Repeat("context ", 300) + "Use the corrected region eu-west-2 and exclude eu-central-1."
-	_, turn := plane.openConversation(t, "complete request", request)
-	plane.awaitInvestigation(t, turn)
-	select {
-	case prompt := <-prompts:
-		var rendered strings.Builder
-		for _, block := range prompt.Content {
-			rendered.WriteString(block.Text)
-		}
-		if !strings.Contains(rendered.String(), request) {
-			t.Fatal("the complete assigned Message did not reach the model")
-		}
-	default:
-		t.Fatal("Investigation did not invoke the model")
-	}
-}
-
-func TestLargeAssignedInputReachesModelIntact(t *testing.T) {
-	address := freeAddress(t)
-	prompts := make(chan modelagent.Prompt, 4)
-	running := startControlPlaneRunning(t, func(cfg *config.Config) {
-		cfg.HTTPListenAddress = address
-		cfg.ModelProvider, cfg.ModelName, cfg.ModelAPIKey = "openrouter", "z-ai/glm-4.7", "scripted-model-key"
-		cfg.ModelMaxOutputTokens = 32000
-	}, app.Options{Completer: concludingModel{prompts: prompts}})
-	plane := &integrationPlane{controlPlane: running, api: address, intake: address}
+func TestLargeChatInputReachesModelAndContinuesFromCheckpoint(t *testing.T) {
+	prompts := make(chan []*message.Msg, 4)
+	plane, _ := agentPlane(t, concludingModel{prompts: prompts})
+	id, _ := plane.openConversation(t, "large Chat input", "")
+	path := "/conversations/" + id + "/messages"
 	request := strings.Repeat("界", 8192)
-	_, turn := plane.openConversation(t, "large input", request)
-	final := plane.awaitInvestigation(t, turn)
-	var result struct {
-		Status      string `json:"status"`
-		Summary     string `json:"summary"`
-		Limitations []struct {
-			Type             string  `json:"type"`
-			MessageSequences []int64 `json:"messageSequences"`
-		} `json:"limitations"`
-	}
-	if err := json.Unmarshal([]byte(final), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Status != "concluded" || len(result.Limitations) != 0 {
-		t.Fatalf("a valid request was treated as a capacity failure or missing input: %s", final)
-	}
-	select {
-	case prompt := <-prompts:
-		if !strings.Contains(prompt.Content[0].Text, request) {
-			t.Fatal("the complete large Message did not reach the model")
+	for index, text := range []string{request, "Continue from that request."} {
+		status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+path,
+			map[string]string{"clientMessageId": uuid.NewString(), "text": text})
+		if status != http.StatusAccepted {
+			t.Fatalf("admitting Chat Message = %d: %s", status, body)
 		}
-	default:
-		t.Fatal("the request was refused without calling the model")
+		awaitChatMessages(t, plane, path, 2*(index+1))
+		var rendered strings.Builder
+		select {
+		case prompt := <-prompts:
+			for _, msg := range prompt {
+				if content := msg.GetTextContent("\n"); content != nil {
+					rendered.WriteString(*content)
+				}
+			}
+		default:
+			t.Fatal("accepted Chat Message did not reach the model")
+		}
+		if !strings.Contains(rendered.String(), request) || !strings.Contains(rendered.String(), text) {
+			t.Fatal("Chat prompt lost the complete request or follow-up")
+		}
+		if index == 1 && strings.Count(rendered.String(), "No cause established.") != 1 {
+			t.Fatal("follow-up did not restore exactly one committed Chat reply")
+		}
 	}
 }

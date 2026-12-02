@@ -1,18 +1,11 @@
 package investigation
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
 )
-
-type findingView struct {
-	Statement    string        `json:"statement"`
-	Kind         FindingKind   `json:"kind,omitempty"`
-	Mechanism    string        `json:"mechanism,omitempty"`
-	RunRefs      []int         `json:"runRefs"`
-	EvidenceRefs []EvidenceRef `json:"evidenceRefs,omitempty"`
-}
 
 type usageView struct {
 	InputTokens  int64 `json:"inputTokens"`
@@ -20,28 +13,34 @@ type usageView struct {
 }
 
 type investigationView struct {
-	ID               string             `json:"id"`
-	Status           string             `json:"status"`
-	Subject          string             `json:"subject"`
-	IncidentID       string             `json:"incidentId,omitempty"`
-	WindowFrom       string             `json:"windowFrom"`
-	WindowUntil      string             `json:"windowUntil"`
-	ConclusionStatus ConclusionStatus   `json:"conclusionStatus,omitempty"`
-	Summary          string             `json:"summary,omitempty"`
-	Impact           Impact             `json:"impact"`
-	Findings         []findingView      `json:"findings"`
-	Hypotheses       []HypothesisResult `json:"hypotheses"`
-	Actions          []ActionProposal   `json:"actions"`
-	Limitations      []Limitation       `json:"limitations"`
-	StoppedBy        string             `json:"stoppedBy,omitempty"`
-	Error            string             `json:"error,omitempty"`
-	Usage            usageView          `json:"usage"`
-	CreatedAt        string             `json:"createdAt"`
-	ConcludedAt      string             `json:"concludedAt,omitempty"`
+	ID                  string             `json:"id"`
+	Status              string             `json:"status"`
+	Subject             string             `json:"subject"`
+	IncidentID          string             `json:"incidentId,omitempty"`
+	ConversationID      string             `json:"conversationId,omitempty"`
+	ExecutionID         string             `json:"executionId,omitempty"`
+	EventsURL           string             `json:"eventsUrl,omitempty"`
+	WindowFrom          string             `json:"windowFrom"`
+	WindowUntil         string             `json:"windowUntil"`
+	ConclusionStatus    ConclusionStatus   `json:"conclusionStatus,omitempty"`
+	Summary             string             `json:"summary,omitempty"`
+	Impact              Impact             `json:"impact"`
+	Findings            []Finding          `json:"findings"`
+	Hypotheses          []HypothesisResult `json:"hypotheses"`
+	Actions             []ActionProposal   `json:"actions"`
+	Limitations         []Limitation       `json:"limitations"`
+	EvidenceUnavailable bool               `json:"evidenceUnavailable,omitempty"`
+	StoppedBy           string             `json:"stoppedBy,omitempty"`
+	Error               string             `json:"error,omitempty"`
+	Usage               usageView          `json:"usage"`
+	CreatedAt           string             `json:"createdAt"`
+	ConcludedAt         string             `json:"concludedAt,omitempty"`
+	historical          HistoricalCitations
 }
 
 type runView struct {
-	Ordinal       int            `json:"ordinal"`
+	ID            uuid.UUID      `json:"id"`
+	Ordinal       int            `json:"ordinal,omitempty"`
 	IntegrationID string         `json:"integrationId,omitempty"`
 	Tool          string         `json:"tool"`
 	Purpose       string         `json:"purpose,omitempty"`
@@ -73,26 +72,45 @@ type detailView struct {
 	Runs []runView `json:"runs"`
 }
 
-func investigationViewOf(found Investigation) investigationView {
-	findings := make([]findingView, 0, len(found.Conclusion.Findings))
-	for _, finding := range found.Conclusion.Findings {
-		findings = append(findings, findingView(finding))
+func (view investigationView) MarshalJSON() ([]byte, error) {
+	type fields investigationView
+	document, err := json.Marshal(fields(view))
+	if err != nil {
+		return nil, err
 	}
+	return WithHistoricalCitations(document, view.historical)
+}
+
+func (view detailView) MarshalJSON() ([]byte, error) {
+	type fields investigationView
+	document, err := json.Marshal(struct {
+		fields
+		Runs []runView `json:"runs"`
+	}{fields: fields(view.investigationView), Runs: view.Runs})
+	if err != nil {
+		return nil, err
+	}
+	return WithHistoricalCitations(document, view.historical)
+}
+
+func investigationViewOf(found Investigation) investigationView {
 	view := investigationView{
-		ID:               found.ID.String(),
-		Status:           found.Status.PublicStatus(found.Claimed),
-		Subject:          found.Subject,
-		WindowFrom:       found.WindowFrom.UTC().Format(time.RFC3339Nano),
-		WindowUntil:      found.WindowUntil.UTC().Format(time.RFC3339Nano),
-		ConclusionStatus: found.Conclusion.Status,
-		Summary:          found.Conclusion.Summary,
-		Impact:           found.Conclusion.Impact,
-		Findings:         findings,
-		Hypotheses:       found.Conclusion.Hypotheses,
-		Actions:          found.Conclusion.Actions,
-		Limitations:      found.Conclusion.Limitations,
-		StoppedBy:        found.StoppedBy,
-		Error:            found.Error,
+		ID:                  found.ID.String(),
+		Status:              found.Status.PublicStatus(found.Claimed),
+		Subject:             found.Subject,
+		WindowFrom:          found.WindowFrom.UTC().Format(time.RFC3339Nano),
+		WindowUntil:         found.WindowUntil.UTC().Format(time.RFC3339Nano),
+		ConclusionStatus:    found.Conclusion.Status,
+		Summary:             found.Conclusion.Summary,
+		Impact:              found.Conclusion.Impact,
+		Findings:            append([]Finding{}, found.Conclusion.Findings...),
+		historical:          found.Historical,
+		Hypotheses:          found.Conclusion.Hypotheses,
+		Actions:             found.Conclusion.Actions,
+		Limitations:         found.Conclusion.Limitations,
+		EvidenceUnavailable: found.EvidenceUnavailable,
+		StoppedBy:           found.StoppedBy,
+		Error:               found.Error,
 		Usage: usageView{
 			InputTokens:  found.Usage.InputTokens,
 			OutputTokens: found.Usage.OutputTokens,
@@ -102,13 +120,16 @@ func investigationViewOf(found Investigation) investigationView {
 	if found.IncidentID != uuid.Nil {
 		view.IncidentID = found.IncidentID.String()
 	}
+	if found.ConversationID != uuid.Nil {
+		view.ConversationID = found.ConversationID.String()
+	}
 	if !found.ConcludedAt.IsZero() {
 		view.ConcludedAt = found.ConcludedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return view
 }
 
-func detailViewOf(found Investigation, runs []ToolRun) detailView {
+func detailViewOf(found Investigation, runs []ToolRunRead) detailView {
 	view := detailView{
 		investigationView: investigationViewOf(found),
 		Runs:              make([]runView, 0, len(runs)),
@@ -119,8 +140,9 @@ func detailViewOf(found Investigation, runs []ToolRun) detailView {
 	return view
 }
 
-func runViewOf(run ToolRun) runView {
+func runViewOf(run ToolRunRead) runView {
 	rendered := runView{
+		ID:            run.ID,
 		Ordinal:       run.Ordinal,
 		Tool:          run.Tool,
 		Purpose:       run.Purpose,

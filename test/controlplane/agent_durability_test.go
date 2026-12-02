@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"context"
-	"crypto/sha256"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,104 +12,95 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/app"
 	"github.com/open-cluster/oc-control-plane/internal/config"
-	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func TestSlackMessageWorkWaitsForAnAgentAndProcessesAfterRestart(t *testing.T) {
+func TestSlackChatSurvivesAProcessRestart(t *testing.T) {
 	vendor := newVendorFake(t, "xoxb-durable-question")
-	plane := startSlackPlaneWithOptions(t, vendor, app.Options{})
-	status, body := plane.createSlack(t, "Durable Slack source", "xoxb-durable-question")
-	if status != http.StatusCreated {
-		t.Fatalf("creating Slack Integration = %d: %s", status, body)
+	plane := startSlackEventPlane(t, vendor)
+	plane.connectWorkspace(t)
+	event := mention("<@U0BOT> what happened?", "C0DURABLE", "1700000100.1", "", "U9SRE")
+	if status, body := plane.deliverEvent(t, event); status != http.StatusAccepted {
+		t.Fatalf("accepted Slack question = %d: %s", status, body)
 	}
-	var created createdBody
-	decodeInto(t, body, &created)
-	integrationID, err := uuid.Parse(created.Integration.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	database := openDatabase(t, plane.dsn)
-	digest := sha256.Sum256([]byte("durable accepted Slack question"))
-	outcome, err := database.RecordSlackMessage(context.Background(), uuid.MustParse(surfaceOrg), storage.SlackMessage{
-		Integration:   integrationID,
-		ContentDigest: digest[:],
-		Channel:       "C0DURABLE",
-		Thread:        "1700000100.1",
-		MessageID:     "1700000100.1",
-		Subject:       "durable question",
-		AuthorID:      "U9SRE",
-		AuthorName:    "SRE",
-		Text:          "what happened?",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	time.Sleep(750 * time.Millisecond)
-	connection, err := pgx.Connect(context.Background(), plane.dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	connection, err := pgx.Connect(ctx, plane.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = connection.Close(context.Background()) }()
-	var workStatus, attempts int
-	var leaseOwner string
-	var leaseEpoch int64
-	if err = connection.QueryRow(context.Background(), `SELECT status, attempts, lease_owner, lease_epoch
-		FROM slack_message_work WHERE org_id = $1 AND conversation_id = $2`,
-		surfaceOrg, outcome.Conversation).Scan(&workStatus, &attempts, &leaseOwner, &leaseEpoch); err != nil {
-		t.Fatal(err)
-	}
-	detail, err := database.ConversationDetail(context.Background(), uuid.MustParse(surfaceOrg), outcome.Conversation, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if workStatus != int(storage.SlackMessageReady) || attempts != 0 || leaseOwner != "" ||
-		leaseEpoch != 0 || len(detail.Messages) != 1 || len(detail.Turns) != 0 {
-		t.Fatalf("no-Agent process touched accepted Slack work: status=%d attempts=%d owner=%q epoch=%d detail=%+v",
-			workStatus, attempts, leaseOwner, leaseEpoch, detail)
-	}
-
-	plane.shutdown()
-	startControlPlaneRunning(t, func(cfg *config.Config) {
-		cfg.DatabaseDSN = plane.dsn
-		cfg.HTTPListenAddress = freeAddress(t)
-		cfg.InvestigationWorkers = 1
-	}, app.Options{Agent: &blockingAgentMain{}, SlackAPIURL: vendor.URL})
-
-	deadline := time.Now().Add(10 * time.Second)
+	var executionID, lease string
 	for {
-		detail, err = database.ConversationDetail(context.Background(), uuid.MustParse(surfaceOrg), outcome.Conversation, 50)
-		if err == nil && len(detail.Messages) == 1 && len(detail.Turns) == 1 {
+		err = connection.QueryRow(ctx, `SELECT execution_id::text, lease_token::text FROM agent_execution
+			WHERE org_id = $1 AND conversation_id IS NOT NULL AND status = 'running'`, surfaceOrg).Scan(&executionID, &lease)
+		if err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("accepted Slack question was not processed after Agent restart: %+v, %v", detail, err)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Slack execution never claimed: %v", err)
+		case <-time.After(25 * time.Millisecond):
 		}
-		time.Sleep(25 * time.Millisecond)
 	}
-	if err = connection.QueryRow(context.Background(), `SELECT status, attempts
-		FROM slack_message_work WHERE org_id = $1 AND conversation_id = $2`,
-		surfaceOrg, outcome.Conversation).Scan(&workStatus, &attempts); err != nil {
+	plane.shutdown()
+	if _, err := connection.Exec(ctx, `UPDATE agent_execution SET lease_expires_at = now() - interval '1 second'
+		WHERE org_id = $1 AND execution_id = $2`, surfaceOrg, executionID); err != nil {
 		t.Fatal(err)
 	}
-	if workStatus != int(storage.SlackMessageComplete) || attempts != 1 {
-		t.Fatalf("Agent restart processed Slack work status=%d attempts=%d", workStatus, attempts)
+	address := freeAddress(t)
+	startControlPlaneRunning(t, func(cfg *config.Config) {
+		cfg.DatabaseDSN = plane.dsn
+		cfg.HTTPListenAddress = address
+		cfg.SlackSigningSecret = slackSigningSecret
+	}, app.Options{Model: &blockingModel{}, SlackAPIURL: vendor.URL})
+
+	plane.intake = address
+	if status, body := plane.deliverEvent(t, event); status != http.StatusOK {
+		t.Fatalf("redelivering an accepted question = %d: %s", status, body)
+	}
+	for {
+		var messages, executions, investigations int
+		var currentLease string
+		err = connection.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM conversation_message WHERE org_id = $1),
+			(SELECT count(*) FROM agent_execution WHERE org_id = $1),
+			(SELECT count(*) FROM investigation WHERE org_id = $1),
+			coalesce((SELECT lease_token::text FROM agent_execution WHERE org_id = $1 AND execution_id = $2), '')
+			`, surfaceOrg, executionID).Scan(&messages, &executions, &investigations, &currentLease)
+		if err == nil && currentLease != "" && currentLease != lease {
+			if messages != 1 || executions != 1 || investigations != 0 {
+				t.Fatalf("Slack restart produced %d Messages, %d executions and %d Investigations", messages, executions, investigations)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Slack execution was not reclaimed after restart: %v", err)
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
 }
 
 func TestConversationFollowupRefusalPreservesActiveAndQueuedWork(t *testing.T) {
-	agent := &blockingAgentMain{started: make(chan uuid.UUID, 1)}
+	agent := &blockingModel{started: make(chan uuid.UUID, 1)}
 	plane, _ := agentPlane(t, agent)
-	conversationID, _ := plane.openConversation(t, "durable queued Conversation", "first question")
+	conversationID, _ := plane.openConversation(t, "durable queued Conversation", "")
+	path := plane.base(surfaceOrg) + "/conversations/" + conversationID
+	initial := map[string]any{"clientMessageId": uuid.NewString(), "text": "first question"}
+	status, body := plane.call(t, http.MethodPost, path+"/messages", initial)
+	if status != http.StatusAccepted {
+		t.Fatalf("submitting first Message = %d: %s", status, body)
+	}
+	var admitted struct{ ExecutionID string }
+	decodeInto(t, body, &admitted)
 	select {
 	case <-agent.started:
 	case <-time.After(10 * time.Second):
-		t.Fatal("initial Investigation was not claimed")
+		t.Fatal("initial Chat reply was not claimed")
 	}
-	path := plane.base(surfaceOrg) + "/conversations/" + conversationID
-	status, body := plane.call(t, http.MethodPost, path+"/messages",
-		map[string]any{"message": "queued follow-up"})
-	if status != http.StatusAccepted || !strings.Contains(body, `"queued":true`) {
+	status, body = plane.call(t, http.MethodPost, path+"/messages",
+		map[string]any{"clientMessageId": uuid.NewString(), "text": "queued follow-up"})
+	if status != http.StatusAccepted || !strings.Contains(body, `"status":"queued"`) {
 		t.Fatalf("queueing follow-up before downgrade = %d: %s", status, body)
 	}
 	plane.shutdown()
@@ -150,13 +140,19 @@ func TestConversationFollowupRefusalPreservesActiveAndQueuedWork(t *testing.T) {
 		return state
 	}
 	before := snapshot()
+	status, body = withoutAgent.call(t, http.MethodPost, restartedPath+"/messages", initial)
+	var replayed struct{ ExecutionID string }
+	decodeInto(t, body, &replayed)
+	if status != http.StatusAccepted || replayed.ExecutionID == "" || replayed != admitted {
+		t.Fatalf("replaying accepted Message without a model = %d: %s", status, body)
+	}
 	status, beforeRead := withoutAgent.call(t, http.MethodGet, restartedPath, nil)
 	if status != http.StatusOK {
 		t.Fatalf("reading retained work before refusal = %d: %s", status, beforeRead)
 	}
 
 	status, body = withoutAgent.call(t, http.MethodPost, restartedPath+"/messages",
-		map[string]any{"message": "must not be accepted"})
+		map[string]any{"clientMessageId": uuid.NewString(), "text": "must not be accepted"})
 	if status != http.StatusServiceUnavailable ||
 		!strings.Contains(body, "no model provider configured") {
 		t.Fatalf("following up after Agent downgrade = %d: %s", status, body)

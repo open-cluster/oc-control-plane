@@ -29,7 +29,7 @@ func (p *Database) CountRelays(
 	if principal.Organization() != organization {
 		return RelayCounts{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return RelayCounts{}, err
 	}
@@ -59,31 +59,34 @@ func (p *Database) IssueOperatorBootstrapToken(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	tokenDigest []byte, expiresAt time.Time,
 ) error {
-	_, err := audited(ctx, p, principal, organization, audit.ActionRelayBootstrapIssued,
-		func(ctx context.Context, transaction pgx.Tx) (struct{}, audit.Target, audit.Detail, error) {
-			if _, err := transaction.Exec(ctx, `
+	if principal.Organization() != organization {
+		return ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		if _, err := transaction.Exec(ctx, `
 				INSERT INTO relay_bootstrap_token (bootstrap_digest, org_id, expires_at)
 				VALUES ($1, $2, $3)`,
-				tokenDigest, organization, expiresAt); err != nil {
-				return struct{}{}, audit.Target{}, nil,
-					fmt.Errorf("issuing a bootstrap token: %w", err)
-			}
-			return struct{}{},
-				audit.Target{Kind: audit.TargetRelay, ID: "bootstrap-token"},
-				audit.Detail{
-					"expiresAt": expiresAt.UTC().Format(time.RFC3339),
-					"effect": "a single-use relay enrolment token was issued and shown once; " +
-						"it cannot be read back",
-				}, nil
-		})
-	return err
+			tokenDigest, organization, expiresAt); err != nil {
+			return fmt.Errorf("issuing a bootstrap token: %w", err)
+		}
+		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionRelayBootstrapIssued,
+			audit.Target{Kind: audit.TargetRelay, ID: "bootstrap-token"}, audit.Detail{
+				"expiresAt": expiresAt.UTC().Format(time.RFC3339),
+				"effect": "a single-use relay enrolment token was issued and shown once; " +
+					"it cannot be read back",
+			})
+	})
 }
 
 func (p *Database) RelaySessionOpened(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 	peer string,
 ) error {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -104,7 +107,7 @@ func (p *Database) RelaySessionOpened(
 func (p *Database) RelaySessionHeard(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 ) error {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -121,7 +124,7 @@ func (p *Database) RelaySessionHeard(
 func (p *Database) RelaySessionClosed(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 ) error {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -165,7 +168,7 @@ func (p *Database) RelayFailures(
 	if principal.Organization() != organization {
 		return RelayFailureList{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return RelayFailureList{}, err
 	}

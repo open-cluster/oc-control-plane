@@ -1,8 +1,10 @@
 package controlplane
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +15,30 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
 
+func TestEvidenceReferenceSchemaRequiresCompleteOrdinalPair(t *testing.T) {
+	t.Parallel()
+
+	schema := serializedSchema(t, "EvidenceRef")
+	runID, investigationID := uuid.NewString(), uuid.NewString()
+	for _, ref := range []map[string]any{
+		{"toolRunId": runID},
+		{"investigationId": investigationID, "toolRunOrdinal": 1},
+		{"toolRunId": runID, "investigationId": investigationID, "toolRunOrdinal": 1},
+	} {
+		if err := schema.Validate(ref); err != nil {
+			t.Errorf("schema rejected a supported reference %v: %v", ref, err)
+		}
+	}
+	for _, ref := range []map[string]any{
+		{"toolRunId": runID, "investigationId": investigationID},
+		{"toolRunId": runID, "toolRunOrdinal": 1},
+	} {
+		if err := schema.Validate(ref); err == nil {
+			t.Errorf("schema accepted an incomplete ordinal pair: %v", ref)
+		}
+	}
+}
+
 func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 	plane := startIntegrationPlane(t)
 	ctx := context.Background()
@@ -22,12 +48,13 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 	}
 	defer func() { _ = database.Close(ctx) }()
 	ids := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
-	refs := []investigation.EvidenceRef{{InvestigationID: ids[0], ToolRunOrdinal: 1}, {InvestigationID: ids[1], ToolRunOrdinal: 1}}
+	refs := []investigation.HistoricalEvidenceRef{{InvestigationID: ids[0], ToolRunOrdinal: 1}, {InvestigationID: ids[1], ToolRunOrdinal: 1}}
 	for index, id := range ids {
-		conclusion := investigation.Conclusion{Status: investigation.AnswerOnly, Summary: "Prior observations."}
+		conclusion := map[string]any{"status": "answer_only", "summary": "Prior observations."}
 		if index == 2 {
-			conclusion.Findings = []investigation.Finding{{Statement: "Two prior observations.", Kind: investigation.FindingObservation,
-				RunRefs: []int{}, EvidenceRefs: refs}}
+			conclusion["findings"] = []map[string]any{{
+				"statement": "Two prior observations.", "kind": "observation", "evidenceRefs": refs,
+			}}
 		}
 		encoded, err := json.Marshal(conclusion)
 		if err != nil {
@@ -47,10 +74,12 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 			}
 		}
 	}
+	var runIDs []uuid.UUID
 	for _, ref := range refs {
 		status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+ref.InvestigationID.String(), nil)
 		var source struct {
 			Runs []struct {
+				ID                    uuid.UUID
 				Ordinal               int
 				Summary               string
 				Arguments             map[string]any
@@ -59,11 +88,12 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 			}
 		}
 		decodeInto(t, body, &source)
-		if status != http.StatusOK || len(source.Runs) != 1 || source.Runs[0].Ordinal != 1 ||
+		if status != http.StatusOK || len(source.Runs) != 1 || source.Runs[0].ID == uuid.Nil || source.Runs[0].Ordinal != 1 ||
 			source.Runs[0].Summary != ref.InvestigationID.String() ||
 			source.Runs[0].Arguments["namespace"] != "shop" {
 			t.Fatalf("citation resolved to the wrong run: %d %s", status, body)
 		}
+		runIDs = append(runIDs, source.Runs[0].ID)
 		if source.Runs[0].StartedAt != "2026-10-28T10:00:00.123456Z" ||
 			source.Runs[0].FinishedAt != "2026-10-28T10:00:00.123789Z" || source.Runs[0].DurationMs != 0.333 {
 			t.Fatalf("Tool execution precision or fractional duration was lost: %s", body)
@@ -78,11 +108,13 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		observationPath := plane.base(surfaceOrg) + "/investigations/" + ref.InvestigationID.String() + "/runs/1/observation"
 		code, retained := plane.call(t, http.MethodGet, observationPath, nil)
 		var observation struct {
+			ID              uuid.UUID
 			ObservationText *string
 			WindowApplied   *bool
 		}
 		decodeInto(t, retained, &observation)
-		if code != http.StatusOK || observation.ObservationText != nil || observation.WindowApplied != nil {
+		if code != http.StatusOK || observation.ID != source.Runs[0].ID ||
+			observation.ObservationText != nil || observation.WindowApplied != nil {
 			t.Fatalf("legacy absence was represented as observed data or applied bounds: %d %s", code, retained)
 		}
 		if _, err := database.Exec(ctx, `UPDATE investigation_tool_run SET observation_text='' WHERE org_id=$1 AND investigation_id=$2 AND ordinal=1`, surfaceOrg, ref.InvestigationID); err != nil {
@@ -116,6 +148,25 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 			t.Fatalf("cross-Organization citation disclosed data: %d %s", status, body)
 		}
 	}
+	if runIDs[0] == runIDs[1] {
+		t.Fatal("two Investigations' first runs shared an evidence identity")
+	}
+	refs[0] = investigation.HistoricalEvidenceRef{ToolRunID: runIDs[0]}
+	encodedRefs, err := json.Marshal(refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	historicalLimitation := investigation.Limitation{Type: "missing_access", Statement: "Service logs were inaccessible."}
+	encodedLimitations, err := json.Marshal([]investigation.Limitation{historicalLimitation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(ctx, `UPDATE investigation
+		SET conclusion = jsonb_set(conclusion, '{findings,0,evidenceRefs}', $3::jsonb)
+		  || jsonb_build_object('limitations', $4::jsonb)
+		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[2], encodedRefs, encodedLimitations); err != nil {
+		t.Fatal(err)
+	}
 	for _, prune := range []bool{false, true} {
 		if prune {
 			if _, err = database.Exec(ctx, `DELETE FROM investigation_tool_run WHERE org_id=$1 AND investigation_id=$2`, surfaceOrg, ids[0]); err != nil {
@@ -124,19 +175,110 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		}
 		status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+ids[2].String(), nil)
 		var result struct {
-			Findings    []investigation.Finding
-			Limitations []investigation.Limitation
+			Findings []struct {
+				EvidenceRefs []investigation.HistoricalEvidenceRef
+			}
+			EvidenceUnavailable bool
+			Limitations         []investigation.Limitation
 		}
 		decodeInto(t, body, &result)
 		if status != http.StatusOK || len(result.Findings) != 1 || !slices.Equal(result.Findings[0].EvidenceRefs, refs) {
 			t.Fatalf("lost evidence origins: %d %s", status, body)
 		}
-		missing := slices.ContainsFunc(result.Limitations, func(item investigation.Limitation) bool { return item.Type == investigation.LimitationMissingTelemetry })
-		if missing != prune {
+		if result.EvidenceUnavailable != prune || len(result.Limitations) != 1 ||
+			result.Limitations[0].Type != historicalLimitation.Type || result.Limitations[0].Statement != historicalLimitation.Statement {
 			t.Fatalf("wrong evidence availability: %s", body)
 		}
-		if prune && result.Limitations[0].RunRefs == nil {
-			t.Fatalf("missing-evidence limitation has null runRefs: %s", body)
+	}
+	privateChat := uuid.New()
+	if _, err := database.Exec(ctx, `INSERT INTO conversation (org_id, conversation_id, source, title)
+		VALUES ($1, $2, 'slack', 'private conversation')`, surfaceOrg, privateChat); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "/messages"} {
+		path := plane.base(surfaceOrg) + "/conversations/" + privateChat.String() + suffix
+		if status, body := plane.call(t, http.MethodGet, path, nil); status != http.StatusNotFound {
+			t.Fatalf("web Conversation endpoint exposed Slack content: %d %s", status, body)
 		}
+	}
+	if status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/conversations", nil); status != http.StatusOK || strings.Contains(body, privateChat.String()) {
+		t.Fatalf("web Conversation listing exposed a Slack thread: %d %s", status, body)
+	}
+	if _, err := database.Exec(ctx, `UPDATE investigation SET conversation_id = $3
+		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[1], privateChat); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "/runs/1/observation"} {
+		path := plane.base(surfaceOrg) + "/investigations/" + ids[1].String() + suffix
+		if status, body := plane.call(t, http.MethodGet, path, nil); status != http.StatusNotFound {
+			t.Fatalf("a web read found private Slack evidence: %d %s", status, body)
+		}
+	}
+	privateObservation := plane.base(surfaceOrg) + "/tool-runs/" + runIDs[1].String() + "/observation"
+	if status, body := plane.call(t, http.MethodGet, privateObservation, nil); status != http.StatusNotFound {
+		t.Fatalf("the Tool Run UUID exposed a private Slack observation: %d %s", status, body)
+	}
+	derived := plane.base(surfaceOrg) + "/investigations/" + ids[2].String()
+	if status, body := plane.call(t, http.MethodGet, derived, nil); status != http.StatusNotFound {
+		t.Fatalf("a retained web report exposed a restricted Slack citation: %d %s", status, body)
+	}
+	refs[1] = investigation.HistoricalEvidenceRef{ToolRunID: runIDs[1]}
+	encodedRefs, err = json.Marshal(refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(ctx, `UPDATE investigation
+		SET conclusion = jsonb_set(conclusion, '{findings,0,evidenceRefs}', $3::jsonb)
+		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[2], encodedRefs); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := plane.call(t, http.MethodGet, derived, nil); status != http.StatusNotFound {
+		t.Fatalf("a UUID-only Slack citation exposed its web report: %d %s", status, body)
+	}
+	webChat, current := uuid.New(), uuid.New()
+	if _, err := database.Exec(ctx, `INSERT INTO conversation (org_id, conversation_id, source, title)
+		VALUES ($1, $2, 'web', 'web conversation')`, surfaceOrg, webChat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(ctx, `UPDATE investigation SET conversation_id = $3
+		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[2], webChat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(ctx, `INSERT INTO investigation
+		(investigation_id, org_id, subject, window_from, window_until, conversation_id)
+		VALUES ($1, $2, 'independent Investigation', now()-interval '1 hour', now(), $3)`, current, surfaceOrg, webChat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(ctx, `INSERT INTO conversation_message
+		(org_id, conversation_id, sequence, role, text, investigation_id, window_from, window_until)
+		VALUES ($1, $2, 1, 2, 'prior restricted summary', $3, now()-interval '1 hour', now())`,
+		surfaceOrg, webChat, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "/messages"} {
+		path := plane.base(surfaceOrg) + "/conversations/" + webChat.String() + suffix
+		status, body := plane.call(t, http.MethodGet, path, nil)
+		if status != http.StatusOK || strings.Contains(body, "prior restricted summary") ||
+			strings.Contains(body, ids[2].String()) {
+			t.Errorf("web Conversation projection exposed restricted history or failed: %d %s", status, body)
+		}
+	}
+
+	stream := openEventStream(t, plane, current.String())
+	defer func() { _ = stream.Body.Close() }()
+	reader := bufio.NewReader(stream.Body)
+	if first, err := reader.ReadString('\n'); err != nil || first != "event: snapshot\n" {
+		t.Fatalf("the open stream did not emit a snapshot: %q, %v", first, err)
+	}
+	if _, err := database.Exec(ctx, `
+		UPDATE investigation SET status = 2, concluded_at = now(),
+		    conclusion = jsonb_build_object('findings', jsonb_build_array(jsonb_build_object('evidenceRefs',
+		        jsonb_build_array(jsonb_build_object('toolRunId', $3::uuid)))))
+		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, current, runIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+	events, err := io.ReadAll(reader)
+	if err != nil || strings.Contains(string(events), `"status":"completed"`) {
+		t.Fatalf("an open web stream exposed a restricted terminal state: %q, %v", events, err)
 	}
 }

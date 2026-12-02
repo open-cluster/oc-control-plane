@@ -1,29 +1,39 @@
 package gates_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
-	"github.com/open-cluster/oc-control-plane/internal/audit"
+	"gopkg.in/yaml.v3"
+
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
 
 func TestInvestigationVocabulariesAreFrozen(t *testing.T) {
 	t.Parallel()
 
-	assertVocabulary(t, "investigation.FindingKinds", investigation.FindingKinds, []string{
+	contents, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document openAPIDocument
+	if err := yaml.Unmarshal(contents, &document); err != nil {
+		t.Fatal(err)
+	}
+	schemas := document.Components.Schemas
+	assertVocabulary(t, "Finding kinds", schemas["Finding"].Properties["kind"].Enum, []string{
 		"cause",
 		"contributing_factor",
 		"observation",
 		"ruled_out",
 	})
 
-	assertVocabulary(t, "investigation.ConclusionStatuses", investigation.ConclusionStatuses,
+	assertVocabulary(t, "Conclusion statuses", schemas["Investigation"].Properties["conclusionStatus"].Enum,
 		[]string{"verified_cause", "supported_explanation", "inconclusive", "answer_only"})
-	assertVocabulary(t, "investigation.HypothesisStatuses", investigation.HypothesisStatuses,
+	assertVocabulary(t, "hypothesis statuses", schemas["Hypothesis"].Properties["status"].Enum,
 		[]string{"supported", "ruled_out", "unresolved"})
-	assertVocabulary(t, "investigation.LimitationTypes", investigation.LimitationTypes,
+	assertVocabulary(t, "historical limitation types", schemas["Limitation"].Properties["type"].Enum,
 		[]string{"missing_telemetry", "missing_access", "contradiction",
 			"unresolved_assumption", "essential_human_input"})
 }
@@ -39,26 +49,20 @@ func TestConversationSourceVocabularyIsFrozen(t *testing.T) {
 func TestTheHonestStopsAreFrozen(t *testing.T) {
 	t.Parallel()
 
-	assertVocabulary(t, "the stopped_by vocabulary", []string{
-		investigation.StoppedByToolRuns,
-		investigation.StoppedByReasonerTurns,
-		investigation.StoppedByWallClock,
-		investigation.StoppedByContext,
-	}, []string{
+	contents, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document openAPIDocument
+	if err := yaml.Unmarshal(contents, &document); err != nil {
+		t.Fatal(err)
+	}
+	assertVocabulary(t, "the stopped_by vocabulary", document.Components.Schemas["Investigation"].Properties["stoppedBy"].Enum, []string{
 		"tool_runs",
 		"reasoner_turns",
 		"wall_clock",
 		"context",
 	})
-}
-
-func TestSlackMessageRecoveryAuditActionIsFrozen(t *testing.T) {
-	t.Parallel()
-
-	if audit.ActionSlackMessageRecovered != "slack-message.recovered" {
-		t.Errorf("ActionSlackMessageRecovered = %q, want slack-message.recovered",
-			audit.ActionSlackMessageRecovered)
-	}
 }
 
 func assertVocabulary(t *testing.T, name string, got, frozen []string) {

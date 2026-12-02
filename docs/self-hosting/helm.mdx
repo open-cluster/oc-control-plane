@@ -47,11 +47,23 @@ credentials:
   existingSecret: opencluster-credentials
 ```
 
-Install from a checkout of the matching release:
+From a checkout of the matching release, create the namespace and Secrets, then render
+and run the migration Job. Wait for it to complete before installing the control plane:
 
 ```bash
-helm upgrade --install opencluster ./deploy/helm/opencluster \
-  --namespace opencluster --create-namespace --values values.yaml
+job="$(helm template opencluster ./deploy/helm/opencluster \
+  --namespace opencluster --values values.yaml --set migration.enabled=true \
+  --show-only templates/migration-job.yaml \
+  | kubectl --namespace opencluster create -f - -o name)"
+kubectl --namespace opencluster wait --for=condition=complete --timeout=10m "$job" &&
+  helm upgrade --install opencluster ./deploy/helm/opencluster \
+    --namespace opencluster --values values.yaml
+```
+
+Check the migration logs and the control-plane rollout:
+
+```bash
+kubectl --namespace opencluster logs "$job"
 kubectl --namespace opencluster rollout status deployment/opencluster-opencluster
 ```
 
@@ -109,28 +121,22 @@ connection and pin the control-plane public key.
 
 ## Resources and upgrades
 
-The chart intentionally ships no generic CPU or memory requests. Set requests and limits
-from measured Investigation concurrency and provider workloads before production. OSS
-v0.1 does not publish a qualified in-place upgrade path. Do not infer compatibility from
-image or chart tags.
+The chart intentionally ships no generic CPU or memory requests. Set requests and
+limits based on measured workloads before production use.
 
-Back up PostgreSQL, disable any autoscaler that could restart old replicas, scale the old
-Deployment to zero, and wait for every old Pod to terminate. Do not use a rolling upgrade
-or run mixed versions against one database. Remove obsolete administrator token inputs,
-`credentials.bootstrapTokenKey`, and any `security.bootstrapTokenFile` YAML setting.
-Retain the existing database, encryption key, and other credentials. Existing accounts and Relay credentials remain valid. Remove the old session lifetime setting. Users must sign in again after this upgrade. The current ledgered baseline migrates only
-when retained user Message attribution agrees with each Conversation source, every
-retained nonempty Investigation question has assigned user Messages, and any nonempty
-Postmortem reviewer is the UUID of an existing User. A failed check rolls back the migration
-without changing the old schema. Repair the data with the old version or restore the backup
-before retrying. Unknown or unledgered pre-release schemas still
-require a fresh application database and complete setup.
+OpenCluster v0.1 starts with one supported schema migration, `0001_initial`.
+Earlier development databases are not supported for in-place upgrade. A migration
+Job refuses an unsupported database history without resetting or rewriting it.
 
-Update API clients before the new Pods start. Conversations now expose `source` (`web` or
-`slack`) instead of `surface` and have no lifecycle `state`. Message roles are `user` and
-`assistant`, attribution uses `authorId` and `authorName`, and replies are assistant Messages
-rather than Turn answers. Final hypotheses have no ID or `exploring` status. Investigation event envelopes use
-`schemaVersion: 2` with seven compact payloads.
+For a fresh v0.1 installation, provision a new, empty PostgreSQL application
+database, then run the migration Job before installing the control plane. Keep
+database backups and encryption keys under your control. Existing pre-release
+accounts and records are **not transferred** to the new database automatically.
+
+For future supported upgrades, stop old control-plane replicas, back up PostgreSQL,
+run one migration Job for the matching release per database at a time, and then
+start the new version. Repeating the Job skips applied migrations. Do not
+run mixed versions against one database.
 
 ## Common failure and recovery
 

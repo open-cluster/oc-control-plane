@@ -139,7 +139,7 @@ func (h *harness) startControlPlane(ctx context.Context, t *testing.T) {
 	t.Helper()
 
 	model := startInvestigationModel(t)
-	plane, err := newControlPlane(h.workDir, h.truth.dsn, model.URL)
+	plane, err := newControlPlane(ctx, h.workDir, h.truth.dsn, model.URL)
 	if err != nil {
 		t.Fatalf("preparing the control plane: %v", err)
 	}

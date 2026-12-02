@@ -33,12 +33,6 @@ func TestPersistedEnumValuesAreFrozen(t *testing.T) {
 		{"JobSucceeded", int(storage.JobSucceeded), 2},
 		{"JobFailed", int(storage.JobFailed), 3},
 		{"JobCancelled", int(storage.JobCancelled), 4},
-		{"SlackMessageReady", int(storage.SlackMessageReady), 1},
-		{"SlackMessageLeased", int(storage.SlackMessageLeased), 2},
-		{"SlackMessageRetry", int(storage.SlackMessageRetry), 3},
-		{"SlackMessageTerminal", int(storage.SlackMessageTerminal), 4},
-		{"SlackMessageComplete", int(storage.SlackMessageComplete), 5},
-		{"MaxSlackMessageAttempts", storage.MaxSlackMessageAttempts, 12},
 
 		{"AlertEventFiring", int(alertevent.AlertEventFiring), 1},
 		{"AlertEventResolved", int(alertevent.AlertEventResolved), 2},
@@ -54,14 +48,6 @@ func TestPersistedEnumValuesAreFrozen(t *testing.T) {
 		{"InvestigationCancelled", int(investigation.StatusCancelled), 4},
 		{"RunSucceeded", int(investigation.RunSucceeded), 1},
 		{"RunFailed", int(investigation.RunFailed), 2},
-
-		{"EventStarted", int(investigation.EventStarted), 1},
-		{"EventProgress", int(investigation.EventProgress), 2},
-		{"EventToolStarted", int(investigation.EventToolStarted), 3},
-		{"EventToolCompleted", int(investigation.EventToolCompleted), 4},
-		{"EventConcluded", int(investigation.EventConcluded), 6},
-		{"EventFailed", int(investigation.EventFailed), 7},
-		{"EventCancelled", int(investigation.EventCancelled), 9},
 
 		{"KindDeployment", int(changes.KindDeployment), 1},
 		{"KindStatefulSet", int(changes.KindStatefulSet), 2},
@@ -98,31 +84,10 @@ func TestPersistedIntegrationStatusValuesAreFrozen(t *testing.T) {
 	}
 }
 
-func TestRetiredInvestigationEventNumbersAreNeverReused(t *testing.T) {
-	t.Parallel()
-
-	active := []int{
-		int(investigation.EventStarted), int(investigation.EventProgress),
-		int(investigation.EventToolStarted), int(investigation.EventToolCompleted),
-		int(investigation.EventConcluded), int(investigation.EventFailed),
-		int(investigation.EventCancelled),
-	}
-	for _, retired := range []int{5, 8, 10} {
-		if containsValue(active, retired) {
-			t.Errorf("retired Investigation event number %d was reused", retired)
-		}
-	}
-}
-
 var (
 	jobStatusValues = []int{
 		int(storage.JobPending), int(storage.JobLeased), int(storage.JobSucceeded),
 		int(storage.JobFailed), int(storage.JobCancelled),
-	}
-	slackMessageStatusValues = []int{
-		int(storage.SlackMessageReady), int(storage.SlackMessageLeased),
-		int(storage.SlackMessageRetry), int(storage.SlackMessageTerminal),
-		int(storage.SlackMessageComplete),
 	}
 	alertEventStatusValues = []int{
 		int(alertevent.AlertEventFiring), int(alertevent.AlertEventResolved),
@@ -146,31 +111,26 @@ var (
 )
 
 var enumColumns = map[string]map[string][]int{
-	"integration.go": {"status": append(append(append([]int(nil), jobStatusValues...),
-		slackMessageStatusValues...), slackReplyValues...)},
-	"lease.go":  {"status": jobStatusValues},
-	"result.go": {"status": jobStatusValues},
+	"CountWaitingInvestigations":   {"status": investigationStatusValues},
+	"CancelInvestigationRelayJobs": {"status": jobStatusValues},
+	"CancelIntegrationRelayJobs":   {"status": jobStatusValues},
+	"FailDisconnectedSlackReplies": {"status": slackReplyValues},
+	"lease.go":                     {"status": jobStatusValues},
+	"result.go":                    {"status": jobStatusValues},
 	"job.go": {"status": append(append([]int(nil), jobStatusValues...),
 		investigationStatusValues...)},
 	"relays.go":             {"status": jobStatusValues},
-	"slack_message_work.go": {"status": slackMessageStatusValues},
-	"webhook_delivery.go": {
-		"status": slackMessageStatusValues,
-	},
-	"alert_event.go": {"status": alertEventStatusValues},
-	"incident.go": {"status": append(append([]int(nil), incidentStatusValues...),
-		alertEventStatusValues...)},
-	"slack_conversation.go": {
-		"status": slackMessageStatusValues,
-	},
-	"slack_reply.go": {"status": slackReplyValues},
+	"UpsertAlertEvent":      {"status": alertEventStatusValues},
+	"OpenIncident":          {"status": incidentStatusValues},
+	"RefreshIncident":       {"status": alertEventStatusValues},
+	"slack_conversation.go": {"role": conversationRoleValues},
+	"slack_reply.go":        {"status": append(append([]int(nil), slackReplyValues...), investigationStatusValues...), "role": conversationRoleValues},
 	"investigation.go": {"status": append(append(append([]int(nil), investigationStatusValues...),
 		incidentStatusValues...), jobStatusValues...)},
-	"conversation_context.go": {
-		"status": investigationStatusValues, "role": conversationRoleValues,
-	},
-	"investigation_lease.go": {"status": investigationStatusValues},
-	"investigation_event.go": {"status": investigationStatusValues},
+	"agent_execution.go":       {"status": investigationStatusValues, "role": conversationRoleValues},
+	"execution_snapshot.go":    {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "role": conversationRoleValues},
+	"conversation_messages.go": {"role": conversationRoleValues},
+	"investigation_lease.go":   {"status": investigationStatusValues},
 	"conversation.go": {
 		"status": append(append([]int(nil), investigationStatusValues...),
 			incidentStatusValues...),
@@ -189,34 +149,58 @@ func TestSQLComparesEnumColumnsOnlyToDeclaredValues(t *testing.T) {
 	inspected := 0
 	for name, file := range storageProductionFiles(t) {
 		for _, sql := range sqlLiterals(file) {
-			for _, column := range scannedColumns {
-				literals := enumLiteralsFor(sql, column)
-				if len(literals) == 0 {
-					continue
-				}
-				legal, declared := enumColumns[name][column]
-				if !declared {
-					t.Errorf("%s compares %s to %v, but no enum is recorded for that column in "+
-						"this file; add it to enumColumns so the values are checked",
-						name, column, literals)
-					continue
-				}
-				inspected += len(literals)
-				for _, literal := range literals {
-					if !containsValue(legal, literal) {
-						t.Errorf("%s compares %s to %d; the values recorded for that column are "+
-							"%v. If a constant was added, record it above — these values are a "+
-							"storage contract, and extending them is a decision",
-							name, column, literal, legal)
-					}
-				}
-			}
+			inspected += checkSQLEnumLiterals(t, name, sql)
+		}
+	}
+
+	directory := filepath.Join(moduleRoot, "internal", "store", "postgres", "queries")
+	files, err := filepath.Glob(filepath.Join(directory, "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("finding named SQL in %s: %v", directory, err)
+	}
+	for _, file := range files {
+		source, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("reading %s: %v", file, err)
+		}
+		for _, query := range strings.Split(string(source), "-- name: ")[1:] {
+			header, sql, _ := strings.Cut(query, "\n")
+			name, _, _ := strings.Cut(header, " ")
+			inspected += checkSQLEnumLiterals(t, name, sql)
 		}
 	}
 
 	if inspected == 0 {
 		t.Fatal("no enum literals were inspected; the gate would pass vacuously")
 	}
+}
+
+func checkSQLEnumLiterals(t *testing.T, name, sql string) int {
+	t.Helper()
+
+	inspected := 0
+	for _, column := range scannedColumns {
+		literals := enumLiteralsFor(sql, column)
+		if len(literals) == 0 {
+			continue
+		}
+		legal, declared := enumColumns[name][column]
+		if !declared {
+			t.Errorf("%s compares %s to %v, but no enum is recorded for that column. Add it to enumColumns.",
+				name, column, literals)
+			continue
+		}
+		inspected += len(literals)
+		for _, literal := range literals {
+			if !containsValue(legal, literal) {
+				t.Errorf("%s compares %s to %d; the values recorded for that column are "+
+					"%v. If a constant was added, record it above — these values are a "+
+					"storage contract, and extending them is a decision",
+					name, column, literal, legal)
+			}
+		}
+	}
+	return inspected
 }
 
 func TestEnumLiteralScannerCatchesAnUndeclaredValue(t *testing.T) {

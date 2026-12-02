@@ -9,6 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
+	"github.com/sirupsen/logrus"
+
+	"github.com/open-cluster/oc-control-plane/internal/ai"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
@@ -20,10 +24,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/integrations/prometheus"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/tempo"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
-	"github.com/open-cluster/oc-control-plane/internal/investigation/agent"
-	"github.com/open-cluster/oc-control-plane/internal/investigation/agent/anthropic"
-	"github.com/open-cluster/oc-control-plane/internal/investigation/agent/openrouter"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
 	"github.com/open-cluster/oc-control-plane/internal/telemetry"
@@ -48,13 +48,11 @@ const (
 type Options struct {
 	Version           string
 	OnListen          func(net.Addr)
-	Agent             investigation.Agent
-	Completer         agent.Completer
-	ModelEffort       string
+	PrepareExecution  PrepareExecution
+	ExecutionWake     <-chan struct{}
+	Model             model.ChatModel
 	ModelBaseURL      string
 	InventoryInterval time.Duration
-	MaxToolRuns       int
-	MaxTurns          int
 	SlackAPIURL       string
 	GitHubAPIURL      string
 }
@@ -86,6 +84,8 @@ func Run(
 	}()
 
 	logger := telemetry.Logger
+	// AgentScope's default stderr logger can include provider payloads.
+	logrus.SetOutput(io.Discard)
 	logger.Info("OpenCluster starting",
 		slog.String("version", version),
 		slog.String("service", defaultServiceName))
@@ -96,11 +96,9 @@ func Run(
 	}
 	defer database.Close()
 
-	applied, err := database.Migrate(ctx)
-	if err != nil {
-		return fmt.Errorf("applying migrations: %w", err)
+	if err := database.CheckSchema(ctx); err != nil {
+		return fmt.Errorf("checking database schema: %w", err)
 	}
-	logMigrationSummary(logger, applied)
 
 	gitHubClient := github.NewClient(options.GitHubAPIURL)
 	var gitHubApp *github.App
@@ -112,6 +110,7 @@ func Run(
 	}
 
 	var slackInstaller *slack.Installer
+	slackClient := slack.NewClient(options.SlackAPIURL)
 	if cfg.SlackClientID != "" {
 		slackInstaller, err = slack.NewInstaller(
 			cfg.SlackClientID, cfg.SlackClientSecret, options.SlackAPIURL)
@@ -124,7 +123,7 @@ func Run(
 	catalog, err := integrations.NewCatalog(
 		alertmanager.Definition(),
 		kubernetes.Definition(kubernetes.RelayExecutor{Database: database}),
-		slack.Definition(slack.NewClient(options.SlackAPIURL), slackInstaller),
+		slack.Definition(slackClient, slackInstaller),
 		github.Definition(gitHubApp, gitHubClient, cfg.GitHubClientID, cfg.GitHubClientSecret),
 		genericwebhook.Definition(),
 		prometheus.Definition(),
@@ -137,38 +136,24 @@ func Run(
 
 	var sealer seal.Sealer
 	if len(cfg.SealingKey) > 0 {
-		if sealer, err = configuredSealer(cfg); err != nil {
+		if sealer, err = seal.New(cfg.SealingKey); err != nil {
 			return fmt.Errorf("%s: %w", config.EnvSealingKeyFile, err)
 		}
 	}
 
-	investigationAgent := options.Agent
-	var configuredAgent *agent.Agent
-	if investigationAgent == nil && cfg.ModelProvider != "" {
-		if configuredAgent, err = modelBoundary(cfg, logger, options); err != nil {
+	prepare := options.PrepareExecution
+	chatModel := options.Model
+	if prepare == nil && chatModel == nil && cfg.ModelProvider != "" {
+		chatModel, err = ai.NewChatModel(cfg, options.ModelBaseURL, ollamaContextSize)
+		if err != nil {
 			return err
 		}
 	}
-	if configuredAgent != nil {
-		configuredAgent.Store = database
-		configuredAgent.Catalog = catalog
-		configuredAgent.Sealer = sealer
-		configuredAgent.RuntimeTelemetry = investigation.NewTelemetry(logger)
-		configuredAgent.Logger = logger
-		configuredAgent.MaxToolRuns = options.MaxToolRuns
-		configuredAgent.MaxTurns = options.MaxTurns
-		investigationAgent = configuredAgent
+	if prepare == nil && chatModel != nil {
+		interactivity := cfg.SlackInteractivity && slackInstaller != nil && cfg.SlackSigningSecret != "" && sealer.Configured()
+		prepare = prepareAgentExecution(database, catalog, sealer, logger, chatModel, interactivity)
 	}
 
-	investigations := &investigation.Runner{
-		Store:      database,
-		Agent:      investigationAgent,
-		Workers:    cfg.InvestigationWorkers,
-		MaxPending: cfg.MaxPendingInvestigations,
-		WindowLead: defaultInvestigationWindowLead,
-		Telemetry:  investigation.NewTelemetry(logger),
-		Logger:     logger,
-	}
 	return serve(ctx, assembled{
 		config:            cfg,
 		logger:            logger,
@@ -176,58 +161,14 @@ func Run(
 		database:          database,
 		catalog:           catalog,
 		sealer:            sealer,
-		investigations:    investigations,
+		prepareExecution:  prepare,
+		chatModel:         chatModel,
+		executionWake:     options.ExecutionWake,
+		slackWake:         make(chan struct{}, 1),
 		onListen:          options.OnListen,
 		inventoryInterval: inventoryInterval(options.InventoryInterval),
-		slackAPIURL:       options.SlackAPIURL,
+		slackClient:       slackClient,
 	})
-}
-
-func configuredSealer(cfg config.Config) (seal.Sealer, error) {
-	return seal.New(cfg.SealingKey)
-}
-
-func modelBoundary(cfg config.Config, logger *slog.Logger, options Options) (*agent.Agent, error) {
-	modelConfig := agent.ModelConfig{
-		Provider:        cfg.ModelProvider,
-		Model:           cfg.ModelName,
-		Effort:          agent.Effort(options.ModelEffort),
-		BaseURL:         options.ModelBaseURL,
-		Credential:      agent.Secret(cfg.ModelAPIKey),
-		MaxOutputTokens: cfg.ModelMaxOutputTokens,
-	}.WithDefaults()
-
-	if err := modelConfig.Validate(); err != nil {
-		return nil, err
-	}
-	completer := options.Completer
-	var openErr error
-	switch modelConfig.Provider {
-	case anthropic.Name:
-		if completer == nil {
-			completer, openErr = anthropic.New(modelConfig, anthropic.Options{})
-		}
-	case openrouter.Name:
-		if completer == nil {
-			completer, openErr = openrouter.New(modelConfig, openrouter.Options{})
-		}
-	default:
-		return nil, fmt.Errorf("%q is not a model provider this build serves; it serves [%s, %s]",
-			modelConfig.Provider, anthropic.Name, openrouter.Name)
-	}
-	if openErr != nil {
-		return nil, openErr
-	}
-
-	// Agent instance ----->
-	newAgent, err := agent.NewAgent(modelConfig, completer)
-	if err != nil {
-		return nil, err
-	}
-	newAgent.Instrument(agent.NewTelemetry(logger))
-	logger.Info("model boundary configured",
-		slog.String("model_config", modelConfig.String()))
-	return newAgent, nil
 }
 
 func inventoryInterval(replacement time.Duration) time.Duration {
@@ -245,12 +186,15 @@ type assembled struct {
 	database          *storage.Database
 	catalog           integrations.Catalog
 	sealer            seal.Sealer
-	investigations    *investigation.Runner
+	prepareExecution  PrepareExecution
+	chatModel         model.ChatModel
+	executionWake     <-chan struct{}
+	slackWake         chan struct{}
 	onListen          func(net.Addr)
 	inventoryInterval time.Duration
-	slackAPIURL       string
+	slackClient       *slack.Client
 }
 
 func (p assembled) agentAvailable() bool {
-	return p.investigations != nil && p.investigations.Agent != nil
+	return p.prepareExecution != nil
 }

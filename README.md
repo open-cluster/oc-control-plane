@@ -29,6 +29,9 @@ Every material Finding is backed by the Tool Runs that support it, so operators 
 how a conclusion was reached instead of treating the AI response as a black box.
 Uncertainty, missing telemetry, and unresolved assumptions remain explicit.
 Tool Runs preserve subsecond execution timing separately from source-query bounds.
+Each Tool Run has a stable evidence ID. Retained citations keep their original ordinal links.
+Investigation details indicate when a cited Tool Run is no longer available.
+Web reports, Conversation turns, and event streams enforce source access for both citation forms.
 Source limits and content clipped for the model remain distinct limitations.
 Editors and Admins can inspect retained bounded observations on demand. Ordinary
 Investigation detail remains lightweight.
@@ -37,22 +40,14 @@ Investigation detail remains lightweight.
 
 ## How it works
 
-1. An alert opens or updates an **Incident**, or an operator starts a **Conversation**.
-2. OpenCluster opens a bounded **Investigation**.
-3. The investigator selects authorized **Tools** from connected **Integrations**.
-4. Tool Runs gather operational context and are recorded as evidence.
-5. The Investigation produces impact, Findings, hypotheses, Action Proposals, and limitations.
-6. Follow-up questions continue through the same Conversation without changing earlier Investigations.
-7. Resolved Incidents can produce reviewed **Postmortems**.
+1. Start a web **Conversation** for an operational question. Its Messages queue individual replies that can use authorized **Tools**.
+2. Open an **Investigation** for an evidence-backed report, or use the one started by a firing alert. The report records Findings, Action Proposals, and limitations.
+3. Review the report's evidence. Resolved Incidents can produce reviewed **Postmortems**.
 
-An Investigation is immutable once completed. Follow-ups create new Investigations while
-retaining bounded Conversation context and cited Findings established before the new
-Investigation opened. Earlier reply details and older Messages are loaded on demand.
-Normal requests retain their complete context. Only an actual provider context rejection triggers
-bounded recovery that omits optional prior context while preserving current Messages and completed
-Tool exchanges. Unrecoverable capacity problems are technical failures. Reads can refresh changing
-infrastructure within the execution limits.
-Accepted summaries and Action Proposals are preserved without silent truncation.
+Web Chat restores its Conversation checkpoint across replies. AgentScope compacts model context
+while visible Messages remain available. Explicit Investigations own independent checkpoints and
+keep completed reports immutable. New reports cite Tool Run UUIDs. The ordinal observation route
+serves retained records.
 
 ## Integrations
 
@@ -92,20 +87,36 @@ OpenCluster is split into a control plane and an optional customer-side Relay.
 ### Control plane
 
 The control plane receives API requests and webhooks, groups alerts into Incidents,
-coordinates Conversations and Investigations, selects eligible Integration Tools, runs the
-reasoning loop, records Tool Runs and results, and exposes progress and conclusions to the UI
-or Slack.
+coordinates Conversations and Investigations, authorizes Tools, and records Tool Runs and
+results. The Investigation API exposes structured reports. Slack Chat replies provide progress
+and the committed answer in the originating thread.
 
 PostgreSQL is the durable source of truth. Customer-owned state is explicitly scoped to an
 Organization, and operational mutations are audited.
 
-Investigations use Anthropic or OpenRouter through native Tool calling. OpenCluster owns
-Tool authorization, execution budgets, evidence recording, and conclusion validation.
+Chat and Investigations run on AgentScope, which handles model calls, Tool scheduling,
+and context management. PostgreSQL stores checkpoints and fences Tool authorization,
+evidence recording, and result acceptance. Slack reply delivery retries are tied to the
+Chat execution. Web and Slack admit ordinary questions as Chat.
+After the investigative reply completes, AgentScope makes a separate structured report request.
+OpenCluster validates the Conclusion and commits it with the Investigation execution outcome.
+Chat commits the assistant Message and Conversation checkpoint together.
+A crash before commit can regenerate the report from the completed checkpoint without resuming
+the investigative reply.
+Slack delivery has its own lease and retries updates to the same provider message. When Slack
+Interactivity is enabled, the person who asked can answer a clarification or cancel the reply.
+An initial post with an unknown outcome is recorded for review.
 
 Findings require citations to successful reads. Failed or skipped reads can explain
-limitations but cannot establish a Finding. Startup activity describes the initial phase,
-and recorded activity remains available when a client reconnects.
-Tool completion activity is published only after the Tool Run's provenance is recorded.
+limitations. Action Proposals for obtaining missing evidence may omit citations. Chat and
+Investigation streams send the current execution snapshot on connect. Chat can show
+provisional text from the current model call. A terminal snapshot links to the committed
+Investigation or includes the committed Chat Message. Expired executions available for
+another claim appear as queued. Active Tools stay above recent results, and interrupted
+attempts are distinguishable from failed reads. Tool completion appears after the
+Tool Run's provenance is recorded. When web Chat needs an essential clarification, the original
+Message author can answer the pending question after reconnecting. The answer resumes the same
+execution. Later Chat Messages remain queued until that execution finishes or is cancelled.
 Operational JSON logs correlate Investigations and Tool executions with trace identifiers.
 Routine requests and successful health probes log at DEBUG, with durations in milliseconds.
 
@@ -161,10 +172,17 @@ See [SECURITY.md](./SECURITY.md) and the
 The fastest way to run OpenCluster locally is with Docker Compose:
 
 ```bash
-docker compose -f deploy/compose/compose.yaml up --build
+docker compose -f deploy/compose/compose.yaml run --build --rm migration &&
+docker compose -f deploy/compose/compose.yaml up
 ```
 
 A local deployment requires PostgreSQL, an encryption key, and a supported model provider.
+Run one migration command at a time per database before starting the control plane for a
+new installation or release. Repeating the command skips applied migrations. The control
+plane checks schema compatibility at startup using a read-only transaction.
+v0.1 initializes a fresh database with one initial migration. Databases from earlier
+development builds are not upgraded in place. Back up retained data and provision an
+empty application database for v0.1. The migration command never resets an existing database.
 
 Follow [Docker Compose setup](https://docs.open-cluster.io/self-hosting/docker-compose) for installation and private initial signup.
 With a compatible frontend, open `/setup` over a trusted private connection to create
@@ -178,6 +196,13 @@ remains configurable through `OC_AI_MAX_OUTPUT_SIZE`.
 
 ## Development
 
+Named PostgreSQL queries live under `internal/store/postgres/queries/`, grouped by capability.
+After changing a named PostgreSQL query, run `make sqlc-generate` with the
+pinned tools from `make tools`. Run `make sqlc-check` to check generated
+code against the committed files.
+Use `pgx.BeginFunc` for new mutation transactions. Bind generated queries with
+`WithTx` so an audited mutation and its Audit Event commit together.
+
 ```bash
 make tools
 make test-short
@@ -186,6 +211,11 @@ make verify
 
 The full container-backed root-module suite runs packages sequentially to preserve
 shared test-container lifetimes. Race detection remains enabled.
+
+Run `go test -race ./internal/ai` to verify the AgentScope foundation against
+local provider fixtures. The tests require no model credentials.
+Run `go test -race ./test/postgres -run '^TestNativeToolkit'` to verify native
+Tool dispatch, current authorization, and evidence persistence with PostgreSQL.
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) before submitting changes.
 

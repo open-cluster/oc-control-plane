@@ -35,9 +35,12 @@ const (
 	ActionInvestigationOpened    Action = "investigation.opened"
 	ActionInvestigationCancelled Action = "investigation.cancelled"
 
-	ActionConversationOpened    Action = "conversation.opened"
-	ActionConversationMessage   Action = "conversation.message-sent"
-	ActionSlackMessageRecovered Action = "slack-message.recovered"
+	ActionConversationOpened     Action = "conversation.opened"
+	ActionConversationMessage    Action = "conversation.message-sent"
+	ActionConversationRenamed    Action = "conversation.renamed"
+	ActionConversationDeleted    Action = "conversation.deleted"
+	ActionChatExecutionCancelled Action = "conversation.execution-cancelled"
+	ActionChatInputAnswered      Action = "conversation.input-answered"
 
 	ActionAuthorizationRefused Action = "authorization.refused"
 	ActionCollaborationReplied Action = "collaboration.replied"

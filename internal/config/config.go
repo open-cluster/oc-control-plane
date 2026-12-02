@@ -49,6 +49,7 @@ var SupportedEnvironmentKeys = []string{
 	EnvSlackClientSecretFile,
 	EnvSlackSigningSecret,
 	EnvSlackSigningSecretFile,
+	EnvSlackInteractivity,
 
 	EnvGitHubClientID,
 	EnvGitHubClientSecret,
@@ -89,6 +90,7 @@ const (
 	EnvSlackClientSecretFile                  = "OC_SLACK_CLIENT_SECRET_FILE"
 	EnvSlackSigningSecret                     = "OC_SLACK_SIGNING_SECRET"
 	EnvSlackSigningSecretFile                 = "OC_SLACK_SIGNING_SECRET_FILE"
+	EnvSlackInteractivity                     = "OC_SLACK_INTERACTIVITY"
 	EnvGitHubAppID                            = "OC_GITHUB_APP_ID"
 	EnvGitHubAppKey                           = "OC_GITHUB_APP_PRIVATE_KEY"
 	EnvGitHubAppKeyFile                       = "OC_GITHUB_APP_PRIVATE_KEY_FILE"
@@ -115,6 +117,7 @@ type Config struct {
 	SlackClientID      string
 	SlackClientSecret  string
 	SlackSigningSecret string
+	SlackInteractivity bool
 
 	GitHubClientID      string
 	GitHubClientSecret  string
@@ -153,11 +156,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if err = validateHostPort(cfg.HTTPListenAddress); err != nil {
 		return Config{}, fmt.Errorf("%s must be a host:port listen address: %w", EnvHTTPAddress, err)
 	}
-	if cfg.DatabaseDSN, err = readSecretText(lookup, EnvDatabaseDSNFile); err != nil {
+	if cfg.DatabaseDSN, err = databaseDSN(lookup); err != nil {
 		return Config{}, err
-	}
-	if cfg.DatabaseDSN == "" {
-		return Config{}, fmt.Errorf("%s or %s is required", EnvDatabaseDSN, EnvDatabaseDSNFile)
 	}
 	if cfg.OTLPEndpoint, err = optionalHostPort(lookup, EnvOTLPEndpoint); err != nil {
 		return Config{}, err
@@ -305,7 +305,7 @@ func modelConfiguration(lookup func(string) (string, bool), cfg *Config) error {
 		return fmt.Errorf("%s is required when %s is set: a constructed model identifier "+
 			"is a 404 at best", EnvModelName, EnvModelProvider)
 	}
-	if key == "" {
+	if key == "" && cfg.ModelProvider != "ollama" {
 		return fmt.Errorf("%s or %s is required when %s is set",
 			EnvModelKey, EnvModelKeyFile, EnvModelProvider)
 	}
@@ -343,6 +343,16 @@ func slackApp(lookup func(string) (string, bool), cfg *Config) error {
 		return err
 	}
 	cfg.SlackClientID, cfg.SlackClientSecret, cfg.SlackSigningSecret = clientID, secret, signing
+	if raw, _ := lookup(EnvSlackInteractivity); strings.TrimSpace(raw) != "" {
+		enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("%s must be a boolean", EnvSlackInteractivity)
+		}
+		if enabled && (signing == "" || clientID == "" || len(cfg.SealingKey) == 0) {
+			return fmt.Errorf("%s requires a Slack OAuth app, signing secret and encryption key", EnvSlackInteractivity)
+		}
+		cfg.SlackInteractivity = enabled
+	}
 	return nil
 }
 

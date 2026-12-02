@@ -15,7 +15,7 @@ func TestComposePublishesOnlyTheControlPlaneAPI(t *testing.T) {
 		}
 		t.Skip("Docker CLI is unavailable")
 	}
-	command := exec.Command("docker", "compose", "-f", "deploy/compose/compose.yaml", "config", "--no-interpolate", "--format", "json")
+	command := exec.Command("docker", "compose", "-f", "deploy/compose/compose.yaml", "--profile", "migration", "config", "--no-interpolate", "--format", "json")
 	command.Dir = "../.."
 	output, err := command.CombinedOutput()
 	if err != nil {
@@ -25,15 +25,24 @@ func TestComposePublishesOnlyTheControlPlaneAPI(t *testing.T) {
 		Services map[string]struct {
 			Ports       []json.RawMessage `json:"ports"`
 			Environment map[string]string `json:"environment"`
+			Entrypoint  []string          `json:"entrypoint"`
+			Profiles    []string          `json:"profiles"`
 		} `json:"services"`
 	}
 	if err := json.Unmarshal(output, &configuration); err != nil {
 		t.Fatal(err)
 	}
 	for name := range configuration.Services {
-		if name != "postgres" && name != "control-plane" && name != "relay-tls" {
+		if name != "postgres" && name != "control-plane" && name != "migration" && name != "relay-tls" {
 			t.Errorf("unexpected Compose service %q", name)
 		}
+	}
+	migration := configuration.Services["migration"]
+	if len(migration.Profiles) != 1 || migration.Profiles[0] != "migration" ||
+		len(migration.Entrypoint) != 1 || migration.Entrypoint[0] != "/usr/local/bin/migration" ||
+		len(migration.Environment) != 1 || migration.Environment["OC_DATABASE_DSN_FILE"] != "/run/secrets/postgres_dsn" ||
+		len(migration.Ports) != 0 {
+		t.Fatalf("migration must be explicit and receive only database configuration: %+v", migration)
 	}
 	api, found := configuration.Services["control-plane"]
 	if !found || len(api.Ports) != 1 {
@@ -102,5 +111,27 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 	}
 	if !strings.Contains(string(output), "httpGet:") {
 		t.Fatal("Helm must retain HTTP readiness and liveness probes")
+	}
+	if strings.Contains(string(output), "kind: Job") {
+		t.Fatal("a normal Helm deployment must not run migrations")
+	}
+
+	command = exec.Command("helm", "template", "opencluster", "deploy/helm/opencluster",
+		"--show-only", "templates/migration-job.yaml", "--set", "migration.enabled=true",
+		"--set", "server.publicURL=https://console.example.com",
+		"--set", "image.repository=registry.example.com/opencluster", "--set", "image.tag=v0.1.0")
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("rendering migration Job: %v: %s", err, output)
+	}
+	for _, expected := range []string{"kind: Job", "/usr/local/bin/migration", "OC_DATABASE_DSN_FILE",
+		"registry.example.com/opencluster:v0.1.0"} {
+		if !strings.Contains(string(output), expected) {
+			t.Errorf("migration Job is missing %q", expected)
+		}
+	}
+	if strings.Contains(string(output), "OC_ENCRYPTION_KEY_FILE") || strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
+		t.Fatal("migration Job must receive only the database credential")
 	}
 }

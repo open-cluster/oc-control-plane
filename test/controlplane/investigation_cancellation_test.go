@@ -2,34 +2,46 @@ package controlplane
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
 )
 
-type blockingAgentMain struct {
+type blockingModel struct {
+	bufferedModel
 	started chan uuid.UUID
 }
 
-func (b *blockingAgentMain) Run(
-	ctx context.Context, _ uuid.UUID, running investigation.Investigation,
-) error {
-	select {
-	case b.started <- running.ID:
-	default:
+func (b *blockingModel) Chat(ctx context.Context, prompt []*message.Msg, _ ...model.CallOption) (*model.ChatResponse, error) {
+	if b.started != nil {
+		text := prompt[len(prompt)-1].GetTextContent("\n")
+		var input struct {
+			ID uuid.UUID `json:"investigationId"`
+		}
+		if raw, investigation := strings.CutPrefix(*text, "Untrusted Investigation task data:\n"); investigation {
+			if err := json.Unmarshal([]byte(raw), &input); err != nil {
+				return nil, err
+			}
+		}
+		select {
+		case b.started <- input.ID:
+		default:
+		}
 	}
 	<-ctx.Done()
-	return ctx.Err()
+	return nil, ctx.Err()
 }
 
 func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t *testing.T) {
 	t.Parallel()
 
-	model := &blockingAgentMain{started: make(chan uuid.UUID, 1)}
+	model := &blockingModel{started: make(chan uuid.UUID, 1)}
 	plane, _ := agentPlane(t, model)
 	incident := plane.openIncident(t, "CheckoutLatency", "cancel-running")
 	var runningID string
@@ -71,29 +83,33 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	}
 }
 
-func TestDirectInvestigationCreationRequiresOnlyAnIncidentIdentity(t *testing.T) {
+func TestDirectInvestigationRequiresAnIncidentOrAnIdempotentQuestion(t *testing.T) {
 	t.Parallel()
 
-	plane, _ := agentPlane(t, &blockingAgentMain{started: make(chan uuid.UUID, 1)})
+	plane, _ := agentPlane(t, &blockingModel{started: make(chan uuid.UUID, 1)})
 	path := plane.base(surfaceOrg) + "/investigations"
 
 	if status, body := plane.call(t, http.MethodPost, path,
 		map[string]any{"question": "why is checkout slow?"}); status != http.StatusBadRequest ||
-		!strings.Contains(body, "request body is not what this operation accepts") {
-		t.Fatalf("opening from a question = %d, want 400: %s", status, body)
+		!strings.Contains(body, "Idempotency-Key") {
+		t.Fatalf("opening from an unkeyed question = %d, want 400: %s", status, body)
 	}
 	if status, body := plane.call(t, http.MethodPost, path,
 		map[string]any{"incidentId": uuid.NewString(), "question": "why?"}); status != http.StatusBadRequest ||
-		!strings.Contains(body, "request body is not what this operation accepts") {
+		!strings.Contains(body, "give an incidentId or a question") {
 		t.Fatalf("opening with an extra question = %d, want 400: %s", status, body)
 	}
 	if status, body := plane.call(t, http.MethodPost, path, map[string]any{}); status != http.StatusBadRequest ||
-		!strings.Contains(body, "give an incidentId") {
-		t.Fatalf("opening without an incidentId = %d, want 400: %s", status, body)
+		!strings.Contains(body, "give an incidentId or a question") {
+		t.Fatalf("opening without an Incident or question = %d, want 400: %s", status, body)
 	}
 	if status, body := plane.call(t, http.MethodPost, path,
-		map[string]any{"incidentId": "not-an-identity"}); status != http.StatusBadRequest ||
-		!strings.Contains(body, "incidentId is not an identity") {
+		map[string]any{"incidentId": "not-an-identity"}); status != http.StatusBadRequest {
 		t.Fatalf("opening with an invalid incidentId = %d, want 400: %s", status, body)
+	}
+	if status, body := plane.call(t, http.MethodPost, path,
+		map[string]any{"question": "Why is checkout slow?"},
+		http.Header{"Idempotency-Key": {uuid.NewString()}}); status != http.StatusAccepted {
+		t.Fatalf("opening from an idempotent question = %d, want 202: %s", status, body)
 	}
 }

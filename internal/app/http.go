@@ -129,14 +129,6 @@ func webhookSurface(process assembled) http.Handler {
 	return correlation.Middleware(otelhttp.NewHandler(logged, "webhooks"))
 }
 
-func logMigrationSummary(logger *slog.Logger, applied []string) {
-	if len(applied) == 0 {
-		logger.Info("schema current")
-		return
-	}
-	logger.Info("migrations applied", slog.Any("versions", applied))
-}
-
 func apiRouter(process assembled) (http.Handler, error) {
 	cfg := process.config
 	if bearing := process.catalog.CredentialBearing(); len(bearing) > 0 &&
@@ -163,7 +155,6 @@ func apiRouter(process assembled) (http.Handler, error) {
 		Catalog:                 process.catalog,
 		WebhookTypes:            webhookTypes(webhookAdapters()),
 		Sealer:                  process.sealer,
-		Investigations:          process.investigations,
 		AgentAvailable:          process.agentAvailable(),
 		StreamContext:           process.streamContext,
 		InvestigationWindowLead: defaultInvestigationWindowLead,
@@ -187,11 +178,18 @@ func apiRouter(process assembled) (http.Handler, error) {
 func webhookRouter(process assembled) http.Handler {
 	cfg := process.config
 	agentAvailable := process.agentAvailable()
+	slackAgent := &webhooks.SlackAgent{
+		SigningSecret: cfg.SlackSigningSecret, AgentAvailable: agentAvailable, WakeExecution: process.slackWake,
+	}
+	if cfg.SlackInteractivity {
+		slackAgent.InteractionClient = process.slackClient
+		slackAgent.Sealer = process.sealer
+	}
 	return webhooks.Handlers{
 		Database: process.database,
 		Logger:   process.logger,
 		Adapters: webhookAdapters(),
-		Slack:    newSlackAgent(cfg, agentAvailable),
+		Slack:    slackAgent,
 		AlertAdmission: storage.AlertAdmissionPolicy{
 			AgentAvailable: agentAvailable,
 			WindowLead:     defaultInvestigationWindowLead,

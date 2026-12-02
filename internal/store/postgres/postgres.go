@@ -1,0 +1,66 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/exaring/otelpgx"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+
+	"github.com/open-cluster/oc-control-plane/internal/store/migration"
+)
+
+var ErrUnknownOrganization = errors.New("organization names no tenant")
+
+type Database struct {
+	pool    *pgxpool.Pool
+	queries *dbgen.Queries
+}
+
+func OpenDatabase(ctx context.Context, dsn string) (*Database, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, errors.New("storage: database connection string is required")
+	}
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		// The parser error may contain a password from the DSN.
+		return nil, errors.New("storage: database has an unusable connection string")
+	}
+	poolConfig.ConnConfig.Tracer = otelpgx.NewTracer(
+		otelpgx.WithTrimSQLInSpanName(),
+		otelpgx.WithDisableQuerySpanNamePrefix(),
+	)
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		return nil, errors.New("storage: database could not be opened")
+	}
+	return &Database{pool: pool, queries: dbgen.New(pool)}, nil
+}
+
+func (d *Database) poolAfterOrganizationValidation(organization uuid.UUID) (*pgxpool.Pool, error) {
+	if organization == uuid.Nil {
+		return nil, fmt.Errorf("%w: the empty organization names no tenant", ErrUnknownOrganization)
+	}
+	return d.pool, nil
+}
+
+func (d *Database) Ping(ctx context.Context) error {
+	if err := d.pool.Ping(ctx); err != nil {
+		return fmt.Errorf("database is unreachable: %w", err)
+	}
+	return nil
+}
+
+func (d *Database) Close() {
+	if d != nil && d.pool != nil {
+		d.pool.Close()
+	}
+}
+
+func (d *Database) CheckSchema(ctx context.Context) error {
+	return migration.Check(ctx, d.pool)
+}

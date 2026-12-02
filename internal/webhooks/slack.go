@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
+	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
@@ -24,11 +26,11 @@ const SlackEventsPath = "/webhooks/v1/slack/events"
 const slackEventsRoute = "POST " + SlackEventsPath
 
 type SlackAgent struct {
-	SigningSecret   string
-	Enabled         func(uuid.UUID) bool
-	AgentAvailable  bool
-	WindowLead      time.Duration
-	MaxWaitingTurns int
+	SigningSecret     string
+	AgentAvailable    bool
+	WakeExecution     chan<- struct{}
+	InteractionClient *slack.Client
+	Sealer            seal.Sealer
 }
 
 func (s *SlackAgent) Serves() bool { return s != nil && s.SigningSecret != "" }
@@ -65,6 +67,11 @@ func (h *receiver) handleSlackEvents(writer http.ResponseWriter, request *http.R
 		return
 	}
 
+	contentType, _, _ := mime.ParseMediaType(request.Header.Get("Content-Type"))
+	if contentType == "application/x-www-form-urlencoded" {
+		h.handleSlackInteraction(writer, ctx, body, began)
+		return
+	}
 	envelope, err := slack.Parse(body)
 	if err != nil {
 		h.counters.countRequest(ctx, surfaceSlack, resultRejected)
@@ -116,32 +123,37 @@ func (h *receiver) handleSlackEvents(writer http.ResponseWriter, request *http.R
 		h.counters.countRequest(ctx, surfaceSlack, resultAccepted)
 		writeStatus(writer, http.StatusOK, "ignored")
 		return
-	case h.Slack.Enabled == nil || !h.Slack.Enabled(organization):
-		h.counters.countRequest(ctx, surfaceSlack, resultAccepted)
-		writeStatus(writer, http.StatusOK, "ignored")
-		return
-	case !envelope.AddressedToUs(routing.ProviderActorID):
+	case !envelope.AcceptsMessage(routing.ProviderActorID):
 		h.counters.countRequest(ctx, surfaceSlack, resultAccepted)
 		writeStatus(writer, http.StatusOK, "ignored")
 		return
 	}
 	if !h.Slack.AgentAvailable {
+		if envelope.Event.Kind == "message" {
+			bound, err := h.Database.SlackThreadBound(ctx, organization, integration.ID, envelope.Event.Channel, envelope.Thread())
+			if err == nil && !bound {
+				h.counters.countRequest(ctx, surfaceSlack, resultAccepted)
+				writeStatus(writer, http.StatusOK, "ignored")
+				return
+			}
+		}
 		h.counters.countRequest(ctx, surfaceSlack, resultError)
 		writeStatus(writer, http.StatusServiceUnavailable,
-			"this deployment has no model provider configured, so it cannot investigate")
+			"this deployment has no model provider configured, so it cannot answer")
 		return
 	}
 
-	h.acceptSlackMessage(ctx, writer, organization, integration.ID, requestID, body, envelope)
+	h.acceptSlackMessage(ctx, writer, organization, integration.ID, routing, requestID, body, envelope)
 }
 
 func (h *receiver) acceptSlackMessage(
 	ctx context.Context, writer http.ResponseWriter, organization uuid.UUID,
-	integration uuid.UUID, requestID string, body []byte, envelope slack.Envelope,
+	integration uuid.UUID, installation integrations.Installation, requestID string, body []byte, envelope slack.Envelope,
 ) {
 	digest := sha256.Sum256(body)
 	outcome, err := h.Database.RecordSlackMessage(ctx, organization, storage.SlackMessage{
 		Integration:   integration,
+		Installation:  &installation,
 		ContentDigest: digest[:],
 		Channel:       envelope.Event.Channel,
 		Thread:        envelope.Thread(),
@@ -150,8 +162,10 @@ func (h *receiver) acceptSlackMessage(
 		AuthorID:      conversation.Bounded(envelope.Event.User, conversation.MaxAuthorIDLength),
 		AuthorName:    conversation.Bounded(envelope.Event.User, conversation.MaxAuthorNameLength),
 		Text:          conversation.Bounded(envelope.Event.Text, conversation.MaxMessageTextLength),
+		OnlyBound:     envelope.Event.Kind == "message",
+		RequestID:     requestID,
 	})
-	if errors.Is(err, integrations.ErrDisconnected) {
+	if errors.Is(err, integrations.ErrDisconnected) || errors.Is(err, integrations.ErrUnknown) {
 		h.counters.countRequest(ctx, surfaceSlack, resultAccepted)
 		writeStatus(writer, http.StatusOK, "ignored")
 		return
@@ -170,6 +184,15 @@ func (h *receiver) acceptSlackMessage(
 		h.counters.countRequest(ctx, surfaceSlack, resultDuplicate)
 		writeStatus(writer, http.StatusOK, "already accepted")
 		return
+	}
+	if outcome.Conversation == uuid.Nil {
+		h.counters.countRequest(ctx, surfaceSlack, resultAccepted)
+		writeStatus(writer, http.StatusOK, "ignored")
+		return
+	}
+	select {
+	case h.Slack.WakeExecution <- struct{}{}:
+	default:
 	}
 
 	h.counters.countRequest(ctx, surfaceSlack, resultAccepted)

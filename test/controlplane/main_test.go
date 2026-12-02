@@ -27,6 +27,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
+	"github.com/open-cluster/oc-control-plane/internal/store/migration"
 )
 
 func TestMain(m *testing.M) {
@@ -47,6 +48,7 @@ type controlPlane struct {
 	waitOnce      sync.Once
 	exitErr       error
 	database      *tcpGate
+	databaseDSN   string
 }
 
 type gateMode int
@@ -209,6 +211,7 @@ var postgresServer = sync.OnceValues(func() (string, error) {
 		tcpostgres.WithDatabase("controlplane"),
 		tcpostgres.WithUsername("controlplane"),
 		tcpostgres.WithPassword("controlplane"),
+		testcontainers.WithCmdArgs("-c", "shared_preload_libraries=pg_stat_statements"),
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").
 				WithOccurrence(2).
@@ -267,6 +270,9 @@ func startControlPlaneRunning(
 	if cfg.PublicURL == "" {
 		cfg.PublicURL = "http://" + cfg.HTTPListenAddress
 	}
+	if cfg.DatabaseDSN == gatedDSN {
+		migrateDatabase(t, dsn)
+	}
 
 	runCtx, stop := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
@@ -288,11 +294,12 @@ func startControlPlaneRunning(
 	}
 
 	plane := &controlPlane{
-		baseURL:  "http://" + address.String(),
-		logs:     logs,
-		stop:     stop,
-		exited:   exited,
-		database: gate,
+		baseURL:     "http://" + address.String(),
+		logs:        logs,
+		stop:        stop,
+		exited:      exited,
+		database:    gate,
+		databaseDSN: cfg.DatabaseDSN,
 	}
 	t.Cleanup(plane.shutdown)
 	if cfg.DatabaseDSN == gatedDSN && (len(initialize) == 0 || initialize[0]) {
@@ -300,6 +307,13 @@ func startControlPlaneRunning(
 			cfg.PublicURL, cfg.DatabaseDSN)
 	}
 	return plane
+}
+
+func migrateDatabase(t *testing.T, dsn string) {
+	t.Helper()
+	if _, err := migration.Apply(t.Context(), dsn); err != nil {
+		t.Fatalf("migrating test database: %v", err)
+	}
 }
 
 func (c *controlPlane) bootstrapAdmin(
@@ -495,7 +509,75 @@ func (s *syncBuffer) logLines(t *testing.T) []map[string]any {
 	return entries
 }
 
-func TestControlPlane_StartsAppliesMigrationsAndServes(t *testing.T) {
+func TestControlPlane_RefusesAnIncompatibleDatabaseBeforeListening(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test: requires PostgreSQL")
+	}
+
+	for _, scenario := range []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{name: "missing", want: "the migration ledger is missing; run the migration command"},
+		{name: "previous-development", version: "0001_current_schema", want: "unrecognized version in the migration ledger"},
+		{name: "newer", version: "9999_newer_schema", want: "unrecognized version in the migration ledger"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			dsn := freshDatabase(t)
+			conn, err := pgx.Connect(t.Context(), dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close(t.Context()) }()
+			if scenario.version != "" {
+				if _, err := conn.Exec(t.Context(), `CREATE TABLE public.schema_migration (version text PRIMARY KEY)`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.Exec(t.Context(), `INSERT INTO public.schema_migration (version) VALUES ($1)`, scenario.version); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			address := freeAddress(t)
+			cfg := config.Config{
+				HTTPListenAddress: address,
+				PublicURL:         "http://" + address,
+				DatabaseDSN:       dsn,
+				SealingKey:        bytes.Repeat([]byte{7}, 32),
+			}
+			var listened bool
+			err = app.Run(ctx, cfg, io.Discard, app.Options{OnListen: func(net.Addr) {
+				listened = true
+				cancel()
+			}})
+			if listened || err == nil || !strings.Contains(err.Error(), scenario.want) {
+				t.Fatalf("startup listened = %t, error = %v, want %q", listened, err, scenario.want)
+			}
+
+			var ledgerExists bool
+			if err := conn.QueryRow(t.Context(), `SELECT to_regclass('public.schema_migration') IS NOT NULL`).Scan(&ledgerExists); err != nil {
+				t.Fatal(err)
+			}
+			if ledgerExists != (scenario.version != "") {
+				t.Fatalf("startup changed whether a migration ledger exists: %t", ledgerExists)
+			}
+			if ledgerExists {
+				var versions []string
+				if err := conn.QueryRow(t.Context(), `SELECT array_agg(version) FROM public.schema_migration`).Scan(&versions); err != nil {
+					t.Fatal(err)
+				}
+				if len(versions) != 1 || versions[0] != scenario.version {
+					t.Fatalf("startup changed the migration ledger: %v", versions)
+				}
+			}
+		})
+	}
+}
+
+func TestControlPlane_ServesAfterExplicitMigration(t *testing.T) {
 	plane := startControlPlane(t, nil)
 
 	status, body := plane.get(t, "/healthz")
@@ -508,9 +590,6 @@ func TestControlPlane_StartsAppliesMigrationsAndServes(t *testing.T) {
 		t.Errorf("GET /readyz = %d, body %s", status, body)
 	}
 
-	if !strings.Contains(plane.logs.String(), "migrations applied") {
-		t.Errorf("startup must report the migrations it applied\nlogs:\n%s", plane.logs.String())
-	}
 }
 
 func TestControlPlane_ServesEveryHTTPRouteGroupOnOneAddress(t *testing.T) {
@@ -764,9 +843,32 @@ func TestControlPlane_UnmatchedWebhookRequestsAreCorrelated(t *testing.T) {
 	if !limited {
 		t.Fatal("webhook surface did not enforce its bounded burst")
 	}
+	body := &unreadWebhookBody{}
+	alert, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+		plane.baseURL+"/webhooks/v1/integrations/00000000-0000-0000-0000-000000000001/alert-events", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alert.ContentLength = 1
+	alert.Header.Set("Expect", "100-continue")
+	refused, err := http.DefaultClient.Do(alert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = refused.Body.Close() }()
+	if refused.StatusCode != http.StatusServiceUnavailable || body.read {
+		t.Fatalf("rate-limited alert status = %d, body read = %t", refused.StatusCode, body.read)
+	}
 	if status, body := plane.get(t, "/healthz"); status != http.StatusOK {
 		t.Fatalf("webhook exhaustion affected health: %d %s", status, body)
 	}
+}
+
+type unreadWebhookBody struct{ read bool }
+
+func (b *unreadWebhookBody) Read([]byte) (int, error) {
+	b.read = true
+	return 0, io.EOF
 }
 
 func TestControlPlane_MetricsAreScrapeableAndLowCardinality(t *testing.T) {

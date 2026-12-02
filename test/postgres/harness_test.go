@@ -3,8 +3,6 @@ package storage_test
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -18,8 +16,8 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	"github.com/open-cluster/oc-control-plane/internal/store/migration"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
-	slackwork "github.com/open-cluster/oc-control-plane/internal/webhooks/slack"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -74,6 +72,14 @@ func openDatabaseForTest(t *testing.T, dsn string) *storage.Database {
 }
 
 var testDatabasePools sync.Map
+
+func migrateTestDatabase(database *storage.Database, ctx context.Context) ([]string, error) {
+	pool, ok := testDatabasePools.Load(database)
+	if !ok {
+		return nil, errors.New("test-owned database pool is unavailable")
+	}
+	return migration.Apply(ctx, pool.(*pgxpool.Pool).Config().ConnString())
+}
 
 func poolForTest(database *storage.Database, organization uuid.UUID) (*pgxpool.Pool, error) {
 	if organization == uuid.Nil {
@@ -143,53 +149,62 @@ func appendMessageForTest(
 
 func openTurnForTest(
 	database *storage.Database, ctx context.Context, organization, conversationID uuid.UUID,
-	lead time.Duration,
-) (conversation.Turn, bool, error) {
-	opened, err := database.OpenNextConversationTurn(ctx, organization, conversationID, lead, 1_000_000)
-	if err != nil || !opened {
-		return conversation.Turn{}, opened, err
-	}
+	_ time.Duration,
+) (investigation.Investigation, bool, error) {
 	pool, err := poolForTest(database, organization)
 	if err != nil {
-		return conversation.Turn{}, false, err
+		return investigation.Investigation{}, false, err
 	}
-	var turn conversation.Turn
+	var source conversation.Source
+	err = pool.QueryRow(ctx, `SELECT source FROM conversation
+		WHERE org_id = $1 AND conversation_id = $2`, organization, conversationID).Scan(&source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return investigation.Investigation{}, false, conversation.ErrUnknown
+	}
+	if err != nil {
+		return investigation.Investigation{}, false, err
+	}
+	if err := seedAssignedTurn(ctx, pool, organization, conversationID); err != nil {
+		return investigation.Investigation{}, false, err
+	}
+	var turn investigation.Investigation
 	var status investigation.Status
-	err = pool.QueryRow(ctx, `SELECT investigation_id, turn, status, created_at
+	err = pool.QueryRow(ctx, `SELECT investigation_id, status, created_at
 		FROM investigation WHERE org_id = $1 AND conversation_id = $2
-		ORDER BY turn DESC LIMIT 1`, organization, conversationID).Scan(
-		&turn.InvestigationID, &turn.Ordinal, &status, &turn.CreatedAt)
-	turn.Status = status.String()
+		ORDER BY created_at DESC, investigation_id DESC LIMIT 1`, organization, conversationID).Scan(
+		&turn.ID, &status, &turn.CreatedAt)
+	turn.Status = status
 	return turn, err == nil, err
 }
 
-func waitingTurnsForTest(
-	database *storage.Database, ctx context.Context, organization uuid.UUID,
-) (int, error) {
-	pool, err := poolForTest(database, organization)
-	if err != nil {
-		return 0, err
-	}
-	var waiting int
-	err = pool.QueryRow(ctx, `SELECT count(*) FROM investigation
-		WHERE org_id = $1 AND status = 1 AND lease_worker = ''`, organization).Scan(&waiting)
-	return waiting, err
-}
-
-func slackReplyStateForTest(
-	database *storage.Database, ctx context.Context, organization, investigationID uuid.UUID,
-) (status int, sequence int64, streamTS, note string, found bool, err error) {
-	pool, err := poolForTest(database, organization)
-	if err != nil {
-		return 0, 0, "", "", false, err
-	}
-	err = pool.QueryRow(ctx, `SELECT status, last_sequence, stream_ts, note FROM slack_reply
-		WHERE investigation_id = $1 AND org_id = $2`, investigationID, organization).Scan(
-		&status, &sequence, &streamTS, &note)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, "", "", false, nil
-	}
-	return status, sequence, streamTS, note, err == nil, err
+func seedAssignedTurn(ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM slack_reply WHERE org_id = $1 AND conversation_id = $2`, org, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM agent_execution e USING conversation c
+			WHERE e.org_id = $1 AND e.conversation_id = $2 AND e.status = 'queued'
+			  AND c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'`, org, id); err != nil {
+			return err
+		}
+		turn := uuid.New()
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO investigation (org_id, investigation_id, conversation_id, incident_id, subject, window_from, window_until)
+			SELECT c.org_id, $3, c.conversation_id, c.incident_id,
+			       c.title, m.window_from, m.window_until
+			FROM conversation c JOIN conversation_message m USING (org_id, conversation_id)
+			WHERE c.org_id = $1 AND c.conversation_id = $2 AND m.investigation_id IS NULL AND m.role = 1
+			ORDER BY m.sequence LIMIT 1 RETURNING investigation_id`, org, id, turn).Scan(&turn); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE conversation_message SET investigation_id = $3
+			WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL AND role = 1`, org, id, turn); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO agent_execution (org_id, execution_id, investigation_id)
+			VALUES ($1, $2, $3)`, org, uuid.New(), turn)
+		return err
+	})
 }
 
 func issueBootstrapTokenForTest(
@@ -220,6 +235,38 @@ func organization(t *testing.T, id string) uuid.UUID {
 func ownerOf(t *testing.T, organization uuid.UUID) authz.Principal {
 	t.Helper()
 	return memberOf(t, organization, authz.Admin)
+}
+
+func executionOwner(t *testing.T, db *storage.Database, org uuid.UUID) authz.Principal {
+	t.Helper()
+	principal := ownerOf(t, org)
+	pool, err := poolForTest(db, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `WITH person AS (
+		INSERT INTO app_user (user_id, issuer, subject, email)
+		VALUES ($2, 'execution-fixture', $3, 'operator@example.test') RETURNING user_id
+	)
+	INSERT INTO organization_membership (org_id, user_id, role)
+	SELECT $1, user_id, 'admin' FROM person`, org, principal.UserID(), principal.UserID().String()); err != nil {
+		t.Fatal(err)
+	}
+	return principal
+}
+
+func investigationExecutionID(t *testing.T, db *storage.Database, org, investigationID uuid.UUID) uuid.UUID {
+	t.Helper()
+	pool, err := poolForTest(db, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id uuid.UUID
+	if err := pool.QueryRow(t.Context(), `SELECT execution_id FROM agent_execution WHERE org_id = $1 AND investigation_id = $2`,
+		org, investigationID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func memberOf(
@@ -302,98 +349,4 @@ func runProbe(t *testing.T, required string) (string, error) {
 	command.Env = append(os.Environ(), runtimeProbe+"=1", requireContainers+"="+required)
 	output, err := command.CombinedOutput()
 	return string(output), err
-}
-
-func claimToken(t *testing.T, database *storage.Database, org uuid.UUID, id uuid.UUID) uuid.UUID {
-	t.Helper()
-	pool, err := poolForTest(database, org)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	if _, err = pool.Exec(ctx, `UPDATE investigation
-		SET lease_worker = 'fixture', lease_token = gen_random_uuid(), lease_expires_at = now() + interval '15 minutes'
-		WHERE org_id = $1 AND investigation_id = $2 AND status = 1 AND lease_worker = ''`, org, id); err != nil {
-		t.Fatal(err)
-	}
-	var value *uuid.UUID
-	if err = pool.QueryRow(ctx, `SELECT lease_token FROM investigation WHERE org_id = $1 AND investigation_id = $2`, org, id).Scan(&value); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil
-		}
-		t.Fatal(err)
-	}
-	if value == nil {
-		return uuid.Nil
-	}
-	return *value
-}
-
-type slackMessageFixture struct {
-	database     *storage.Database
-	organization uuid.UUID
-	other        uuid.UUID
-	integration  uuid.UUID
-	conversation uuid.UUID
-	delivery     uuid.UUID
-	worker       slackwork.MessageWorker
-}
-
-type storedSlackMessageWork struct {
-	Status       storage.SlackMessageWorkStatus
-	Attempts     int
-	FailureClass string
-	AvailableAt  time.Time
-	UpdatedAt    time.Time
-}
-
-func readSlackMessageWork(t *testing.T, fixture slackMessageFixture) storedSlackMessageWork {
-	t.Helper()
-	pool, err := poolForTest(fixture.database, fixture.organization)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var work storedSlackMessageWork
-	if err := pool.QueryRow(context.Background(), `SELECT status, attempts, failure_class, available_at, updated_at
-		FROM slack_message_work WHERE org_id = $1 AND conversation_id = $2 AND message_sequence = 1`,
-		fixture.organization, fixture.conversation).Scan(&work.Status, &work.Attempts, &work.FailureClass,
-		&work.AvailableAt, &work.UpdatedAt); err != nil {
-		t.Fatal(err)
-	}
-	return work
-}
-
-func acceptedSlackMessage(t *testing.T) slackMessageFixture {
-	t.Helper()
-	database, organization, other := twoOrganizationsInOneDatabase(t)
-	ctx := context.Background()
-	integration, err := connectSlack(t, database, organization, "Slack", slackInstallation("TWORK"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err := database.RecordSlackMessage(ctx, organization, storage.SlackMessage{
-		Integration: integration.ID, ContentDigest: randomDigest(t),
-		Channel: "CWORK", Thread: "1.0", Subject: "accepted question", AuthorID: "UWORK", Text: "why?",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var delivery uuid.UUID
-	pool, err := poolForTest(database, organization)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT delivery_id FROM slack_message_work
-		WHERE org_id = $1 AND conversation_id = $2 AND message_sequence = 1`,
-		organization, outcome.Conversation).Scan(&delivery); err != nil {
-		t.Fatal(err)
-	}
-	return slackMessageFixture{
-		database: database, organization: organization, other: other, integration: integration.ID,
-		conversation: outcome.Conversation, delivery: delivery,
-		worker: slackwork.MessageWorker{
-			Database: database, Owner: "slack-message-worker", WindowLead: 2 * time.Hour,
-			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		},
-	}
 }

@@ -67,7 +67,7 @@ func recoverLocalPassword(
 	if info.Mode()&os.ModeCharDevice != 0 {
 		return errors.New("redirect or pipe the new password on stdin; terminal input is refused to prevent echo")
 	}
-	dsn, err := config.LoadRecoveryDatabase(lookup)
+	dsn, err := config.LoadDatabase(lookup)
 	if err != nil {
 		return err
 	}

@@ -60,7 +60,7 @@ func (p *Database) ListRelays(
 	if principal.Organization() != organization {
 		return RelayRoster{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return RelayRoster{}, err
 	}

@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -33,115 +34,86 @@ func (p *Database) BootstrapLocalUser(
 	ctx context.Context, organizationName, email, displayName, passwordHash string,
 	digest []byte, sourceAddress string,
 ) (User, session.Session, error) {
-	transaction, err := p.pool.Begin(ctx)
-	if err != nil {
-		return User{}, session.Session{}, fmt.Errorf("beginning local bootstrap: %w", err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-
-	if _, err = transaction.Exec(ctx, `LOCK TABLE app_user IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-		return User{}, session.Session{}, fmt.Errorf("locking local bootstrap: %w", err)
-	}
-	// Organizations survive account removal, so deleting a User cannot reopen signup.
-	var initialized bool
-	if err = transaction.QueryRow(ctx, `SELECT
-		EXISTS (SELECT 1 FROM app_user) OR EXISTS (SELECT 1 FROM organization)`).Scan(&initialized); err != nil {
-		return User{}, session.Session{}, fmt.Errorf("checking local bootstrap: %w", err)
-	}
-	if initialized {
-		return User{}, session.Session{}, ErrLocalBootstrapComplete
-	}
-	normalized := strings.ToLower(strings.TrimSpace(email))
 	var user User
-	if err = transaction.QueryRow(ctx, `
-		INSERT INTO app_user (issuer, subject, email, display_name)
-		VALUES ($1, $2, $2, $3)
-		RETURNING user_id, issuer, subject, email, display_name, created_at`,
-		LocalIssuer, normalized, displayName).Scan(
-		&user.ID, &user.Issuer, &user.Subject, &user.Email,
-		&user.DisplayName, &user.CreatedAt); err != nil {
-		return User{}, session.Session{}, fmt.Errorf("creating the first local user: %w", err)
-	}
-	var organization uuid.UUID
-	if err = transaction.QueryRow(ctx, `
-		INSERT INTO organization (display_name)
-		VALUES ($1) RETURNING org_id`, organizationName).Scan(&organization); err != nil {
-		return User{}, session.Session{}, fmt.Errorf("creating the first organization: %w", err)
-	}
-	if _, err = transaction.Exec(ctx, `
-		INSERT INTO organization_membership (org_id, user_id, role)
-		VALUES ($1, $2, $3)`, organization, user.ID, string(authz.Admin)); err != nil {
-		return User{}, session.Session{}, fmt.Errorf("granting the first membership: %w", err)
-	}
-	if _, err = transaction.Exec(ctx,
-		`INSERT INTO local_password (user_id, password_hash) VALUES ($1, $2)`,
-		user.ID, passwordHash); err != nil {
-		return User{}, session.Session{}, fmt.Errorf("storing the first local password: %w", err)
-	}
-	issued, err := insertSession(ctx, transaction, user.ID, digest)
+	var issued session.Session
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		if err := queries.LockLocalBootstrap(ctx); err != nil {
+			return fmt.Errorf("locking local bootstrap: %w", err)
+		}
+		// Organizations survive account removal, so deleting a User cannot reopen signup.
+		initialized, err := queries.LocalBootstrapInitialized(ctx)
+		if err != nil {
+			return fmt.Errorf("checking local bootstrap: %w", err)
+		}
+		if initialized.Bool {
+			return ErrLocalBootstrapComplete
+		}
+		normalized := strings.ToLower(strings.TrimSpace(email))
+		row, err := queries.CreateLocalUser(ctx, dbgen.CreateLocalUserParams{
+			Issuer: LocalIssuer, Email: normalized, DisplayName: displayName,
+		})
+		if err != nil {
+			return fmt.Errorf("creating the first local user: %w", err)
+		}
+		user = userFromRow(row)
+		organization, err := queries.CreateInitialOrganization(ctx, organizationName)
+		if err != nil {
+			return fmt.Errorf("creating the first organization: %w", err)
+		}
+		if _, err := queries.CreateOrganizationMembership(ctx, dbgen.CreateOrganizationMembershipParams{
+			OrgID: organization, UserID: user.ID, Role: string(authz.Admin),
+		}); err != nil {
+			return fmt.Errorf("granting the first membership: %w", err)
+		}
+		if err := queries.StoreLocalPassword(ctx, dbgen.StoreLocalPasswordParams{
+			UserID: user.ID, PasswordHash: passwordHash,
+		}); err != nil {
+			return fmt.Errorf("storing the first local password: %w", err)
+		}
+		issued, err = insertSession(ctx, queries, user.ID, digest)
+		if err != nil {
+			return err
+		}
+		return writeEvent(ctx, queries, audit.Event{
+			Actor: audit.System("deployment bootstrap"), Action: audit.ActionLocalBootstrapCompleted,
+			Target: audit.Target{Kind: audit.TargetUser, ID: user.ID.String()}, Outcome: audit.OutcomeAllowed,
+			SourceAddress: sourceAddress,
+		})
+	})
 	if err != nil {
 		return User{}, session.Session{}, err
-	}
-	if err = writeEvent(ctx, transaction, audit.Event{
-		Actor: audit.System("deployment bootstrap"), Action: audit.ActionLocalBootstrapCompleted,
-		Target: audit.Target{Kind: audit.TargetUser, ID: user.ID.String()}, Outcome: audit.OutcomeAllowed,
-		SourceAddress: sourceAddress,
-	}); err != nil {
-		return User{}, session.Session{}, err
-	}
-	if err = transaction.Commit(ctx); err != nil {
-		return User{}, session.Session{}, fmt.Errorf("committing local bootstrap: %w", err)
 	}
 	return user, issued, nil
 }
 
-func (p *Database) LocalIdentityByEmail(
-	ctx context.Context, email string,
-) (LocalIdentity, error) {
-	var found LocalIdentity
-	var disabled *time.Time
-	err := p.pool.QueryRow(ctx, `
-		SELECT person.user_id, person.issuer, person.subject, person.email,
-		       person.display_name, person.disabled_at,
-		       person.created_at, credential.password_hash
-		  FROM app_user person
-		  JOIN local_password credential ON credential.user_id = person.user_id
-		  JOIN organization_membership membership ON membership.user_id = person.user_id
-		 WHERE person.issuer = $1 AND lower(person.email) = lower($2)`,
-		LocalIssuer, strings.TrimSpace(email)).Scan(
-		&found.User.ID, &found.User.Issuer, &found.User.Subject, &found.User.Email,
-		&found.User.DisplayName, &disabled,
-		&found.User.CreatedAt, &found.PasswordHash)
+func (p *Database) LocalIdentityByEmail(ctx context.Context, email string) (LocalIdentity, error) {
+	row, err := p.queries.LocalIdentityByEmail(ctx, dbgen.LocalIdentityByEmailParams{
+		Issuer: LocalIssuer, Email: strings.TrimSpace(email),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LocalIdentity{}, ErrLocalCredentialUnknown
 	}
 	if err != nil {
 		return LocalIdentity{}, fmt.Errorf("reading a local identity: %w", err)
 	}
-	if disabled != nil {
-		found.User.DisabledAt = *disabled
+	if row.AppUser.DisabledAt.Valid {
 		return LocalIdentity{}, ErrUserDisabled
 	}
-	found.Membership, err = membershipOf(ctx, p.pool, found.User.ID)
+	membership, err := p.membershipOf(ctx, row.AppUser.UserID)
 	if errors.Is(err, ErrMembershipUnknown) {
 		return LocalIdentity{}, ErrLocalCredentialUnknown
 	}
 	if err != nil {
 		return LocalIdentity{}, err
 	}
-	return found, nil
+	return LocalIdentity{User: userFromRow(row.AppUser), Membership: membership, PasswordHash: row.PasswordHash}, nil
 }
 
-func (p *Database) RehashLocalPassword(
-	ctx context.Context, user uuid.UUID,
-	previous, replacement string,
-) error {
-	_, err := p.pool.Exec(ctx, `
-		UPDATE local_password SET password_hash = $1, changed_at = now()
-		 WHERE user_id = $2 AND password_hash = $3
-		   AND EXISTS (SELECT 1 FROM organization_membership WHERE user_id = $2)`,
-		replacement, user, previous)
-	if err != nil {
+func (p *Database) RehashLocalPassword(ctx context.Context, user uuid.UUID, previous, replacement string) error {
+	if err := p.queries.RehashLocalPassword(ctx, dbgen.RehashLocalPasswordParams{
+		UserID: user, Previous: previous, Replacement: replacement,
+	}); err != nil {
 		return fmt.Errorf("rehashing a local password: %w", err)
 	}
 	return nil
@@ -151,38 +123,106 @@ func (p *Database) CreateLocalMember(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	email, displayName, passwordHash string, role authz.Role,
 ) (Member, error) {
-	return audited(ctx, p, principal, organization, audit.ActionUserProvisioned,
-		func(ctx context.Context, transaction pgx.Tx) (Member, audit.Target, audit.Detail, error) {
-			normalized := strings.ToLower(strings.TrimSpace(email))
-			var userID uuid.UUID
-			if err := transaction.QueryRow(ctx, `
-				INSERT INTO app_user (issuer, subject, email, display_name)
-				VALUES ($1, $2, $2, $3) RETURNING user_id`,
-				LocalIssuer, normalized, displayName).Scan(&userID); err != nil {
-				if isUniqueViolation(err, "app_user_identity_is_the_issuer_and_subject") {
-					return Member{}, audit.Target{}, nil, ErrLocalAccountExists
-				}
-				return Member{}, audit.Target{}, nil, fmt.Errorf("creating a local member: %w", err)
-			}
-			if _, err := transaction.Exec(ctx, `
-				INSERT INTO local_password (user_id, password_hash) VALUES ($1, $2)`,
-				userID, passwordHash); err != nil {
-				return Member{}, audit.Target{}, nil, fmt.Errorf("storing a local password: %w", err)
-			}
-			var member Member
-			if err := transaction.QueryRow(ctx, `
-				INSERT INTO organization_membership
-					(org_id, user_id, role)
-				VALUES ($1, $2, $3)
-				RETURNING user_id, role, created_at`,
-				organization, userID, string(role)).Scan(&member.UserID, &member.Role,
-				&member.CreatedAt); err != nil {
-				return Member{}, audit.Target{}, nil, fmt.Errorf("granting a local membership: %w", err)
-			}
-			member.Email = normalized
-			member.DisplayName = displayName
-			return member,
-				audit.Target{Kind: audit.TargetUser, ID: userID.String()},
-				audit.Detail{"email": normalized, "role": string(role)}, nil
+	if principal.Organization() != organization {
+		return Member{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return Member{}, err
+	}
+	var result Member
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		normalized := strings.ToLower(strings.TrimSpace(email))
+		user, err := queries.CreateLocalUser(ctx, dbgen.CreateLocalUserParams{
+			Issuer: LocalIssuer, Email: normalized, DisplayName: displayName,
 		})
+		if isUniqueViolation(err, "app_user_identity_is_the_issuer_and_subject") {
+			return ErrLocalAccountExists
+		}
+		if err != nil {
+			return fmt.Errorf("creating a local member: %w", err)
+		}
+		if err := queries.StoreLocalPassword(ctx, dbgen.StoreLocalPasswordParams{
+			UserID: user.UserID, PasswordHash: passwordHash,
+		}); err != nil {
+			return fmt.Errorf("storing a local password: %w", err)
+		}
+		member, err := queries.CreateOrganizationMembership(ctx, dbgen.CreateOrganizationMembershipParams{
+			OrgID: organization, UserID: user.UserID, Role: string(role),
+		})
+		if err != nil {
+			return fmt.Errorf("granting a local membership: %w", err)
+		}
+		result = Member{
+			UserID: member.UserID, Role: authz.Role(member.Role), CreatedAt: member.CreatedAt,
+			Email: normalized, DisplayName: displayName,
+		}
+		return recordMutationAudit(ctx, queries, principal, audit.ActionUserProvisioned,
+			audit.Target{Kind: audit.TargetUser, ID: user.UserID.String()}, audit.Detail{"email": normalized, "role": string(role)})
+	})
+	if err != nil {
+		return Member{}, err
+	}
+	return result, nil
+}
+
+func (p *Database) LocalPasswordHash(ctx context.Context, principal authz.Principal) (string, error) {
+	user := principal.UserID()
+	if user == uuid.Nil {
+		return "", ErrLocalCredentialUnknown
+	}
+	encoded, err := p.queries.LocalPasswordHash(ctx, dbgen.LocalPasswordHashParams{UserID: user, Issuer: LocalIssuer})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrLocalCredentialUnknown
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading local verifier: %w", err)
+	}
+	return encoded, nil
+}
+
+func (p *Database) ChangeLocalPassword(ctx context.Context, principal authz.Principal, previous, replacement string) error {
+	user := principal.UserID()
+	if user == uuid.Nil {
+		return ErrLocalCredentialUnknown
+	}
+	return p.replaceLocalPassword(ctx, user, &previous, replacement, audit.Event{
+		Actor: principal.Actor(), Action: audit.ActionLocalPasswordChanged,
+		SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(),
+	})
+}
+
+func (p *Database) RecoverLocalPassword(ctx context.Context, user uuid.UUID, replacement string) error {
+	if user == uuid.Nil {
+		return ErrLocalCredentialUnknown
+	}
+	return p.replaceLocalPassword(ctx, user, nil, replacement, audit.Event{
+		Actor: audit.System("deployment operator"), Action: audit.ActionLocalPasswordRecovered,
+	})
+}
+
+func (p *Database) replaceLocalPassword(ctx context.Context, user uuid.UUID, previous *string, replacement string, event audit.Event) error {
+	var expected pgtype.Text
+	if previous != nil {
+		expected = pgtype.Text{String: *previous, Valid: true}
+	}
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		changed, err := queries.ReplaceLocalPassword(ctx, dbgen.ReplaceLocalPasswordParams{
+			UserID: user, Previous: expected, Replacement: replacement, Issuer: LocalIssuer,
+		})
+		if err != nil {
+			return fmt.Errorf("changing local password: %w", err)
+		}
+		if changed != 1 {
+			return ErrLocalCredentialUnknown
+		}
+		if err := queries.DeleteUserSessions(ctx, user); err != nil {
+			return fmt.Errorf("deleting User sessions: %w", err)
+		}
+		event.Target = audit.Target{Kind: audit.TargetUser, ID: user.String()}
+		event.Outcome = audit.OutcomeAllowed
+		return writeEvent(ctx, queries, event)
+	})
 }

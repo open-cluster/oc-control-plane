@@ -98,9 +98,8 @@ func TestOpenAPISeparatesAlertAndSlackBackpressureContracts(t *testing.T) {
 	}
 
 	for operation, responses := range map[string]map[string]openAPIReference{
-		"open Conversation":     document.Paths["/api/v1/conversations"].Post.Responses,
-		"append Message":        document.Paths["/api/v1/conversations/{conversation}/messages"].Post.Responses,
-		"recover Slack Message": document.Paths["/api/v1/slack/conversations/{conversation}/messages/{sequence}/recover"].Post.Responses,
+		"open Conversation": document.Paths["/api/v1/conversations"].Post.Responses,
+		"append Message":    document.Paths["/api/v1/conversations/{conversation}/messages"].Post.Responses,
 	} {
 		if got := responses["503"].Ref; got != "#/components/responses/Unavailable" {
 			t.Errorf("%s 503 response = %q, want unavailable contract", operation, got)
@@ -300,7 +299,6 @@ func TestOpenAPIListOperationsDeclareTheirQueryCapabilities(t *testing.T) {
 		"listIncidentAlertEvents": paged,
 		"listInvestigations":      append(slices.Clone(paged), "InvestigationIncidentFilter"),
 		"listConversations":       append(slices.Clone(paged), "ConversationSearch", "ConversationSort", "ConversationIncidentFilter"),
-		"listConversationTurns":   paged,
 	}
 
 	for pathName, path := range document.Paths {
@@ -460,12 +458,14 @@ func TestOpenAPITypesEveryInvestigationResult(t *testing.T) {
 		t.Fatalf("parse the canonical OpenAPI document: %v", err)
 	}
 
-	investigation := document.Components.Schemas["Investigation"]
-	for _, name := range []string{"Investigation", "ConversationTurn"} {
-		got := document.Components.Schemas[name].Properties["status"].Enum
-		if !slices.Equal(got, []string{"queued", "running", "concluded", "failed", "cancelled"}) {
-			t.Errorf("%s lifecycle statuses = %v", name, got)
+	for _, retired := range []string{"ConversationTurn", "ConversationTurnPage"} {
+		if _, present := document.Components.Schemas[retired]; present {
+			t.Errorf("retired schema %s remains documented", retired)
 		}
+	}
+	investigation := document.Components.Schemas["Investigation"]
+	if got := investigation.Properties["status"].Enum; !slices.Equal(got, []string{"queued", "running", "concluded", "failed", "cancelled"}) {
+		t.Errorf("Investigation lifecycle statuses = %v", got)
 	}
 	for _, retired := range []string{"integrationId", "spend"} {
 		if _, present := investigation.Properties[retired]; present {
@@ -501,14 +501,21 @@ func TestOpenAPITypesEveryInvestigationResult(t *testing.T) {
 		if !present || !isBoolean || closed {
 			t.Errorf("%s must exist and reject undeclared fields", name)
 		}
+		if slices.Contains(schema.Required, "runRefs") {
+			t.Errorf("%s must not require historical integer citations", name)
+		}
+		evidence := schema.Properties["evidenceRefs"]
+		if evidence.Items == nil || evidence.Items.Ref != "#/components/schemas/EvidenceRef" || slices.Contains(schema.Required, "evidenceRefs") {
+			t.Errorf("%s must declare optional typed evidenceRefs", name)
+		}
 	}
 	for name, fields := range map[string][]string{
-		"Impact":         {"summary", "runRefs"},
-		"ActionProposal": {"title", "rationale", "verification", "runRefs"},
+		"Impact":         {"summary"},
+		"ActionProposal": {"title", "rationale", "verification"},
 	} {
 		schema := document.Components.Schemas[name]
-		if len(schema.Properties) != len(fields) || len(schema.Required) != len(fields) {
-			t.Errorf("%s fields = %v, want %v", name, schema.Required, fields)
+		if len(schema.Properties) != len(fields)+2 || len(schema.Required) != len(fields) {
+			t.Errorf("%s must require %v and allow optional evidenceRefs", name, fields)
 			continue
 		}
 		for _, field := range fields {
@@ -518,8 +525,8 @@ func TestOpenAPITypesEveryInvestigationResult(t *testing.T) {
 		}
 	}
 	finding := document.Components.Schemas["Finding"]
-	if len(finding.Properties) != 5 || len(finding.Required) != 4 {
-		t.Errorf("Finding fields = %v, want statement, kind, mechanism, runRefs and optional evidenceRefs", finding.Required)
+	if len(finding.Properties) != 5 || len(finding.Required) != 2 {
+		t.Errorf("Finding fields = %v, want statement and kind with optional mechanism and citation fields", finding.Required)
 	}
 	for _, field := range []string{"statement", "kind", "mechanism", "runRefs", "evidenceRefs"} {
 		if _, present := finding.Properties[field]; !present {
@@ -532,50 +539,39 @@ func TestOpenAPITypesEveryInvestigationResult(t *testing.T) {
 		}
 	}
 	request := document.Components.Schemas["OpenInvestigationRequest"]
-	if !slices.Equal(request.Required, []string{"incidentId"}) || len(request.Properties) != 1 {
-		t.Errorf("direct Investigation creation is not incident-only: %+v", request)
+	if len(request.OneOf) != 2 || !slices.Equal(request.OneOf[0].Required, []string{"incidentId"}) ||
+		!slices.Equal(request.OneOf[1].Required, []string{"question"}) {
+		t.Errorf("direct Investigation creation must accept an Incident or a question: %+v", request.OneOf)
+	}
+	if request.Properties["conversationId"].Ref != "#/components/schemas/UUID" {
+		t.Error("direct Investigation creation omits the optional Conversation link")
 	}
 }
 
-func TestOpenAPIDiscriminatesEveryShippedInvestigationEvent(t *testing.T) {
+func TestOpenAPIUsesOneExecutionSnapshotForBothStreams(t *testing.T) {
 	t.Parallel()
 
 	contents, err := os.ReadFile("../../api/openapi.yaml")
 	if err != nil {
-		t.Fatalf("read the canonical OpenAPI document: %v", err)
+		t.Fatal(err)
 	}
 	var document openAPIDocument
-	if err = yaml.Unmarshal(contents, &document); err != nil {
-		t.Fatalf("parse the canonical OpenAPI document: %v", err)
+	if err := yaml.Unmarshal(contents, &document); err != nil {
+		t.Fatal(err)
 	}
-
-	event := document.Components.Schemas["InvestigationEvent"]
-	if len(event.OneOf) != 8 {
-		t.Fatalf("InvestigationEvent has %d variants, want seven active events and one fallback", len(event.OneOf))
-	}
-	for _, name := range []string{
-		"StartedInvestigationEvent", "ProgressInvestigationEvent", "ToolStartedInvestigationEvent",
-		"ToolCompletedInvestigationEvent", "ConcludedInvestigationEvent",
-		"FailedInvestigationEvent", "CancelledInvestigationEvent", "UnknownInvestigationEvent",
+	for _, path := range []string{
+		"/api/v1/investigations/{investigation}/events",
+		"/api/v1/conversations/{conversation}/executions/{execution}/events",
 	} {
-		found := false
-		for _, variant := range event.OneOf {
-			found = found || variant.Ref == "#/components/schemas/"+name
+		operation := document.Paths[path].Get
+		if operation == nil || operation.Responses["200"].Ref != "#/components/responses/ExecutionSnapshotStream" {
+			t.Errorf("%s does not use the shared snapshot response", path)
 		}
-		if !found {
-			t.Errorf("InvestigationEvent is missing %s", name)
-		}
-		variant := document.Components.Schemas[name]
-		for _, field := range []string{
-			"schemaVersion", "organizationId", "investigationId", "sequence", "at", "type", "payload",
-		} {
-			if _, present := variant.Properties[field]; !present {
-				t.Errorf("%s omits shipped envelope field %s", name, field)
-			}
-			if !slices.Contains(variant.Required, field) {
-				t.Errorf("%s does not require shipped envelope field %s", name, field)
-			}
-		}
+	}
+	snapshot := document.Components.Schemas["ExecutionSnapshot"]
+	if !slices.Contains(snapshot.Required, "status") || !slices.Contains(snapshot.Required, "tools") ||
+		snapshot.AdditionalProperties != false {
+		t.Fatal("snapshot schema does not enforce the public projection")
 	}
 }
 

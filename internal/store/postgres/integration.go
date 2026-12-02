@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -32,103 +34,96 @@ const integrationColumns = `integration_id, provider, name, configuration,
 
 func (p *Database) CreateIntegration(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
-	wanted integrations.NewIntegration,
+	request integrations.NewIntegration,
 ) (integrations.Integration, error) {
-	return audited(ctx, p, principal, organization, audit.ActionIntegrationCreated,
-		func(ctx context.Context, transaction pgx.Tx) (
-			integrations.Integration, audit.Target, audit.Detail, error,
-		) {
-			configuration, err := json.Marshal(orEmptyConfiguration(wanted.Configuration))
-			if err != nil {
-				return integrations.Integration{}, audit.Target{}, nil,
-					fmt.Errorf("encoding configuration: %w", err)
-			}
+	if principal.Organization() != organization {
+		return integrations.Integration{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return integrations.Integration{}, err
+	}
+	var result integrations.Integration
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		queries := p.queries.WithTx(transaction)
+		configuration, err := json.Marshal(orEmptyConfiguration(request.Configuration))
+		if err != nil {
+			return fmt.Errorf("encoding configuration: %w", err)
+		}
 
-			var status *string
-			verified := false
-			grants := []string{}
-			if wanted.Verification != nil {
-				value := wanted.Verification.Status.String()
-				status = &value
-				verified = wanted.Verification.Status == integrations.StatusVerified
-				if verified {
-					grants = orEmptyGrants(wanted.Verification.Grants)
-				}
-			}
-
-			row := transaction.QueryRow(ctx, `
-				INSERT INTO integration (integration_id, org_id, provider, name,
-				                         configuration, relay_id, webhook_secret_digest,
-				                         credential_sealed, verification_status, verified_at,
-				                         verification_grants)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-				        CASE WHEN $10 THEN now() END, $11)
-				RETURNING `+integrationColumns,
-				identityOrNew(wanted.ID), organization, wanted.Provider, wanted.Name,
-				configuration, nullableUUID(wanted.RelayID), wanted.WebhookSecretDigest,
-				wanted.CredentialSealed, status, verified, grants)
-
-			created, err := scanIntegration(row, organization.String())
-			switch {
-			case isForeignKeyViolation(err):
-				return integrations.Integration{}, audit.Target{}, nil, integrations.ErrCrossTenant
-			case err != nil:
-				return integrations.Integration{}, audit.Target{}, nil,
-					fmt.Errorf("creating an integration: %w", err)
-			}
-			if wanted.Installation != nil {
-				if err := recordInstallation(ctx, transaction, organization, created.ID,
-					created.Provider, *wanted.Installation); err != nil {
-					return integrations.Integration{}, audit.Target{}, nil, err
-				}
-				installed := *wanted.Installation
-				created.Installation = &installed
-			}
-
-			return created,
-				audit.Target{Kind: audit.TargetIntegration, ID: created.ID.String()},
-				audit.Detail{
-					"name":     created.Name,
-					"provider": created.Provider,
-				}, nil
+		var status pgtype.Text
+		verified := request.Verification != nil && request.Verification.Status == integrations.StatusVerified
+		grants := []string{}
+		if request.Verification != nil {
+			status = pgtype.Text{String: request.Verification.Status.String(), Valid: true}
+			grants = verificationGrants(*request.Verification)
+		}
+		row, err := queries.CreateIntegration(ctx, dbgen2.CreateIntegrationParams{
+			IntegrationID: identityOrNew(request.ID), OrgID: organization,
+			Provider: string(request.Provider), Name: request.Name, Configuration: configuration,
+			RelayID:             pgtype.UUID{Bytes: request.RelayID, Valid: request.RelayID != uuid.Nil},
+			WebhookSecretDigest: request.WebhookSecretDigest, CredentialSealed: request.CredentialSealed,
+			VerificationStatus: status, Verified: verified, VerificationGrants: grants,
 		})
+		switch {
+		case isForeignKeyViolation(err):
+			return integrations.ErrCrossTenant
+		case err != nil:
+			return fmt.Errorf("creating an integration: %w", err)
+		}
+		created, err := integrationFromRow(row, nil)
+		if err != nil {
+			return fmt.Errorf("creating an integration: %w", err)
+		}
+		if request.Installation != nil {
+			params, err := integrationInstallationParams(organization, created.ID, created.Provider, *request.Installation)
+			if err != nil {
+				return err
+			}
+			if err := installationError(queries.CreateIntegrationInstallation(ctx, params)); err != nil {
+				return err
+			}
+			installed := *request.Installation
+			created.Installation = &installed
+		}
+
+		result = created
+		return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationCreated,
+			audit.Target{Kind: audit.TargetIntegration, ID: created.ID.String()}, audit.Detail{
+				"name":     created.Name,
+				"provider": created.Provider,
+			})
+	})
+	if err != nil {
+		return integrations.Integration{}, err
+	}
+	return result, nil
 }
 
-func (p *Database) IntegrationByID(ctx context.Context, id uuid.UUID,
-) (integrations.Integration, error) {
-
-	var organization uuid.UUID
-	row := p.pool.QueryRow(ctx, `
-			SELECT org_id, `+integrationColumns+`
-			  FROM integration
-			 WHERE integration_id = $1`, id)
-	found, err := scanIntegrationWithOrganization(row, &organization)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return integrations.Integration{}, integrations.ErrUnknown
+func (p *Database) IntegrationByID(ctx context.Context, id uuid.UUID) (integrations.Integration, error) {
+	row, err := p.queries.IntegrationByID(ctx, id)
+	found, err := resolveIntegration(row.Integration, row.Installation, err)
+	if errors.Is(err, integrations.ErrUnknown) {
+		return integrations.Integration{}, err
 	}
 	if err != nil {
 		return integrations.Integration{}, fmt.Errorf("resolving an integration: %w", err)
 	}
-	found.OrgID = organization.String()
 	return found, nil
 }
 
 func (p *Database) Integration(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
 ) (integrations.Integration, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return integrations.Integration{}, err
 	}
-
-	row := pool.QueryRow(ctx, `
-		SELECT `+integrationColumns+`
-		  FROM integration
-		 WHERE integration_id = $1 AND org_id = $2`,
-		id, organization)
-	found, err := scanIntegration(row, organization.String())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return integrations.Integration{}, integrations.ErrUnknown
+	row, err := p.queries.IntegrationByOrganization(ctx, dbgen2.IntegrationByOrganizationParams{
+		OrgID: organization, IntegrationID: id,
+	})
+	found, err := resolveIntegration(row.Integration, row.Installation, err)
+	if errors.Is(err, integrations.ErrUnknown) {
+		return integrations.Integration{}, err
 	}
 	if err != nil {
 		return integrations.Integration{}, fmt.Errorf("reading an integration: %w", err)
@@ -143,7 +138,7 @@ func (p *Database) QueryIntegrations(
 	if principal.Organization() != organization {
 		return integrations.List{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return integrations.List{}, err
 	}
@@ -210,7 +205,7 @@ func (p *Database) QueryIntegrations(
 
 	list := integrations.List{Integrations: make([]integrations.Integration, 0, limit)}
 	for rows.Next() {
-		integration, scanErr := scanIntegration(rows, organization.String())
+		integration, scanErr := scanIntegration(rows, organization)
 		if scanErr != nil {
 			return integrations.List{}, scanErr
 		}
@@ -231,145 +226,122 @@ func (p *Database) UpdateIntegration(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	id uuid.UUID, update integrations.IntegrationUpdate,
 ) (integrations.Integration, error) {
-	return audited(ctx, p, principal, organization, audit.ActionIntegrationRevised,
-		func(ctx context.Context, transaction pgx.Tx) (
-			integrations.Integration, audit.Target, audit.Detail, error,
-		) {
-			integration, err := scanIntegration(transaction.QueryRow(ctx,
-				`SELECT `+integrationColumns+` FROM integration WHERE integration_id = $1 AND org_id = $2 FOR UPDATE`, id, organization), organization.String())
-			if errors.Is(err, pgx.ErrNoRows) {
-				return integrations.Integration{}, audit.Target{}, nil, integrations.ErrUnknown
-			}
+	if principal.Organization() != organization {
+		return integrations.Integration{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return integrations.Integration{}, err
+	}
+	var result integrations.Integration
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		queries := p.queries.WithTx(transaction)
+		integration, err := lockIntegration(ctx, queries, organization, id)
+		if err != nil {
+			return err
+		}
+		configurationChanged := update.Configuration != nil && !reflect.DeepEqual(integration.Configuration, update.Configuration)
+		if configurationChanged && len(integration.CredentialSealed) > 0 {
+			return integrations.ErrCredentialRequired
+		}
+		var configuration []byte
+		if update.Configuration != nil {
+			configuration, err = json.Marshal(update.Configuration)
 			if err != nil {
-				return integrations.Integration{}, audit.Target{}, nil, err
+				return fmt.Errorf("encoding configuration: %w", err)
 			}
-			if integration.Disconnected {
-				return integrations.Integration{}, audit.Target{}, nil, integrations.ErrDisconnected
-			}
-			configurationChanged := update.Configuration != nil && !reflect.DeepEqual(integration.Configuration, update.Configuration)
-			if configurationChanged && len(integration.CredentialSealed) > 0 {
-				return integrations.Integration{}, audit.Target{}, nil, integrations.ErrCredentialRequired
-			}
-			var configuration []byte
-			if update.Configuration != nil {
-				configuration, err = json.Marshal(update.Configuration)
-				if err != nil {
-					return integrations.Integration{}, audit.Target{}, nil,
-						fmt.Errorf("encoding configuration: %w", err)
-				}
-			}
-			row := transaction.QueryRow(ctx, `
-				UPDATE integration
-				   SET name          = coalesce($3, name),
-				       configuration = coalesce($4, configuration),
-				       verification_status = CASE WHEN $5 THEN NULL ELSE verification_status END,
-				       verified_at = CASE WHEN $5 THEN NULL ELSE verified_at END,
-				       verification_grants = CASE WHEN $5 THEN '{}'::text[] ELSE verification_grants END
-				 WHERE integration_id = $1 AND org_id = $2
-				RETURNING `+integrationColumns,
-				id, organization, update.Name, configuration, configurationChanged)
-
-			updated, err := scanIntegration(row, organization.String())
-			switch {
-			case errors.Is(err, pgx.ErrNoRows):
-				return integrations.Integration{}, audit.Target{}, nil, integrations.ErrUnknown
-			case err != nil:
-				return integrations.Integration{}, audit.Target{}, nil,
-					fmt.Errorf("updating an integration: %w", err)
-			}
-			return updated,
-				audit.Target{Kind: audit.TargetIntegration, ID: id.String()},
-				audit.Detail{
-					"nameChanged":          integration.Name != updated.Name,
-					"configurationChanged": !reflect.DeepEqual(integration.Configuration, updated.Configuration),
-				}, nil
+		}
+		row, err := queries.UpdateIntegration(ctx, dbgen2.UpdateIntegrationParams{
+			OrgID: organization, IntegrationID: id, Name: optionalIntegrationName(update.Name),
+			Configuration: configuration, ConfigurationChanged: configurationChanged,
 		})
+		updated, err := resolveIntegration(row.Integration, row.Installation, err)
+		switch {
+		case errors.Is(err, integrations.ErrUnknown):
+			return err
+		case err != nil:
+			return fmt.Errorf("updating an integration: %w", err)
+		}
+		result = updated
+		return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationRevised,
+			audit.Target{Kind: audit.TargetIntegration, ID: id.String()}, audit.Detail{
+				"nameChanged":          integration.Name != updated.Name,
+				"configurationChanged": !reflect.DeepEqual(integration.Configuration, updated.Configuration),
+			})
+	})
+	if err != nil {
+		return integrations.Integration{}, err
+	}
+	return result, nil
 }
 
 func (p *Database) DisconnectIntegration(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID, id uuid.UUID,
 ) error {
-	_, err := audited(ctx, p, principal, organization, audit.ActionIntegrationDeleted,
-		func(ctx context.Context, transaction pgx.Tx) (struct{}, audit.Target, audit.Detail, error) {
-			var disconnected bool
-			err := transaction.QueryRow(ctx, `
-				SELECT disconnected FROM integration
-				WHERE integration_id = $1 AND org_id = $2 FOR UPDATE`, id, organization).Scan(&disconnected)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return struct{}{}, audit.Target{}, nil, integrations.ErrUnknown
-			}
-			if err != nil {
-				return struct{}{}, audit.Target{}, nil, err
-			}
-			target := audit.Target{Kind: audit.TargetIntegration, ID: id.String()}
-			if disconnected {
-				return struct{}{}, target, audit.Detail{"alreadyDisconnected": true}, nil
-			}
-			if _, err = transaction.Exec(ctx, `
-				UPDATE integration SET disconnected = true,
-				credential_sealed = NULL, webhook_secret_digest = NULL, verification_status = NULL,
-				verified_at = NULL, verification_grants = '{}'::text[]
-				WHERE integration_id = $1 AND org_id = $2`, id, organization); err != nil {
-				return struct{}{}, audit.Target{}, nil, err
-			}
-			if _, err = transaction.Exec(ctx, `
-				DELETE FROM integration_installation
-				WHERE integration_id = $1 AND org_id = $2`, id, organization); err != nil {
-				return struct{}{}, audit.Target{}, nil, err
-			}
-			if _, err = transaction.Exec(ctx, `
-				UPDATE relay_job
-				SET status = CASE WHEN status = 0 THEN 4 ELSE status END,
-				terminal_at = CASE WHEN status = 0 THEN now() ELSE terminal_at END,
-				cancel_requested_at = coalesce(cancel_requested_at, now())
-				WHERE integration_id = $1 AND org_id = $2 AND status IN (0, 1)`, id, organization); err != nil {
-				return struct{}{}, audit.Target{}, nil, err
-			}
-			if _, err = transaction.Exec(ctx, `
-				UPDATE slack_message_work
-				SET status = 4, lease_owner = '', lease_expires_at = NULL,
-				failure_class = 'integration-disconnected', failure_message = 'the integration is disconnected', updated_at = now()
-				WHERE integration_id = $1 AND org_id = $2 AND status IN (1, 2, 3)`, id, organization); err != nil {
-				return struct{}{}, audit.Target{}, nil, err
-			}
-			if _, err = transaction.Exec(ctx, `
-				UPDATE slack_reply reply
-				SET status = 4, lease_owner = NULL, leased_until = NULL, note = 'the integration is disconnected', updated_at = now()
-				FROM slack_conversation conversation WHERE reply.org_id = $2 AND conversation.org_id = reply.org_id
-				AND conversation.conversation_id = reply.conversation_id AND conversation.integration_id = $1 AND reply.status IN (1, 2)`, id, organization); err != nil {
-				return struct{}{}, audit.Target{}, nil, err
-			}
-			return struct{}{}, target, audit.Detail{"disconnected": true}, nil
-		})
-	return err
+	if principal.Organization() != organization {
+		return ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		queries := p.queries.WithTx(transaction)
+		params := dbgen2.LockIntegrationForDisconnectParams{OrgID: organization, IntegrationID: id}
+		disconnected, err := queries.LockIntegrationForDisconnect(ctx, params)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return integrations.ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		target := audit.Target{Kind: audit.TargetIntegration, ID: id.String()}
+		if disconnected {
+			return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationDeleted,
+				target, audit.Detail{"alreadyDisconnected": true})
+		}
+		if err := queries.MarkIntegrationDisconnected(ctx, dbgen2.MarkIntegrationDisconnectedParams(params)); err != nil {
+			return err
+		}
+		if err := queries.DeleteIntegrationInstallation(ctx, dbgen2.DeleteIntegrationInstallationParams(params)); err != nil {
+			return err
+		}
+		if err := queries.CancelIntegrationRelayJobs(ctx, dbgen2.CancelIntegrationRelayJobsParams(params)); err != nil {
+			return err
+		}
+		if err := queries.FailDisconnectedSlackReplies(ctx, dbgen2.FailDisconnectedSlackRepliesParams(params)); err != nil {
+			return err
+		}
+		return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationDeleted,
+			target, audit.Detail{"disconnected": true})
+	})
 }
 
 func (p *Database) RotateIntegrationWebhookSecret(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	id uuid.UUID, digest []byte,
 ) error {
-	_, err := audited(ctx, p, principal, organization, audit.ActionIntegrationSecretRotated,
-		func(ctx context.Context, transaction pgx.Tx) (struct{}, audit.Target, audit.Detail, error) {
-			tag, err := transaction.Exec(ctx, `
-				UPDATE integration
-				   SET webhook_secret_digest = $3
-				 WHERE integration_id = $1
-				   AND org_id = $2
-				   AND NOT disconnected
-				   AND webhook_secret_digest IS NOT NULL`,
-				id, organization, digest)
-			if err != nil {
-				return struct{}{}, audit.Target{}, nil,
-					fmt.Errorf("rotating a webhook secret: %w", err)
-			}
-			if tag.RowsAffected() == 0 {
-				return struct{}{}, audit.Target{}, nil, integrations.ErrUnknown
-			}
-			return struct{}{},
-				audit.Target{Kind: audit.TargetIntegration, ID: id.String()},
-				audit.Detail{"effect": "the previous webhook secret stopped working; there is no overlap window"}, nil
+	if principal.Organization() != organization {
+		return ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		queries := p.queries.WithTx(transaction)
+		changed, err := queries.RotateIntegrationWebhookSecret(ctx, dbgen2.RotateIntegrationWebhookSecretParams{
+			OrgID: organization, IntegrationID: id, WebhookSecretDigest: digest,
 		})
-	return err
+		if err != nil {
+			return fmt.Errorf("rotating a webhook secret: %w", err)
+		}
+		if changed == 0 {
+			return integrations.ErrUnknown
+		}
+		return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationSecretRotated,
+			audit.Target{Kind: audit.TargetIntegration, ID: id.String()}, audit.Detail{"effect": "the previous webhook secret stopped working; there is no overlap window"})
+	})
 }
 
 func (p *Database) ReplaceIntegrationCredential(
@@ -378,57 +350,59 @@ func (p *Database) ReplaceIntegrationCredential(
 	verification integrations.Verification, installed *integrations.Installation,
 ) (integrations.Integration, error) {
 	id := expectedIntegration.ID
-	return audited(ctx, p, principal, organization, audit.ActionIntegrationCredentialReplaced,
-		func(ctx context.Context, transaction pgx.Tx) (
-			integrations.Integration, audit.Target, audit.Detail, error,
-		) {
-			var configuration []byte
-			var err error
-			if update.Configuration != nil {
-				if configuration, err = json.Marshal(update.Configuration); err != nil {
-					return integrations.Integration{}, audit.Target{}, nil,
-						fmt.Errorf("encoding configuration: %w", err)
-				}
+	if principal.Organization() != organization {
+		return integrations.Integration{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return integrations.Integration{}, err
+	}
+	var result integrations.Integration
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		queries := p.queries.WithTx(transaction)
+		var configuration []byte
+		var err error
+		if update.Configuration != nil {
+			if configuration, err = json.Marshal(update.Configuration); err != nil {
+				return fmt.Errorf("encoding configuration: %w", err)
 			}
-			if err := checkExpectedIntegration(ctx, transaction, organization, expectedIntegration); err != nil {
-				return integrations.Integration{}, audit.Target{}, nil, err
-			}
-			grants := verificationGrants(verification)
-			row := transaction.QueryRow(ctx, `
-				UPDATE integration
-				   SET name                = coalesce($3, name),
-				       configuration       = coalesce($4, configuration),
-				       credential_sealed   = $5,
-				       verification_status = $6,
-				       verified_at         = CASE WHEN $6 = 'verified' THEN now() ELSE verified_at END,
-				       verification_grants = $7
-				 WHERE integration_id = $1
-				   AND org_id = $2
-				RETURNING `+integrationColumns,
-				id, organization, update.Name, configuration, sealed,
-				verification.Status.String(), grants)
-
-			replaced, err := scanIntegration(row, organization.String())
-			switch {
-			case errors.Is(err, pgx.ErrNoRows):
-				return integrations.Integration{}, audit.Target{}, nil, integrations.ErrUnknown
-			case err != nil:
-				return integrations.Integration{}, audit.Target{}, nil,
-					fmt.Errorf("replacing a credential: %w", err)
-			}
-
-			if installed != nil {
-				if err := recordInstallationIn(ctx, transaction, organization, id,
-					replaced.Provider, *installed); err != nil {
-					return integrations.Integration{}, audit.Target{}, nil, err
-				}
-				copy := *installed
-				replaced.Installation = &copy
-			}
-			return replaced,
-				audit.Target{Kind: audit.TargetIntegration, ID: id.String()},
-				audit.Detail{"status": replaced.Status.String(), "note": verification.Note}, nil
+		}
+		if err := checkExpectedIntegration(ctx, queries, organization, expectedIntegration); err != nil {
+			return err
+		}
+		row, err := queries.ReplaceIntegrationCredential(ctx, dbgen2.ReplaceIntegrationCredentialParams{
+			OrgID: organization, IntegrationID: id, Name: optionalIntegrationName(update.Name),
+			Configuration: configuration, CredentialSealed: sealed,
+			VerificationStatus: pgtype.Text{String: verification.Status.String(), Valid: true},
+			VerificationGrants: verificationGrants(verification),
 		})
+		replaced, err := resolveIntegration(row.Integration, row.Installation, err)
+		switch {
+		case errors.Is(err, integrations.ErrUnknown):
+			return err
+		case err != nil:
+			return fmt.Errorf("replacing a credential: %w", err)
+		}
+
+		if installed != nil {
+			params, err := integrationInstallationParams(organization, id, replaced.Provider, *installed)
+			if err != nil {
+				return err
+			}
+			if err := installationError(queries.ReplaceIntegrationInstallation(ctx, dbgen2.ReplaceIntegrationInstallationParams(params))); err != nil {
+				return err
+			}
+			copy := *installed
+			replaced.Installation = &copy
+		}
+		result = replaced
+		return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationCredentialReplaced,
+			audit.Target{Kind: audit.TargetIntegration, ID: id.String()}, audit.Detail{"status": replaced.Status.String(), "note": verification.Note})
+	})
+	if err != nil {
+		return integrations.Integration{}, err
+	}
+	return result, nil
 }
 
 func (p *Database) RecordIntegrationVerification(
@@ -436,35 +410,39 @@ func (p *Database) RecordIntegrationVerification(
 	expectedIntegration integrations.Integration, verification integrations.Verification,
 ) (integrations.Integration, error) {
 	id := expectedIntegration.ID
-	return audited(ctx, p, principal, organization, audit.ActionIntegrationVerified,
-		func(ctx context.Context, transaction pgx.Tx) (
-			integrations.Integration, audit.Target, audit.Detail, error,
-		) {
-			if err := checkExpectedIntegration(ctx, transaction, organization, expectedIntegration); err != nil {
-				return integrations.Integration{}, audit.Target{}, nil, err
-			}
-			grants := verificationGrants(verification)
-			row := transaction.QueryRow(ctx, `
-				UPDATE integration
-				   SET verification_status = $3,
-				       verified_at = CASE WHEN $3 = 'verified' THEN now() ELSE verified_at END,
-				       verification_grants = $4
-				 WHERE integration_id = $1 AND org_id = $2
-				RETURNING `+integrationColumns,
-				id, organization, verification.Status.String(), grants)
-
-			verified, err := scanIntegration(row, organization.String())
-			if errors.Is(err, pgx.ErrNoRows) {
-				return integrations.Integration{}, audit.Target{}, nil, integrations.ErrUnknown
-			}
-			if err != nil {
-				return integrations.Integration{}, audit.Target{}, nil,
-					fmt.Errorf("recording a verification: %w", err)
-			}
-			return verified,
-				audit.Target{Kind: audit.TargetIntegration, ID: id.String()},
-				audit.Detail{"status": verified.Status.String(), "note": verification.Note}, nil
+	if principal.Organization() != organization {
+		return integrations.Integration{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return integrations.Integration{}, err
+	}
+	var result integrations.Integration
+	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		queries := p.queries.WithTx(transaction)
+		if err := checkExpectedIntegration(ctx, queries, organization, expectedIntegration); err != nil {
+			return err
+		}
+		row, err := queries.RecordIntegrationVerification(ctx, dbgen2.RecordIntegrationVerificationParams{
+			OrgID: organization, IntegrationID: id,
+			VerificationStatus: pgtype.Text{String: verification.Status.String(), Valid: true},
+			VerificationGrants: verificationGrants(verification),
 		})
+		verified, err := resolveIntegration(row.Integration, row.Installation, err)
+		if errors.Is(err, integrations.ErrUnknown) {
+			return err
+		}
+		if err != nil {
+			return fmt.Errorf("recording a verification: %w", err)
+		}
+		result = verified
+		return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationVerified,
+			audit.Target{Kind: audit.TargetIntegration, ID: id.String()}, audit.Detail{"status": verified.Status.String(), "note": verification.Note})
+	})
+	if err != nil {
+		return integrations.Integration{}, err
+	}
+	return result, nil
 }
 
 func (p *Database) IntegrationRelayStatus(
@@ -473,36 +451,27 @@ func (p *Database) IntegrationRelayStatus(
 	if relayID == uuid.Nil {
 		return integrations.RelayStatus{}, nil
 	}
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return integrations.RelayStatus{}, err
 	}
-
-	var (
-		capabilities []byte
-		lastSeen     *time.Time
-		sessionEnded *time.Time
-		revoked      *time.Time
-	)
-	err = pool.QueryRow(ctx, `
-		SELECT capabilities, last_seen_at, session_ended_at, revoked_at
-		  FROM relay_registration
-		 WHERE org_id = $1 AND registration_id = $2`,
-		organization, relayID).
-		Scan(&capabilities, &lastSeen, &sessionEnded, &revoked)
+	row, err := p.queries.IntegrationRelayStatus(ctx, dbgen2.IntegrationRelayStatusParams{
+		OrgID: organization, RegistrationID: relayID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return integrations.RelayStatus{}, nil
 	}
 	if err != nil {
 		return integrations.RelayStatus{}, fmt.Errorf("reading a relay's status: %w", err)
 	}
-
+	if err := checkFiniteTimestamps(row.LastSeenAt, row.SessionEndedAt, row.RevokedAt); err != nil {
+		return integrations.RelayStatus{}, fmt.Errorf("reading a relay's status: %w", err)
+	}
 	status := integrations.RelayStatus{Bound: true}
-	if names, decodeErr := decodeCapabilityNames(capabilities); decodeErr == nil {
+	if names, decodeErr := decodeCapabilityNames(row.Capabilities); decodeErr == nil {
 		status.Capabilities = names
 	}
-	status.Connected = revoked == nil && sessionEnded == nil && lastSeen != nil &&
-		time.Since(*lastSeen) <= LivenessAllowance
+	status.Connected = !row.RevokedAt.Valid && !row.SessionEndedAt.Valid && row.LastSeenAt.Valid &&
+		time.Since(row.LastSeenAt.Time) <= LivenessAllowance
 	return status, nil
 }
 
@@ -530,18 +499,12 @@ func decodeCapabilityNames(raw []byte) ([]string, error) {
 func (p *Database) LastAcceptedDelivery(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
 ) (time.Time, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return time.Time{}, err
 	}
-
-	var last time.Time
-	err = pool.QueryRow(ctx, `
-		SELECT received_at
-		  FROM webhook_delivery
-		 WHERE integration_id = $1 AND org_id = $2
-		 ORDER BY received_at DESC
-		 LIMIT 1`, id, organization).Scan(&last)
+	last, err := p.queries.LastAcceptedDelivery(ctx, dbgen2.LastAcceptedDeliveryParams{
+		OrgID: organization, IntegrationID: id,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}
@@ -551,73 +514,63 @@ func (p *Database) LastAcceptedDelivery(
 	return last, nil
 }
 
-type nullableIntegration struct {
-	configuration []byte
-	relay         *uuid.UUID
-	status        *string
-	verifiedAt    *time.Time
-	installation  []byte
-}
-
-func (n *nullableIntegration) destinations(found *integrations.Integration) []any {
-	return []any{
-		&found.ID, &found.Provider, &found.Name, &n.configuration,
-		&found.WebhookSecretDigest, &found.CredentialSealed, &n.relay, &n.status,
-		&n.verifiedAt, &found.VerificationGrants, &found.Disconnected, &found.CreatedAt,
-		&n.installation,
-	}
-}
-
-func scanIntegration(row scanned, organization string) (integrations.Integration, error) {
-	found := integrations.Integration{OrgID: organization}
-	var nullable nullableIntegration
-	if err := row.Scan(nullable.destinations(&found)...); err != nil {
+func scanIntegration(row pgx.Row, organization uuid.UUID) (integrations.Integration, error) {
+	found := dbgen2.Integration{OrgID: organization}
+	var installation []byte
+	if err := row.Scan(
+		&found.IntegrationID, &found.Provider, &found.Name, &found.Configuration,
+		&found.WebhookSecretDigest, &found.CredentialSealed, &found.RelayID, &found.VerificationStatus,
+		&found.VerifiedAt, &found.VerificationGrants, &found.Disconnected, &found.CreatedAt, &installation,
+	); err != nil {
 		return integrations.Integration{}, err
 	}
-	return finishIntegration(found, nullable)
+	return integrationFromRow(found, installation)
 }
 
-func scanIntegrationWithOrganization(row scanned, organization *uuid.UUID,
-) (integrations.Integration, error) {
-	var (
-		found    integrations.Integration
-		nullable nullableIntegration
-	)
-	if err := row.Scan(append([]any{organization}, nullable.destinations(&found)...)...); err != nil {
+func resolveIntegration(row dbgen2.Integration, installation []byte, err error) (integrations.Integration, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return integrations.Integration{}, integrations.ErrUnknown
+	}
+	if err != nil {
 		return integrations.Integration{}, err
 	}
-	return finishIntegration(found, nullable)
+	return integrationFromRow(row, installation)
 }
 
-func finishIntegration(
-	found integrations.Integration, nullable nullableIntegration,
-) (integrations.Integration, error) {
-	if nullable.relay != nil {
-		found.RelayID = *nullable.relay
+func integrationFromRow(row dbgen2.Integration, installation []byte) (integrations.Integration, error) {
+	if err := checkFiniteTimestamps(row.VerifiedAt); err != nil {
+		return integrations.Integration{}, fmt.Errorf("reading Integration verification time: %w", err)
 	}
-	if nullable.status != nil {
-		found.Status = integrations.Status(*nullable.status)
+	found := integrations.Integration{
+		ID: row.IntegrationID, OrgID: row.OrgID.String(), Provider: integrations.Provider(row.Provider),
+		Name: row.Name, WebhookSecretDigest: row.WebhookSecretDigest, CredentialSealed: row.CredentialSealed,
+		RelayID: uuid.UUID(row.RelayID.Bytes), Status: integrations.Status(row.VerificationStatus.String),
+		VerifiedAt: row.VerifiedAt.Time, VerificationGrants: row.VerificationGrants,
+		Disconnected: row.Disconnected, CreatedAt: row.CreatedAt,
 	}
-	if nullable.verifiedAt != nil {
-		found.VerifiedAt = *nullable.verifiedAt
-	}
-	if len(nullable.installation) > 0 {
+	if len(installation) > 0 {
 		var installed integrations.Installation
-		if err := json.Unmarshal(nullable.installation, &installed); err != nil {
+		if err := json.Unmarshal(installation, &installed); err != nil {
 			return integrations.Integration{}, fmt.Errorf("decoding integration installation: %w", err)
 		}
 		found.Installation = &installed
 	}
-	if len(nullable.configuration) > 0 {
-		if err := json.Unmarshal(nullable.configuration, &found.Configuration); err != nil {
-			return integrations.Integration{},
-				fmt.Errorf("decoding integration configuration: %w", err)
+	if len(row.Configuration) > 0 {
+		if err := json.Unmarshal(row.Configuration, &found.Configuration); err != nil {
+			return integrations.Integration{}, fmt.Errorf("decoding integration configuration: %w", err)
 		}
 	}
 	if found.Configuration == nil {
 		found.Configuration = map[string]any{}
 	}
 	return found, nil
+}
+
+func optionalIntegrationName(name *string) pgtype.Text {
+	if name == nil {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: *name, Valid: true}
 }
 
 func orEmptyConfiguration(configuration map[string]any) map[string]any {
@@ -628,10 +581,10 @@ func orEmptyConfiguration(configuration map[string]any) map[string]any {
 }
 
 func verificationGrants(verification integrations.Verification) []string {
-	if verification.Status != integrations.StatusVerified {
+	if verification.Status != integrations.StatusVerified || verification.Grants == nil {
 		return []string{}
 	}
-	return orEmptyGrants(verification.Grants)
+	return verification.Grants
 }
 
 func identityOrNew(id uuid.UUID) uuid.UUID {
@@ -661,18 +614,25 @@ func (p *Database) RecordCredentialUnseal(
 	})
 }
 
-// Lock the checked access settings until the mutation and its audit record commit.
-func checkExpectedIntegration(ctx context.Context, transaction pgx.Tx, organization uuid.UUID, expectedIntegration integrations.Integration) error {
-	integration, err := scanIntegration(transaction.QueryRow(ctx,
-		`SELECT `+integrationColumns+` FROM integration WHERE integration_id = $1 AND org_id = $2 FOR UPDATE`, expectedIntegration.ID, organization), organization.String())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return integrations.ErrUnknown
-	}
+func lockIntegration(ctx context.Context, queries *dbgen2.Queries, organization, id uuid.UUID) (integrations.Integration, error) {
+	row, err := queries.LockIntegration(ctx, dbgen2.LockIntegrationParams{
+		OrgID: organization, IntegrationID: id,
+	})
+	integration, err := resolveIntegration(row.Integration, row.Installation, err)
 	if err != nil {
-		return err
+		return integrations.Integration{}, err
 	}
 	if integration.Disconnected {
-		return integrations.ErrDisconnected
+		return integrations.Integration{}, integrations.ErrDisconnected
+	}
+	return integration, nil
+}
+
+// Lock the checked access settings until the mutation and its audit record commit.
+func checkExpectedIntegration(ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID, expectedIntegration integrations.Integration) error {
+	integration, err := lockIntegration(ctx, queries, organization, expectedIntegration.ID)
+	if err != nil {
+		return err
 	}
 	if integration.Status != expectedIntegration.Status || !integration.VerifiedAt.Equal(expectedIntegration.VerifiedAt) ||
 		!reflect.DeepEqual(integration.VerificationGrants, expectedIntegration.VerificationGrants) ||
@@ -687,10 +647,10 @@ func checkExpectedIntegration(ctx context.Context, transaction pgx.Tx, organizat
 }
 
 // Serialize database admission with Disconnect without retaining locks during provider calls.
-func lockActiveIntegration(ctx context.Context, transaction pgx.Tx, organization, id uuid.UUID) error {
-	var disconnected bool
-	err := transaction.QueryRow(ctx, `SELECT disconnected FROM integration
-		WHERE org_id = $1 AND integration_id = $2 FOR SHARE`, organization, id).Scan(&disconnected)
+func (p *Database) lockActiveIntegration(ctx context.Context, transaction pgx.Tx, organization, id uuid.UUID) error {
+	disconnected, err := p.queries.WithTx(transaction).LockActiveIntegration(ctx, dbgen2.LockActiveIntegrationParams{
+		OrgID: organization, IntegrationID: id,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return integrations.ErrUnknown
 	}

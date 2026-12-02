@@ -4,71 +4,78 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
-	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var _ conversation.Store = (*Database)(nil)
-
-const conversationColumns = `conversation_id, incident_id, source, subject,
-	       created_by, created_at, last_activity_at`
 
 func (p *Database) OpenConversation(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	wanted conversation.NewConversation,
 ) (conversation.Conversation, error) {
-	return audited(ctx, p, principal, organization, audit.ActionConversationOpened,
-		func(ctx context.Context, transaction pgx.Tx) (
-			conversation.Conversation, audit.Target, audit.Detail, error,
-		) {
-			row := transaction.QueryRow(ctx, `
-				INSERT INTO conversation (conversation_id, org_id, incident_id, source,
-				                          subject, created_by)
-				VALUES ($1, $2, $3, $4, $5, $6)
-				RETURNING `+conversationColumns,
-				uuid.New(), organization, nullableUUID(wanted.IncidentID),
-				string(wanted.Source), wanted.Subject, wanted.CreatedBy)
-
-			opened, err := scanConversation(row)
-			if err != nil {
-				if isForeignKeyViolation(err) {
-					return conversation.Conversation{}, audit.Target{}, nil,
-						conversation.ErrIncidentUnknown
-				}
-				return conversation.Conversation{}, audit.Target{}, nil,
-					fmt.Errorf("opening a conversation: %w", err)
-			}
-			return opened,
-				audit.Target{Kind: audit.TargetConversation, ID: opened.ID.String()},
-				audit.Detail{"subject": opened.Subject}, nil
-		})
-}
-
-func (p *Database) conversationByID(
-	ctx context.Context, organization uuid.UUID, id uuid.UUID,
-) (conversation.Conversation, error) {
-	pool, err := p.poolForOrganization(organization)
+	if principal.Organization() != organization {
+		return conversation.Conversation{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return conversation.Conversation{}, err
 	}
-	row := pool.QueryRow(ctx, `
-		SELECT `+conversationColumns+`
-		  FROM conversation
-		 WHERE conversation_id = $1 AND org_id = $2`, id, organization)
-	found, err := scanConversation(row)
+	var result conversation.Conversation
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		opened, err := queries.OpenConversation(ctx, dbgen2.OpenConversationParams{
+			ConversationID: uuid.New(),
+			OrgID:          organization,
+			IncidentID:     pgtype.UUID{Bytes: wanted.IncidentID, Valid: wanted.IncidentID != uuid.Nil},
+			Source:         string(wanted.Source),
+			Title:          wanted.Title,
+			CreatedBy:      wanted.CreatedBy,
+		})
+		if isForeignKeyViolation(err) {
+			return conversation.ErrIncidentUnknown
+		}
+		if err != nil {
+			return fmt.Errorf("opening a conversation: %w", err)
+		}
+		result = conversationFromRow(dbgen2.WebConversationRow(opened))
+		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationOpened,
+			audit.Target{Kind: audit.TargetConversation, ID: result.ID.String()}, nil)
+	})
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	return result, nil
+}
+
+func (p *Database) WebConversation(ctx context.Context, org, id uuid.UUID) (conversation.Conversation, error) {
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+		return conversation.Conversation{}, err
+	}
+	found, err := p.queries.WebConversation(ctx, dbgen2.WebConversationParams{
+		OrgID: org, ConversationID: id,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return conversation.Conversation{}, conversation.ErrUnknown
 	}
 	if err != nil {
 		return conversation.Conversation{}, fmt.Errorf("reading a conversation: %w", err)
 	}
-	return found, nil
+	return conversationFromRow(found), nil
+}
+
+func conversationFromRow(row dbgen2.WebConversationRow) conversation.Conversation {
+	return conversation.Conversation{
+		ID: row.ConversationID, IncidentID: uuid.UUID(row.IncidentID.Bytes),
+		Source: conversation.Source(row.Source), Title: row.Title, CreatedBy: row.CreatedBy,
+		CreatedAt: row.CreatedAt, LastActivityAt: row.LastActivityAt,
+	}
 }
 
 func (p *Database) QueryConversations(
@@ -78,7 +85,7 @@ func (p *Database) QueryConversations(
 	if principal.Organization() != organization {
 		return conversation.List{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return conversation.List{}, err
 	}
@@ -112,7 +119,7 @@ func (p *Database) QueryConversations(
 	}
 	if page.Search != "" {
 		arguments = append(arguments, "%"+page.Search+"%")
-		narrowing += fmt.Sprintf(" AND subject ILIKE $%d", len(arguments))
+		narrowing += fmt.Sprintf(" AND title ILIKE $%d", len(arguments))
 	}
 	if page.Incident != uuid.Nil {
 		arguments = append(arguments, page.Incident)
@@ -123,9 +130,10 @@ func (p *Database) QueryConversations(
 		direction = "DESC"
 	}
 	rows, err := pool.Query(ctx, fmt.Sprintf(`
-		SELECT `+conversationColumns+`
+		SELECT conversation_id, incident_id, source, title,
+		       created_by, created_at, last_activity_at
 		  FROM conversation
-		 WHERE org_id = $1`+narrowing+`
+		 WHERE org_id = $1 AND source = 'web' AND deleted_at IS NULL`+narrowing+`
 		 ORDER BY last_activity_at %s, conversation_id %s
 		 LIMIT $2`, direction, direction), arguments...)
 	if err != nil {
@@ -154,510 +162,204 @@ func (p *Database) QueryConversations(
 	return list, nil
 }
 
-func (p *Database) ConversationDetail(
-	ctx context.Context, organization uuid.UUID, id uuid.UUID, messages int,
-) (conversation.Detail, error) {
-	found, err := p.conversationByID(ctx, organization, id)
+func (p *Database) DeleteConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID) error {
+	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
+		return ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
-		return conversation.Detail{}, err
+		return err
 	}
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
-		return conversation.Detail{}, err
-	}
-
-	said, err := conversationMessages(ctx, pool, organization, id, messages)
-	if err != nil {
-		return conversation.Detail{}, err
-	}
-
-	turns, err := readConversationTurns(ctx, pool, organization, id, defaultPageSize, "")
-	if err != nil {
-		return conversation.Detail{}, err
-	}
-	return conversation.Detail{Conversation: found, Messages: said, Turns: turns.Turns, TurnsNext: turns.Next}, nil
-}
-
-func conversationMessages(
-	ctx context.Context,
-	queries querier,
-	organization uuid.UUID,
-	id uuid.UUID, limit int,
-) ([]conversation.Message, error) {
-	if limit <= 0 {
-		limit = defaultPageSize
-	}
-	rows, err := queries.Query(ctx, `
-		SELECT sequence, role, author_id, author_name, text, source_reference,
-		       investigation_id, created_at, window_from, window_until
-		  FROM (SELECT sequence, role, author_id, author_name, text, source_reference,
-		               investigation_id, created_at, window_from, window_until
-		          FROM conversation_message
-		         WHERE org_id = $1 AND conversation_id = $2
-		         ORDER BY sequence DESC
-		         LIMIT $3) newest
-		 ORDER BY sequence`, organization, id, limit)
-	if err != nil {
-		return nil, fmt.Errorf("reading a conversation's messages: %w", err)
-	}
-	defer rows.Close()
-
-	said := make([]conversation.Message, 0, limit)
-	for rows.Next() {
-		message, scanErr := scanMessage(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		said = append(said, message)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading a conversation's messages: %w", err)
-	}
-	return said, nil
-}
-
-type acceptedMessage struct {
-	message conversation.Message
-	turn    conversation.Turn
-	opened  bool
-}
-
-func (p *Database) AppendMessageAndOpenTurn(
-	ctx context.Context, principal authz.Principal, organization uuid.UUID,
-	id uuid.UUID, said conversation.NewMessage, lead time.Duration, maxPending int,
-) (conversation.Message, conversation.Turn, bool, error) {
-
-	accepted, err := audited(ctx, p, principal, organization, audit.ActionConversationMessage,
-		func(ctx context.Context, transaction pgx.Tx) (
-			acceptedMessage, audit.Target, audit.Detail, error,
-		) {
-			if err := validateAuthenticatedAppend(ctx, transaction, organization, id); err != nil {
-				return acceptedMessage{}, audit.Target{}, nil, err
-			}
-			if err := reserveWaitingInvestigations(ctx, transaction, organization, maxPending, 1); err != nil {
-				if errors.Is(err, ErrInvestigationCapacity) {
-					return acceptedMessage{}, audit.Target{}, nil, conversation.ErrQueueFull
-				}
-				return acceptedMessage{}, audit.Target{}, nil, err
-			}
-			written, err := appendMessage(ctx, transaction, organization, id, said, lead)
-			if err != nil {
-				return acceptedMessage{}, audit.Target{}, nil, err
-			}
-			turn, opened, err := openTurn(ctx, transaction, organization, id, lead)
-			if err != nil {
-				return acceptedMessage{}, audit.Target{}, nil, err
-			}
-			return acceptedMessage{message: written, turn: turn, opened: opened},
-				audit.Target{Kind: audit.TargetConversation, ID: id.String()},
-				audit.Detail{"sequence": written.Sequence}, nil
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		_, err := queries.LockWebConversation(ctx, dbgen2.LockWebConversationParams{
+			OrgID: org, ConversationID: id,
 		})
-	return accepted.message, accepted.turn, accepted.opened, err
+		if errors.Is(err, pgx.ErrNoRows) {
+			return conversation.ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		executions, err := queries.ListRevocableConversationExecutions(ctx, dbgen2.ListRevocableConversationExecutionsParams{
+			OrgID: org, ConversationID: id,
+		})
+		if err != nil {
+			return err
+		}
+		for _, executionID := range executions {
+			if _, _, err := revokeAgentExecution(ctx, queries, org, id, executionID, uuid.Nil); err != nil {
+				return err
+			}
+		}
+		if err := queries.DeleteConversationCheckpoints(ctx, dbgen2.DeleteConversationCheckpointsParams{
+			OrgID: org, ConversationID: id,
+		}); err != nil {
+			return err
+		}
+		if err := queries.ClearConversationPendingInput(ctx, dbgen2.ClearConversationPendingInputParams{
+			OrgID: org, ConversationID: id,
+		}); err != nil {
+			return err
+		}
+		// Execution and Tool Run foreign keys retain the Message identities.
+		if err := queries.RedactConversationMessages(ctx, dbgen2.RedactConversationMessagesParams{
+			OrgID: org, ConversationID: id,
+		}); err != nil {
+			return err
+		}
+		if err := queries.SoftDeleteConversation(ctx, dbgen2.SoftDeleteConversationParams{
+			OrgID: org, ConversationID: id,
+		}); err != nil {
+			return err
+		}
+		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationDeleted,
+			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
+	})
 }
 
-func validateAuthenticatedAppend(
-	ctx context.Context, transaction pgx.Tx, organization, id uuid.UUID,
+func (p *Database) RenameConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID, title string) (conversation.Conversation, error) {
+	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
+		return conversation.Conversation{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(org)
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	var result conversation.Conversation
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		found, err := queries.RenameConversation(ctx, dbgen2.RenameConversationParams{
+			OrgID: org, ConversationID: id, Title: title,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return conversation.ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		result = conversationFromRow(dbgen2.WebConversationRow(found))
+		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationRenamed,
+			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
+	})
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	return result, nil
+}
+
+func (p *Database) setChatFallbackTitle(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, sequence int64) (string, error) {
+	queries := p.queries.WithTx(tx)
+	text, err := queries.ChatFallbackMessage(ctx, dbgen2.ChatFallbackMessageParams{
+		OrgID: org, ConversationID: id, MessageSequence: sequence,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	fallback := conversation.CleanAutomaticTitle(text)
+	if fallback == "" {
+		fallback = "New conversation"
+	}
+	return fallback, queries.SetAutomaticChatTitle(ctx, dbgen2.SetAutomaticChatTitleParams{
+		OrgID: org, ConversationID: id, Title: fallback,
+	})
+}
+
+func (p *Database) ChatTitleIsCurrent(ctx context.Context, org, id uuid.UUID, fallback string) (bool, error) {
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+		return false, err
+	}
+	return p.queries.ChatTitleIsCurrent(ctx, dbgen2.ChatTitleIsCurrentParams{
+		OrgID: org, ConversationID: id, Fallback: fallback,
+	})
+}
+
+func (p *Database) SetAutomaticChatTitle(ctx context.Context, org, id uuid.UUID, fallback, title string) error {
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+		return err
+	}
+	return p.queries.SetAutomaticChatTitle(ctx, dbgen2.SetAutomaticChatTitleParams{
+		OrgID: org, ConversationID: id, Fallback: fallback, Title: title,
+	})
+}
+
+func insertConversationMessage(
+	ctx context.Context, queries *dbgen2.Queries, organization, id uuid.UUID,
+	input conversation.NewMessage, window conversation.Window, clientMessageID *uuid.UUID, providerMessageID string,
+) (conversation.Message, error) {
+	var clientID pgtype.UUID
+	if clientMessageID != nil {
+		clientID = pgtype.UUID{Bytes: *clientMessageID, Valid: true}
+	}
+	row, err := queries.InsertConversationMessage(ctx, dbgen2.InsertConversationMessageParams{
+		OrgID: organization, ConversationID: id, Role: int16(input.Role),
+		AuthorID: input.AuthorID, AuthorName: input.AuthorName, Text: input.Text,
+		WindowFrom:      pgtype.Timestamptz{Time: window.From, Valid: true},
+		WindowUntil:     pgtype.Timestamptz{Time: window.Until, Valid: true},
+		ClientMessageID: clientID, ProviderMessageID: providerMessageID,
+	})
+	if err != nil {
+		return conversation.Message{}, fmt.Errorf("appending a Message: %w", err)
+	}
+	if err := queries.TouchConversation(ctx, dbgen2.TouchConversationParams{
+		OrgID: organization, ConversationID: id,
+	}); err != nil {
+		return conversation.Message{}, fmt.Errorf("stamping a Conversation: %w", err)
+	}
+	return conversationMessageFromRow(dbgen2.AcceptedConversationMessageRow(row)), nil
+}
+
+func conversationMessageFromRow(row dbgen2.AcceptedConversationMessageRow) conversation.Message {
+	return conversation.Message{
+		Sequence: row.Sequence, Role: conversation.Role(row.Role), AuthorID: row.AuthorID, AuthorName: row.AuthorName,
+		Text: row.Text, SourceReference: row.SourceReference, InvestigationID: uuid.UUID(row.InvestigationID.Bytes),
+		CreatedAt: row.CreatedAt, WindowFrom: row.WindowFrom, WindowUntil: row.WindowUntil,
+	}
+}
+
+func (p *Database) lockConversation(
+	ctx context.Context, tx pgx.Tx, organization uuid.UUID, id uuid.UUID,
 ) error {
-	var source conversation.Source
-	err := transaction.QueryRow(ctx, `
-		SELECT source
-		  FROM conversation
-		 WHERE conversation_id = $1 AND org_id = $2`, id, organization).Scan(&source)
+	_, err := p.queries.WithTx(tx).LockConversation(ctx, dbgen2.LockConversationParams{
+		OrgID: organization, ConversationID: id,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return conversation.ErrUnknown
 	}
 	if err != nil {
-		return fmt.Errorf("validating an authenticated append: %w", err)
-	}
-	if source != conversation.SourceWeb {
-		return conversation.ErrSourceMismatch
-	}
-	return nil
-}
-
-func appendMessage(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	id uuid.UUID, said conversation.NewMessage, lead time.Duration,
-) (conversation.Message, error) {
-	if said.Role == conversation.RoleUser {
-		if err := reserveQueuedMessage(ctx, transaction, organization); err != nil {
-			return conversation.Message{}, err
-		}
-	}
-	if err := lockConversation(ctx, transaction, organization, id); err != nil {
-		return conversation.Message{}, err
-	}
-	window, err := acceptedWindow(ctx, transaction, organization, id, said.Window, lead)
-	if err != nil {
-		return conversation.Message{}, err
-	}
-	row := transaction.QueryRow(ctx, `
-		INSERT INTO conversation_message (conversation_id, org_id, sequence, role,
-		                                  author_id, author_name, text, window_from, window_until)
-		SELECT $1, $2,
-		       coalesce((SELECT max(sequence) FROM conversation_message
-		                  WHERE org_id = $2 AND conversation_id = $1), 0) + 1,
-		       $3, $4, $5, $6, $7, $8
-		RETURNING sequence, role, author_id, author_name, text, source_reference,
-		          investigation_id, created_at, window_from, window_until`,
-		id, organization, int16(said.Role),
-		said.AuthorID, said.AuthorName, said.Text, window.From, window.Until)
-	written, err := scanMessage(row)
-	if err != nil {
-		return conversation.Message{}, fmt.Errorf("appending a message: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE conversation SET last_activity_at = now()
-		 WHERE conversation_id = $1 AND org_id = $2`, id, organization); err != nil {
-		return conversation.Message{}, fmt.Errorf("stamping a conversation: %w", err)
-	}
-	return written, nil
-}
-
-func (p *Database) OpenNextConversationTurn(
-	ctx context.Context, organization uuid.UUID, id uuid.UUID,
-	lead time.Duration, maxPending int,
-) (bool, error) {
-	pool, err := p.poolForOrganization(organization)
-	if err != nil {
-		return false, err
-	}
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin: %w", err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	if err = reserveWaitingInvestigations(ctx, transaction, organization, maxPending, 1); err != nil {
-		if errors.Is(err, ErrInvestigationCapacity) {
-			return false, conversation.ErrQueueFull
-		}
-		return false, err
-	}
-	_, opened, err := openTurn(ctx, transaction, organization, id, lead)
-	if err != nil || !opened {
-		return false, err
-	}
-	if err = transaction.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit: %w", err)
-	}
-	return true, nil
-}
-
-func (p *Database) OpenQueuedConversationTurn(
-	ctx context.Context, lead time.Duration, maxPending int,
-) (bool, error) {
-	transaction, err := p.pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin: %w", err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-
-	var organization uuid.UUID
-	var conversationID uuid.UUID
-	err = transaction.QueryRow(ctx, `
-		SELECT conversation.org_id, conversation.conversation_id
-		  FROM conversation
-		  JOIN conversation_message message
-		    ON message.org_id = conversation.org_id
-		   AND message.conversation_id = conversation.conversation_id
-		   AND message.investigation_id IS NULL AND message.role = 1
-		 WHERE NOT EXISTS (
-		       SELECT 1 FROM investigation
-		        WHERE investigation.org_id = conversation.org_id
-		          AND investigation.conversation_id = conversation.conversation_id
-		          AND investigation.status = 1)
-		   AND ($1 <= 0 OR (
-		       SELECT count(*) FROM investigation waiting
-		        WHERE waiting.org_id = conversation.org_id
-		          AND waiting.status = 1 AND waiting.lease_worker = '') < $1)
-		 ORDER BY message.created_at, conversation.conversation_id
-		 LIMIT 1`, maxPending).Scan(&organization, &conversationID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("finding queued Conversation work: %w", err)
-	}
-	if err = reserveWaitingInvestigations(ctx, transaction, organization, maxPending, 1); err != nil {
-		if errors.Is(err, ErrInvestigationCapacity) {
-			return false, nil
-		}
-		return false, err
-	}
-	_, opened, err := openTurn(ctx, transaction, organization, conversationID, lead)
-	if err != nil || !opened {
-		return false, err
-	}
-	if err = transaction.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit: %w", err)
-	}
-	return true, nil
-}
-
-func openTurn(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	id uuid.UUID, lead time.Duration,
-) (conversation.Turn, bool, error) {
-	var (
-		incidentID *uuid.UUID
-		subject    string
-	)
-	if err := transaction.QueryRow(ctx, `
-		SELECT incident_id, subject
-		  FROM conversation
-		 WHERE conversation_id = $1 AND org_id = $2
-		   FOR UPDATE`, id, organization).Scan(&incidentID, &subject); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return conversation.Turn{}, false, conversation.ErrUnknown
-		}
-		return conversation.Turn{}, false, fmt.Errorf("locking a conversation: %w", err)
-	}
-	var running bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM investigation
-		 WHERE org_id = $1 AND conversation_id = $2 AND status = 1)`,
-		organization, id).Scan(&running); err != nil {
-		return conversation.Turn{}, false, fmt.Errorf("checking active turn: %w", err)
-	}
-	if running {
-		return conversation.Turn{}, false, nil
-	}
-
-	lastSequence, err := queuedBatch(ctx, transaction, organization, id)
-	if err != nil {
-		return conversation.Turn{}, false, err
-	}
-	if lastSequence == 0 {
-		return conversation.Turn{}, false, nil
-	}
-
-	var from, until time.Time
-	if err = transaction.QueryRow(ctx, `SELECT window_from, window_until FROM conversation_message
-		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL AND role = 1
-		ORDER BY sequence LIMIT 1`, organization, id).Scan(&from, &until); err != nil {
-		return conversation.Turn{}, false, err
-	}
-
-	investigationID := uuid.New()
-	var (
-		ordinal   int
-		createdAt time.Time
-	)
-	err = transaction.QueryRow(ctx, `
-		INSERT INTO investigation (investigation_id, org_id, incident_id,
-		                           subject, window_from, window_until, conversation_id,
-		                           turn)
-		SELECT $1, $2, $3, $4, $5, $6, $7,
-		       coalesce((SELECT max(turn)
-		                   FROM investigation existing
-		                  WHERE existing.org_id = $2
-		                    AND existing.conversation_id = $7), 0) + 1
-		RETURNING turn, created_at`,
-		investigationID, organization, incidentID, subject, from, until,
-		id).Scan(&ordinal, &createdAt)
-	if err != nil {
-		return conversation.Turn{}, false, fmt.Errorf("opening a turn: %w", err)
-	}
-
-	if _, err := transaction.Exec(ctx, `
-		UPDATE conversation_message
-		   SET investigation_id = $1
-		 WHERE org_id = $2 AND conversation_id = $3 AND investigation_id IS NULL
-		   AND role = 1 AND sequence <= $4`,
-		investigationID, organization, id, lastSequence); err != nil {
-		return conversation.Turn{}, false, fmt.Errorf("attaching queued messages: %w", err)
-	}
-
-	return conversation.Turn{
-		InvestigationID: investigationID,
-		Ordinal:         ordinal,
-		Status:          investigation.StatusRunning.PublicStatus(false),
-		CreatedAt:       createdAt,
-	}, true, nil
-}
-
-func queuedBatch(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	id uuid.UUID,
-) (int64, error) {
-	rows, err := transaction.Query(ctx, `
-		SELECT sequence
-		  FROM conversation_message
-		 WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL
-		   AND role = 1
-		 ORDER BY sequence LIMIT $3`, organization, id, maxQueuedMessages)
-	if err != nil {
-		return 0, fmt.Errorf("reading queued messages: %w", err)
-	}
-	defer rows.Close()
-
-	var lastSequence int64
-	for rows.Next() {
-		if err := rows.Scan(&lastSequence); err != nil {
-			return 0, fmt.Errorf("scanning a queued message: %w", err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("reading queued messages: %w", err)
-	}
-	return lastSequence, nil
-}
-
-func turnWindow(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	incidentID *uuid.UUID, lead time.Duration,
-) (time.Time, time.Time, error) {
-	now := time.Now().UTC()
-	if incidentID == nil {
-		return now.Add(-conversation.QuestionWindow(lead)), now, nil
-	}
-	var (
-		firstSeen time.Time
-		lastSeen  time.Time
-		status    int16
-	)
-	if err := transaction.QueryRow(ctx, `
-		SELECT first_seen_at, last_seen_at, status
-		  FROM incident
-		 WHERE incident_id = $1 AND org_id = $2`,
-		*incidentID, organization).Scan(
-		&firstSeen, &lastSeen, &status); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return now.Add(-lead), now, nil
-		}
-		return time.Time{}, time.Time{}, fmt.Errorf("reading a turn's incident: %w", err)
-	}
-	until := lastSeen
-	if status == 1 {
-		until = now
-	}
-	return firstSeen.Add(-lead), until, nil
-}
-
-func lockConversation(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	id uuid.UUID,
-) error {
-	var found int
-	if err := transaction.QueryRow(ctx, `
-		SELECT 1
-		  FROM conversation
-		 WHERE conversation_id = $1 AND org_id = $2
-		   FOR UPDATE`, id, organization).Scan(&found); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return conversation.ErrUnknown
-		}
 		return fmt.Errorf("locking a conversation: %w", err)
 	}
 	return nil
 }
 
-func boundedRunes(text string, limit int) string {
-	runes := []rune(text)
-	if len(runes) <= limit {
-		return text
-	}
-	return string(runes[:limit])
-}
-
-func scanConversation(row scanned) (conversation.Conversation, error) {
-	var (
-		found      conversation.Conversation
-		incidentID *uuid.UUID
-		source     conversation.Source
-	)
-	if err := row.Scan(&found.ID, &incidentID, &source, &found.Subject,
+func scanConversation(row pgx.Row) (conversation.Conversation, error) {
+	var found dbgen2.WebConversationRow
+	if err := row.Scan(&found.ConversationID, &found.IncidentID, &found.Source, &found.Title,
 		&found.CreatedBy, &found.CreatedAt, &found.LastActivityAt); err != nil {
 		return conversation.Conversation{}, err
 	}
-	found.Source = source
-	if incidentID != nil {
-		found.IncidentID = *incidentID
-	}
-	return found, nil
-}
-
-func scanMessage(row scanned) (conversation.Message, error) {
-	var (
-		message         conversation.Message
-		role            int16
-		investigationID *uuid.UUID
-		from, until     *time.Time
-	)
-	if err := row.Scan(&message.Sequence, &role, &message.AuthorID,
-		&message.AuthorName, &message.Text, &message.SourceReference, &investigationID,
-		&message.CreatedAt, &from, &until); err != nil {
-		return conversation.Message{}, fmt.Errorf("scanning a message: %w", err)
-	}
-	message.Role = conversation.Role(role)
-	if investigationID != nil {
-		message.InvestigationID = *investigationID
-	}
-	if from != nil {
-		message.WindowFrom, message.WindowUntil = *from, *until
-	}
-	return message, nil
+	return conversationFromRow(found), nil
 }
 
 const maxQueuedMessages = 100
 
-func reserveQueuedMessage(ctx context.Context, tx pgx.Tx, organization uuid.UUID) error {
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, organization.String()); err != nil {
-		return fmt.Errorf("locking organization Message capacity: %w", err)
+func lockOrganizationAdmissions(ctx context.Context, queries *dbgen2.Queries, org uuid.UUID) error {
+	if err := queries.LockOrganizationAdmissions(ctx, org); err != nil {
+		return fmt.Errorf("locking Organization work admission: %w", err)
 	}
-	var queued int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM conversation_message
-		WHERE org_id = $1 AND investigation_id IS NULL AND role = 1`, organization).Scan(&queued); err != nil {
+	return nil
+}
+
+func checkConversationQueueCapacity(ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID) error {
+	queued, err := queries.CountQueuedConversationExecutions(ctx, organization)
+	if err != nil {
 		return fmt.Errorf("counting queued Messages: %w", err)
 	}
 	if queued >= maxQueuedMessages {
 		return conversation.ErrQueueFull
 	}
 	return nil
-}
-
-func acceptedWindow(
-	ctx context.Context,
-	tx pgx.Tx,
-	org uuid.UUID,
-	id uuid.UUID,
-	requested *conversation.Window,
-	lead time.Duration,
-) (conversation.Window, error) {
-	if requested != nil {
-		normalized := requested.Normalized()
-		requested = &normalized
-	}
-	if requested != nil && !requested.Valid(time.Now()) {
-		return conversation.Window{}, conversation.ErrInvalidWindow
-	}
-	var from, until *time.Time
-	err := tx.QueryRow(ctx, `SELECT window_from, window_until FROM conversation_message
-		WHERE org_id = $1 AND conversation_id = $2 AND investigation_id IS NULL AND role = 1
-		ORDER BY sequence LIMIT 1`, org, id).Scan(&from, &until)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return conversation.Window{}, err
-	}
-	if from != nil {
-		if requested != nil && (!requested.From.Equal(*from) || !requested.Until.Equal(*until)) {
-			return conversation.Window{}, conversation.ErrWindowConflict
-		}
-		return conversation.Window{From: *from, Until: *until}, nil
-	}
-	if requested != nil {
-		return *requested, nil
-	}
-	var incident *uuid.UUID
-	if err = tx.QueryRow(ctx, `SELECT incident_id FROM conversation WHERE org_id = $1 AND conversation_id = $2`, org, id).Scan(&incident); err != nil {
-		return conversation.Window{}, err
-	}
-	f, u, err := turnWindow(ctx, tx, org, incident, lead)
-	if err != nil {
-		return conversation.Window{}, err
-	}
-	window := (conversation.Window{From: f, Until: u}).Normalized()
-	if !window.Valid(time.Now()) {
-		return conversation.Window{}, conversation.ErrInvalidWindow
-	}
-	return window, nil
 }

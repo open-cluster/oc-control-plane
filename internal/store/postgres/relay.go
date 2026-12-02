@@ -55,7 +55,7 @@ func (p *Database) EnrolRelay(
 	organization uuid.UUID,
 	enrolment RelayEnrolment,
 ) (uuid.UUID, EnrolmentRefusal, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return uuid.Nil, RefusalNone, err
 	}
@@ -180,7 +180,7 @@ func (p *Database) VerifyRelayCredential(
 	registrationID uuid.UUID,
 	credentialDigest []byte,
 ) (bool, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return false, err
 	}

@@ -51,8 +51,7 @@ Redelivery is idempotent, and its source timestamps remain distinct from receipt
 ## Webhook Delivery
 
 One accepted inbound webhook request retained for durable idempotency. It is not an API
-resource or a work lifecycle. Alert effects commit during intake; accepted Slack Messages
-have their own durable processing and recovery lifecycle.
+resource or a work lifecycle. Alert effects and native Slack Chat admission commit during intake.
 
 ## Incident
 
@@ -62,40 +61,43 @@ of its Alert Events is firing.
 
 ## Investigation
 
-One bounded evidence-gathering turn about an Incident or operator question. It progresses
+One bounded evidence-gathering task about an Incident or operator question. It progresses
 from queued to running and terminates as concluded, cancelled, or failed. Running means
-assigned to a worker, including expired execution awaiting failure recovery. Assessment
-certainty and human-input requirements are separate outcomes. It never resumes; a
-follow-up opens another immutable Investigation.
+assigned to a worker, including expired execution awaiting recovery. AgentScope can
+resume unfinished execution. A new Investigation can reference a Conversation and owns
+its execution and checkpoint. Completed reports remain immutable.
 
 ## Conversation
 
-The multi-turn context a User talks to. Its immutable Source is `web` or `slack`. It
-contains ordered Messages and the immutable Investigations those Messages opened. Prior
-cited Findings provide continuity without copying raw source payloads or private model
-reasoning.
+The durable history of a Chat. Its immutable Source is `web` or `slack`. It contains
+ordered visible Messages. Web and Slack Chat each use their Conversation checkpoint across replies.
+Slack Conversations belong to a verified Provider Installation and its originating thread.
+Slack delivery tracks the posted message and retries independently of Chat reasoning.
 
 ## Message
 
 One ordered entry in a Conversation. Its role is `user` or `assistant`; the Conversation
-Source determines how a user Message is attributed. Messages assigned to an Investigation
-are the authoritative request for that turn.
+Source determines how a user Message is attributed. A user Message admits one Chat execution.
+Slack author IDs identify participants in Slack.
 
 ## Finding
 
 A factual statement established by an Investigation and supported by Tool Run references.
-Findings use cause, contributing_factor, observation, or ruled_out. Causal Findings state
-the mechanism that produced impact.
+New Findings use `cause`, `contributing_factor`, or `observation`. Causal Findings state
+the mechanism that produced impact. A hypothesis can be ruled out, supported, or unresolved.
+Historical Findings can still use `ruled_out`.
 
 ## Tool Run
 
-One attempted Tool execution, successful or failed. Its one-based ordinal is the citation
-used within its Investigation. It records Integration, purpose, arguments, bounded window,
-outcome, truncation, summary, and source identifiers.
+One attempted Tool execution with a stable UUID allocated before dispatch. Agent executions
+own their Tool Runs. Existing Investigation runs retain their one-based citation ordinals.
+A completed Tool Run records Integration, purpose, arguments, bounded window, outcome,
+truncation, summary, and source identifiers.
 
 ## Action Proposal
 
-A recommendation with a title, rationale, verification procedure, and supporting Tool Runs.
+A recommendation with a title, rationale, and verification procedure. Cite supporting Tool Runs
+when available. A proposed diagnostic read can address missing evidence.
 OpenCluster does not execute it.
 
 ## Relay
@@ -108,10 +110,11 @@ cluster credentials inside the customer boundary.
 
 One durable Relay capability execution. It is leased and fenced so it is neither lost nor
 recorded twice, and it names the Integration and Relay involved.
+Agent execution work links to the owning Tool Run so cancellation stays scoped to that execution.
 
 ## Postmortem
 
 One operator-triggered draft per resolved Incident. It draws from Alert Events,
-Investigation events, Tool Runs, cited Findings, Conversation testimony, resolution state,
+Investigation timelines, Tool Runs, cited Findings, Conversation testimony, resolution state,
 and explicit operator input. It remains draft until reviewed, and missing impact, owners,
 deadlines, or resolution facts read `Needs human input.`

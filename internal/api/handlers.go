@@ -19,7 +19,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
-	webhookslack "github.com/open-cluster/oc-control-plane/internal/webhooks/slack"
 )
 
 const readTimeout = 15 * time.Second
@@ -30,7 +29,6 @@ type Handlers struct {
 	Identity                identity.Handlers
 	Catalog                 integrations.Catalog
 	WebhookTypes            map[integrations.Provider]bool
-	Investigations          *investigation.Runner
 	AgentAvailable          bool
 	StreamContext           context.Context
 	InvestigationWindowLead time.Duration
@@ -116,23 +114,18 @@ func (h Handlers) Routes() []authz.Route {
 		Logger:  h.Logger,
 	}.Routes()...)
 	routes = append(routes, investigation.Handlers{
-		Resolve:       h.Identity.Resolve,
-		Store:         h.Database,
-		Runner:        h.Investigations,
-		StreamContext: h.StreamContext,
-		Logger:        h.Logger,
-		WindowLead:    h.InvestigationWindowLead,
-		MaxPending:    h.MaxWaitingTurns,
+		Resolve:        h.Identity.Resolve,
+		Store:          h.Database,
+		AgentAvailable: h.AgentAvailable,
+		StreamContext:  h.StreamContext,
+		Logger:         h.Logger,
+		WindowLead:     h.InvestigationWindowLead,
+		MaxPending:     h.MaxWaitingTurns,
 	}.Routes()...)
 	routes = append(routes, conversation.Handlers{
-		Store:           h.Database,
-		Logger:          h.Logger,
-		AgentAvailable:  h.AgentAvailable,
-		WindowLead:      h.InvestigationWindowLead,
-		MaxWaitingTurns: h.MaxWaitingTurns,
-	}.Routes()...)
-	routes = append(routes, webhookslack.RecoveryHandlers{
-		Database:       h.Database,
+		Resolve:        h.Identity.Resolve,
+		StreamContext:  h.StreamContext,
+		Store:          h.Database,
 		Logger:         h.Logger,
 		AgentAvailable: h.AgentAvailable,
 	}.Routes()...)

@@ -24,7 +24,7 @@ func (p *Database) RecordSessionConflict(
 	registrationID uuid.UUID,
 	distinctHosts int,
 ) error {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func (p *Database) RecordSessionConflict(
 		return fmt.Errorf("recording a session conflict: registration %s not found", registrationID)
 	}
 
-	if err = writeEvent(ctx, transaction, audit.Event{
+	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
 		Organization: organization.String(),
 		Actor:        audit.System("relay session guard"),
 		Action:       audit.ActionRelaySessionConflictDetected,
@@ -70,7 +70,7 @@ func (p *Database) RecordSessionConflict(
 func (p *Database) SessionConflict(
 	ctx context.Context, organization uuid.UUID, registrationID uuid.UUID,
 ) (SessionConflict, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return SessionConflict{}, err
 	}
@@ -113,7 +113,7 @@ func (p *Database) ClearSessionConflict(
 	if principal.Organization() != organization {
 		return 0, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return 0, err
 	}
@@ -138,7 +138,7 @@ func (p *Database) ClearSessionConflict(
 		return p.explainUnwithdrawn(ctx, organization, registrationID)
 	}
 
-	if err = writeEvent(ctx, transaction, audit.Event{
+	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
 		Organization:  organization.String(),
 		Actor:         principal.Actor(),
 		Action:        audit.ActionRelaySessionConflictCleared,
@@ -162,7 +162,7 @@ func (p *Database) ClearSessionConflict(
 func (p *Database) explainUnwithdrawn(
 	ctx context.Context, organization uuid.UUID, registrationID uuid.UUID,
 ) (ConflictWithdrawal, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return 0, err
 	}

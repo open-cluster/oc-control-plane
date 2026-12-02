@@ -165,6 +165,41 @@ func TestConnectingSlackSealsTheBotTokenAndRecordsTheWorkspace(t *testing.T) {
 	}
 }
 
+func TestSlackInstalledCredentialCanOnlyBeRotatedThroughOAuth(t *testing.T) {
+	vendor := newVendorFake(t, "xoxb-original-fixture")
+	plane := startSlackInstallPlane(t, vendor, "")
+	status, body := connectSlack(t, plane, "the-authorization-code")
+	if status != http.StatusOK {
+		t.Fatalf("installing Slack = %d: %s", status, body)
+	}
+	var installed landedBody
+	decodeInto(t, body, &installed)
+	path := plane.base(surfaceOrg) + "/integrations/" + installed.IntegrationID
+
+	vendor.accept("xoxb-replacement-fixture")
+	status, body = plane.call(t, http.MethodPatch, path, map[string]any{
+		"configuration": map[string]any{"botToken": "xoxb-replacement-fixture"},
+	})
+	if status != http.StatusBadRequest || !strings.Contains(body, "reconnect") {
+		t.Fatalf("pasting a credential for an installed Slack app = %d: %s", status, body)
+	}
+	vendor.accept("xoxb-original-fixture")
+	status, body = plane.call(t, http.MethodPost, path+"/verify", nil)
+	var verified integrationBody
+	decodeInto(t, body, &verified)
+	if status != http.StatusOK || verified.Status != "verified" {
+		t.Fatalf("the rejected replacement changed the credential: %d %s", status, body)
+	}
+
+	vendor.accept("xoxb-rotated-fixture")
+	status, body = connectSlack(t, plane, "the-authorization-code")
+	var rotated landedBody
+	decodeInto(t, body, &rotated)
+	if status != http.StatusOK || rotated.IntegrationID != installed.IntegrationID {
+		t.Fatalf("reconnecting the same Slack installation = %d: %s", status, body)
+	}
+}
+
 func TestTheSlackCallbackIgnoresAnOrganizationInItsQuery(t *testing.T) {
 	vendor := newVendorFake(t, "xoxb-installed-token")
 	plane := startSlackInstallPlane(t, vendor, "")

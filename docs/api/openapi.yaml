@@ -888,14 +888,27 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Unavailable'
       operationId: openInvestigation
       summary: Open investigation
+      description: Queue an independent Investigation for an Incident or question. An optional web Conversation link provides navigation context.
       tags:
         - Investigations
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Required for questions, Conversation links, and custom windows. Reuse the key for identical retries.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
       requestBody:
         content:
           application/json:
@@ -944,8 +957,36 @@ paths:
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getToolRunObservation
+      summary: Inspect an observation by historical ordinal
+      deprecated: true
+      description: Editor and Admin only. This route serves stored historical ordinals. Returns the bounded text prepared for the model and current Integration display information. Legacy unavailable text is null, distinct from an empty string. Preparation does not prove remote provider delivery. Ordinary Investigation detail, lists, and events omit this text.
+      tags:
+        - Investigations
+  /api/v1/tool-runs/{toolRun}/observation:
+    parameters:
+      - $ref: '#/components/parameters/ToolRunID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          $ref: '#/components/responses/ToolRunObservation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: getToolRunObservationByID
       summary: Inspect one retained Tool observation
-      description: Editor and Admin only. Returns the bounded text prepared for the model and current Integration display information. Legacy unavailable text is null, distinct from an empty string. Preparation does not prove remote provider delivery. Ordinary Investigation detail, lists, and events omit this text.
+      description: Editor and Admin only. The Tool Run UUID resolves its owning Investigation. Returns the bounded text prepared for the model and current Integration display information. Legacy unavailable text is null, distinct from an empty string. Preparation does not prove remote provider delivery. Ordinary Investigation detail, lists, and events omit this text.
       tags:
         - Investigations
   /api/v1/investigations/{investigation}/cancel:
@@ -969,7 +1010,6 @@ paths:
   /api/v1/investigations/{investigation}/events:
     parameters:
       - $ref: '#/components/parameters/InvestigationID'
-      - $ref: '#/components/parameters/LastEventID'
     get:
       security:
         - SessionCookie: []
@@ -978,23 +1018,9 @@ paths:
       x-opencluster-idempotency: not-applicable
       responses:
         '200':
-          description: Increasing event identifiers, named events, and comment heartbeats. Last-Event-ID resumes after the named event.
-          headers:
-            X-Accel-Buffering:
-              schema:
-                type: string
-                const: 'no'
-          content:
-            text/event-stream:
-              schema:
-                type: string
-              example: |+
-                id: 1
-                event: started
-                data: {"organizationId":"11111111-1111-4111-8111-111111111111","investigationId":"22222222-2222-4222-8222-222222222222","sequence":1,"at":"2026-10-07T12:00:00Z","schemaVersion":2,"type":"started","payload":{"text":"Reviewing this request and available evidence sources."}}
-
-                : heartbeat
-
+          $ref: '#/components/responses/ExecutionSnapshotStream'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1004,7 +1030,7 @@ paths:
       operationId: streamInvestigationEvents
       summary: Stream investigation events
       description: |
-        OpenCluster periodically checks session validity and access to the Investigation. The stream closes when access ends. After signing in again, reconnect with the last event identifier to resume. The Investigation continues if the connection closes.
+        OpenCluster periodically checks session validity and access to the Investigation. Reconnect to receive the current snapshot. Disconnecting leaves the Investigation running.
       tags:
         - Investigations
   /api/v1/conversations:
@@ -1044,6 +1070,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: openConversation
       summary: Open conversation
+      description: Create an empty web Conversation. An optional Incident association supplies Chat context.
       tags:
         - Conversations
       requestBody:
@@ -1068,9 +1095,47 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getConversation
       summary: Get conversation
+      description: Read Conversation metadata. Use the Messages endpoint for its history.
       tags:
         - Conversations
-  /api/v1/conversations/{conversation}/turns:
+    patch:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '200':
+          $ref: '#/components/responses/ConversationDetail'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: renameConversation
+      summary: Rename conversation
+      tags:
+        - Conversations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenameConversationRequest'
+    delete:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '204':
+          description: Conversation deleted.
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: deleteConversation
+      summary: Delete conversation
+      description: Remove Conversation content and stop its work. Linked independent Investigation reports are retained.
+      tags:
+        - Conversations
+  /api/v1/conversations/{conversation}/messages:
     parameters:
       - $ref: '#/components/parameters/ConversationID'
     get:
@@ -1081,24 +1146,21 @@ paths:
       x-opencluster-idempotency: not-applicable
       responses:
         '200':
-          description: A bounded page of turns.
+          description: A bounded page of Messages.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ConversationTurnPage'
+                $ref: '#/components/schemas/ConversationMessagePage'
         default:
           $ref: '#/components/responses/ErrorResponse'
-      operationId: listConversationTurns
-      summary: List conversation turns
-      description: Returns turns ordered by turn number then Investigation ID, ascending. Cursors are scoped to the Organization, Conversation and ordering. Only limit and cursor are accepted.
+      operationId: listConversationMessages
+      summary: List conversation messages
+      description: Returns visible Messages in ascending sequence order. Use the returned cursor with the same Conversation.
       tags:
         - Conversations
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
-  /api/v1/conversations/{conversation}/messages:
-    parameters:
-      - $ref: '#/components/parameters/ConversationID'
     post:
       security:
         - SessionCookie: []
@@ -1116,12 +1178,15 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Unavailable'
       operationId: appendConversationMessage
       summary: Append conversation message
+      description: Save the user Message and queue a Chat reply. An identical clientMessageId retry returns the original Message and execution identity.
       tags:
         - Conversations
       requestBody:
@@ -1130,6 +1195,101 @@ paths:
             schema:
               $ref: '#/components/schemas/ConversationMessageRequest'
         required: true
+  /api/v1/conversations/{conversation}/executions/{execution}:
+    parameters:
+      - $ref: '#/components/parameters/ConversationID'
+      - $ref: '#/components/parameters/ExecutionID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          $ref: '#/components/responses/ExecutionSnapshot'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: getChatExecution
+      summary: Get Chat execution
+      tags:
+        - Conversations
+  /api/v1/conversations/{conversation}/executions/{execution}/events:
+    parameters:
+      - $ref: '#/components/parameters/ConversationID'
+      - $ref: '#/components/parameters/ExecutionID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          $ref: '#/components/responses/ExecutionSnapshotStream'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: streamChatExecution
+      summary: Stream Chat snapshots
+      description: Reconnect to receive the current snapshot. Disconnecting leaves the execution running.
+      tags:
+        - Conversations
+  /api/v1/conversations/{conversation}/executions/{execution}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ConversationID'
+      - $ref: '#/components/parameters/ExecutionID'
+    post:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '200':
+          $ref: '#/components/responses/ExecutionSnapshot'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: cancelChatExecution
+      summary: Cancel Chat execution
+      description: Return the terminal state. Repeated cancellation preserves any already committed reply.
+      tags:
+        - Conversations
+  /api/v1/conversations/{conversation}/executions/{execution}/input:
+    parameters:
+      - $ref: '#/components/parameters/ConversationID'
+      - $ref: '#/components/parameters/ExecutionID'
+    post:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: occurrence-and-answer
+      responses:
+        '202':
+          description: The answer was durably accepted.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: answerChatExecutionInput
+      summary: Answer a pending Chat question
+      description: Only the original Message author can answer a pending question. Retrying the same occurrence with identical answers returns the original acceptance. A different answer or an obsolete occurrence is rejected. The answer resumes the existing execution and grants no Tool permissions.
+      tags:
+        - Conversations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatInputAnswer'
   /api/v1/incidents/{incident}/postmortem:
     parameters:
       - $ref: '#/components/parameters/IncidentID'
@@ -1271,7 +1431,8 @@ paths:
   /webhooks/v1/slack/events:
     post:
       operationId: receiveSlackEvent
-      summary: Receive slack event
+      summary: Receive a signed Slack event or interaction
+      description: Receive Slack Events as JSON. With Slack Interactivity enabled, the same endpoint receives signed form submissions for Chat questions.
       tags:
         - Webhook Intake
       security:
@@ -1286,44 +1447,32 @@ paths:
             schema:
               type: object
               additionalProperties: true
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required:
+                - payload
+              properties:
+                payload:
+                  type: string
+                  description: JSON-encoded Slack interaction payload.
       responses:
         '200':
-          description: Slack challenge or duplicate accepted.
+          description: Slack challenge or acknowledgement. Modal submissions may include validation feedback.
         '202':
           $ref: '#/components/responses/WebhookAccepted'
         '400':
           $ref: '#/components/responses/WebhookRejected'
         '401':
           $ref: '#/components/responses/WebhookUnauthorized'
+        '404':
+          description: Slack webhook or Interactivity is disabled.
         '413':
           $ref: '#/components/responses/WebhookOversized'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/WebhookUnavailable'
-  /api/v1/slack/conversations/{conversation}/messages/{sequence}/recover:
-    parameters:
-      - $ref: '#/components/parameters/ConversationID'
-      - $ref: '#/components/parameters/MessageSequence'
-    post:
-      security:
-        - SessionCookie: []
-      x-opencluster-access: privileged
-      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
-      x-opencluster-idempotency: not-supported
-      responses:
-        '204':
-          $ref: '#/components/responses/NoContent'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '503':
-          $ref: '#/components/responses/Unavailable'
-        default:
-          $ref: '#/components/responses/ErrorResponse'
-      operationId: recoverSlackMessage
-      summary: Recover terminal Slack message processing
-      tags:
-        - Slack
 components:
   securitySchemes:
     SessionCookie:
@@ -1390,7 +1539,7 @@ components:
       name: search
       in: query
       required: false
-      description: Case-insensitive containment search over the Conversation subject.
+      description: Case-insensitive containment search over the Conversation title.
       schema:
         type: string
         minLength: 1
@@ -1519,14 +1668,12 @@ components:
       required: false
       schema:
         $ref: '#/components/schemas/UUID'
-    LastEventID:
-      name: Last-Event-ID
-      in: header
-      required: false
+    ExecutionID:
+      name: execution
+      in: path
+      required: true
       schema:
-        type: integer
-        format: int64
-        minimum: 0
+        $ref: '#/components/schemas/UUID'
     OAuthCode:
       name: code
       in: query
@@ -1580,6 +1727,12 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/UUID'
+    ToolRunID:
+      name: toolRun
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
     ToolRunOrdinal:
       name: ordinal
       in: path
@@ -1594,13 +1747,6 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/UUID'
-    MessageSequence:
-      name: sequence
-      in: path
-      required: true
-      schema:
-        type: integer
-        minimum: 1
   responses:
     ErrorResponse:
       description: The operation did not complete.
@@ -1803,23 +1949,47 @@ components:
           schema:
             $ref: '#/components/schemas/ConversationList'
     ConversationOpened:
-      description: Conversation opened, with an optional first Message and turn.
+      description: Empty Conversation created.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/ConversationOpened'
+            $ref: '#/components/schemas/Conversation'
     ConversationDetail:
-      description: Conversation with Messages and turns.
+      description: Conversation metadata.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/ConversationDetail'
+            $ref: '#/components/schemas/Conversation'
     ConversationMessageAccepted:
-      description: Message accepted; turn is absent when queued behind an active turn.
+      description: Message and Chat execution accepted.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/MessageAccepted'
+    ExecutionSnapshot:
+      description: Current execution state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ExecutionSnapshot'
+    ExecutionSnapshotStream:
+      description: |
+        Each snapshot event carries a complete ExecutionSnapshot JSON object. Replace the previous snapshot on reconnect without query parameters. The stream ignores Last-Event-ID. Use the committed Message sequence when available. The stream also sends comment heartbeats and closes after sending terminal state or when access ends.
+      headers:
+        X-Accel-Buffering:
+          schema:
+            type: string
+            const: 'no'
+      content:
+        text/event-stream:
+          schema:
+            type: string
+          example: |+
+            event: snapshot
+            data: {"investigationId":"22222222-2222-4222-8222-222222222222","status":"running","tools":[]}
+
+            : keep-alive
+
     Postmortem:
       description: Postmortem.
       content:
@@ -3058,7 +3228,6 @@ components:
       additionalProperties: false
       required:
         - summary
-        - runRefs
       properties:
         summary:
           type: string
@@ -3069,16 +3238,23 @@ components:
             type: integer
             minimum: 1
           uniqueItems: true
+          readOnly: true
+          description: Historical references when present.
+        evidenceRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
+          uniqueItems: true
     Finding:
       type: object
       additionalProperties: false
       required:
         - statement
         - kind
-        - mechanism
-        - runRefs
       anyOf:
-        - properties:
+        - required:
+            - runRefs
+          properties:
             runRefs:
               minItems: 1
         - required:
@@ -3098,6 +3274,7 @@ components:
             - contributing_factor
             - observation
             - ruled_out
+          description: The ruled_out Finding kind appears in historical reports. New reports record ruled-out hypotheses under hypotheses.
         mechanism:
           type: string
           maxLength: 4096
@@ -3107,6 +3284,8 @@ components:
             type: integer
             minimum: 1
           uniqueItems: true
+          readOnly: true
+          description: Historical references when present.
         evidenceRefs:
           type: array
           uniqueItems: true
@@ -3115,10 +3294,20 @@ components:
     EvidenceRef:
       type: object
       additionalProperties: false
-      required:
-        - investigationId
-        - toolRunOrdinal
+      dependentRequired:
+        investigationId:
+          - toolRunOrdinal
+        toolRunOrdinal:
+          - investigationId
+      anyOf:
+        - required:
+            - toolRunId
+        - required:
+            - investigationId
+            - toolRunOrdinal
       properties:
+        toolRunId:
+          $ref: '#/components/schemas/UUID'
         investigationId:
           $ref: '#/components/schemas/UUID'
         toolRunOrdinal:
@@ -3131,7 +3320,6 @@ components:
         - statement
         - status
         - test
-        - runRefs
       properties:
         statement:
           type: string
@@ -3153,6 +3341,13 @@ components:
             type: integer
             minimum: 1
           uniqueItems: true
+          readOnly: true
+          description: Historical references when present.
+        evidenceRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
+          uniqueItems: true
     ActionProposal:
       type: object
       additionalProperties: false
@@ -3160,7 +3355,6 @@ components:
         - title
         - rationale
         - verification
-        - runRefs
       properties:
         title:
           type: string
@@ -3180,22 +3374,29 @@ components:
             type: integer
             minimum: 1
           uniqueItems: true
+          readOnly: true
+          description: Historical references when present.
+        evidenceRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
+          uniqueItems: true
     Limitation:
       type: object
       additionalProperties: false
       required:
-        - type
         - statement
-        - runRefs
       properties:
         type:
           type: string
+          readOnly: true
           enum:
             - missing_telemetry
             - missing_access
             - contradiction
             - unresolved_assumption
             - essential_human_input
+          description: Classification from a historical report when present.
         statement:
           type: string
           minLength: 1
@@ -3206,6 +3407,13 @@ components:
             type: integer
             minimum: 1
           uniqueItems: true
+          readOnly: true
+          description: Historical references when present.
+        evidenceRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
+          uniqueItems: true
         messageSequences:
           type: array
           minItems: 1
@@ -3215,7 +3423,8 @@ components:
             type: integer
             format: int64
             minimum: 1
-          description: Assigned Message sequences not processed because the complete request could not fit the input budget.
+          readOnly: true
+          description: Historical assigned Message sequences retained from reports that exceeded the input budget.
     Investigation:
       type: object
       additionalProperties: false
@@ -3247,6 +3456,14 @@ components:
           type: string
           minLength: 1
           maxLength: 1024
+        conversationId:
+          $ref: '#/components/schemas/UUID'
+        executionId:
+          $ref: '#/components/schemas/UUID'
+          description: Included on admission.
+        eventsUrl:
+          type: string
+          description: Investigation event stream path. Included on admission.
         incidentId:
           $ref: '#/components/schemas/UUID'
         windowFrom:
@@ -3260,7 +3477,7 @@ components:
             - supported_explanation
             - inconclusive
             - answer_only
-          description: Assessment outcome. verified_cause is retained on historical results.
+          description: Assessment outcome. Historical unassessed reports can omit it. verified_cause and answer_only are historical values.
         summary:
           type: string
           minLength: 1
@@ -3283,6 +3500,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Limitation'
+        evidenceUnavailable:
+          type: boolean
+          readOnly: true
+          description: Present with value true on detail responses when a cited Tool Run is no longer available.
         stoppedBy:
           type: string
           enum:
@@ -3338,7 +3559,7 @@ components:
       type: object
       additionalProperties: false
       required:
-        - ordinal
+        - id
         - tool
         - windowFrom
         - windowUntil
@@ -3349,6 +3570,8 @@ components:
         - windowApplied
         - modelClipped
       properties:
+        id:
+          $ref: '#/components/schemas/UUID'
         ordinal:
           type: integer
           minimum: 1
@@ -3406,7 +3629,7 @@ components:
       type: object
       additionalProperties: false
       required:
-        - ordinal
+        - id
         - tool
         - windowFrom
         - windowUntil
@@ -3421,6 +3644,8 @@ components:
             - investigationId
             - observationText
       properties:
+        id:
+          $ref: '#/components/schemas/UUID'
         ordinal:
           type: integer
           minimum: 1
@@ -3498,384 +3723,170 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/ToolRun'
-    StartedInvestigationEvent:
+    ExecutionSnapshot:
       type: object
       additionalProperties: false
       required:
-        - schemaVersion
-        - organizationId
-        - investigationId
-        - sequence
-        - at
-        - type
-        - payload
+        - status
+        - tools
       properties:
-        schemaVersion:
-          type: integer
-          const: 2
-        organizationId:
-          $ref: '#/components/schemas/OrganizationID'
+        executionId:
+          $ref: '#/components/schemas/UUID'
         conversationId:
           $ref: '#/components/schemas/UUID'
         investigationId:
           $ref: '#/components/schemas/UUID'
-        sequence:
-          type: integer
-          format: int64
-          minimum: 1
-        at:
-          $ref: '#/components/schemas/Timestamp'
-        type:
+        status:
           type: string
-          const: started
-        payload:
-          type: object
-          additionalProperties: false
-          properties:
-            text:
-              type: string
-              maxLength: 512
-              description: Initial activity. Optional for previously recorded events.
-    ProgressInvestigationEvent:
-      type: object
-      additionalProperties: false
-      required:
-        - schemaVersion
-        - organizationId
-        - investigationId
-        - sequence
-        - at
-        - type
-        - payload
-      properties:
-        schemaVersion:
-          type: integer
-          const: 2
-        organizationId:
-          $ref: '#/components/schemas/OrganizationID'
-        conversationId:
-          $ref: '#/components/schemas/UUID'
-        investigationId:
-          $ref: '#/components/schemas/UUID'
-        sequence:
-          type: integer
-          format: int64
-          minimum: 1
-        at:
-          $ref: '#/components/schemas/Timestamp'
-        type:
+          enum:
+            - queued
+            - running
+            - needs_input
+            - completed
+            - failed
+            - cancelled
+          description: An expired execution available for another claim appears as queued.
+        draftText:
           type: string
-          const: progress
-        payload:
+          maxLength: 8192
+          description: Provisional Chat text. Replace it on each snapshot.
+        pendingInput:
+          $ref: '#/components/schemas/PendingChatInput'
+          description: Present while awaiting input from the authorized author of the original Chat Message.
+        message:
           type: object
           additionalProperties: false
           required:
+            - sequence
             - text
           properties:
+            sequence:
+              type: integer
+              format: int64
+              minimum: 1
             text:
               type: string
               minLength: 1
-              maxLength: 512
-    ToolStartedInvestigationEvent:
+              maxLength: 8192
+        conclusionUrl:
+          type: string
+          description: Path to the committed Investigation detail.
+        tools:
+          type: array
+          maxItems: 32
+          description: Active Tools first, then newest activity by start or finish time.
+          items:
+            $ref: '#/components/schemas/ExecutionToolActivity'
+    PendingChatInput:
       type: object
       additionalProperties: false
       required:
-        - schemaVersion
-        - organizationId
-        - investigationId
-        - sequence
-        - at
-        - type
-        - payload
+        - occurrenceId
+        - questions
       properties:
-        schemaVersion:
-          type: integer
-          const: 2
-        organizationId:
-          $ref: '#/components/schemas/OrganizationID'
-        conversationId:
+        occurrenceId:
           $ref: '#/components/schemas/UUID'
-        investigationId:
-          $ref: '#/components/schemas/UUID'
-        sequence:
-          type: integer
-          format: int64
-          minimum: 1
-        at:
-          $ref: '#/components/schemas/Timestamp'
-        type:
-          type: string
-          const: tool_started
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - ordinal
-            - tool
-            - integrationId
-            - integration
-            - purpose
-          properties:
-            ordinal:
-              type: integer
-              minimum: 1
-            tool:
-              type: string
-              minLength: 1
-              maxLength: 512
-            integrationId:
-              $ref: '#/components/schemas/UUID'
-            integration:
-              type: string
-              minLength: 1
-              maxLength: 512
-            purpose:
-              type: string
-              minLength: 1
-              maxLength: 512
-    ToolCompletedInvestigationEvent:
+        questions:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - question
+              - header
+              - options
+            properties:
+              question:
+                type: string
+                minLength: 1
+              header:
+                type: string
+                minLength: 1
+                maxLength: 12
+              context:
+                type: string
+              multi_select:
+                type: boolean
+                default: false
+              options:
+                type: array
+                minItems: 2
+                maxItems: 4
+                items:
+                  type: object
+                  additionalProperties: false
+                  required:
+                    - label
+                    - description
+                  properties:
+                    label:
+                      type: string
+                      minLength: 1
+                    description:
+                      type: string
+                      minLength: 1
+                    preview:
+                      type: string
+    ChatInputAnswer:
       type: object
       additionalProperties: false
       required:
-        - schemaVersion
-        - organizationId
-        - investigationId
-        - sequence
-        - at
-        - type
-        - payload
+        - occurrenceId
+        - answers
       properties:
-        schemaVersion:
-          type: integer
-          const: 2
-        organizationId:
-          $ref: '#/components/schemas/OrganizationID'
-        conversationId:
+        occurrenceId:
           $ref: '#/components/schemas/UUID'
-        investigationId:
-          $ref: '#/components/schemas/UUID'
-        sequence:
-          type: integer
-          format: int64
-          minimum: 1
-        at:
-          $ref: '#/components/schemas/Timestamp'
-        type:
-          type: string
-          const: tool_completed
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - ordinal
-            - outcome
-            - durationMs
-            - summary
-            - truncated
-          properties:
-            ordinal:
-              type: integer
-              minimum: 1
-            outcome:
-              type: string
-              enum:
-                - succeeded
-                - failed
-            durationMs:
-              type: integer
-              format: int64
-              minimum: 0
-            summary:
-              type: string
-              minLength: 1
-              maxLength: 512
-            truncated:
-              type: boolean
-    ConcludedInvestigationEvent:
+        answers:
+          type: array
+          minItems: 1
+          maxItems: 4
+          description: Supply one answer per question, using its exact text and option labels. Each answer needs a selection or nonblank free text.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - question
+            properties:
+              question:
+                type: string
+                minLength: 1
+              selected:
+                type: array
+                uniqueItems: true
+                items:
+                  type: string
+              other:
+                type: string
+                maxLength: 8192
+    ExecutionToolActivity:
       type: object
       additionalProperties: false
       required:
-        - schemaVersion
-        - organizationId
-        - investigationId
-        - sequence
-        - at
-        - type
-        - payload
+        - toolRunId
+        - tool
+        - status
+        - startedAt
+        - truncated
       properties:
-        schemaVersion:
-          type: integer
-          const: 2
-        organizationId:
-          $ref: '#/components/schemas/OrganizationID'
-        conversationId:
+        toolRunId:
           $ref: '#/components/schemas/UUID'
-        investigationId:
-          $ref: '#/components/schemas/UUID'
-        sequence:
-          type: integer
-          format: int64
-          minimum: 1
-        at:
-          $ref: '#/components/schemas/Timestamp'
-        type:
+        tool:
           type: string
-          const: concluded
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - status
-            - summary
-          properties:
-            status:
-              type: string
-              enum:
-                - verified_cause
-                - supported_explanation
-                - inconclusive
-                - answer_only
-              description: Assessment outcome. verified_cause is retained on historical events.
-            summary:
-              type: string
-              minLength: 1
-              maxLength: 4096
-    FailedInvestigationEvent:
-      type: object
-      additionalProperties: false
-      required:
-        - schemaVersion
-        - organizationId
-        - investigationId
-        - sequence
-        - at
-        - type
-        - payload
-      properties:
-        schemaVersion:
-          type: integer
-          const: 2
-        organizationId:
-          $ref: '#/components/schemas/OrganizationID'
-        conversationId:
-          $ref: '#/components/schemas/UUID'
-        investigationId:
-          $ref: '#/components/schemas/UUID'
-        sequence:
-          type: integer
-          format: int64
-          minimum: 1
-        at:
-          $ref: '#/components/schemas/Timestamp'
-        type:
+        status:
           type: string
-          const: failed
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - reason
-          properties:
-            reason:
-              type: string
-              minLength: 1
-              maxLength: 1024
-    CancelledInvestigationEvent:
-      type: object
-      additionalProperties: false
-      required:
-        - schemaVersion
-        - organizationId
-        - investigationId
-        - sequence
-        - at
-        - type
-        - payload
-      properties:
-        schemaVersion:
-          type: integer
-          const: 2
-        organizationId:
-          $ref: '#/components/schemas/OrganizationID'
-        conversationId:
-          $ref: '#/components/schemas/UUID'
-        investigationId:
-          $ref: '#/components/schemas/UUID'
-        sequence:
-          type: integer
-          format: int64
-          minimum: 1
-        at:
+          enum:
+            - running
+            - succeeded
+            - failed
+            - interrupted
+        startedAt:
           $ref: '#/components/schemas/Timestamp'
-        type:
-          type: string
-          const: cancelled
-        payload:
-          type: object
-          additionalProperties: false
-          required:
-            - message
-          properties:
-            message:
-              type: string
-              minLength: 1
-              maxLength: 512
-    UnknownInvestigationEvent:
-      type: object
-      additionalProperties: false
-      required:
-        - schemaVersion
-        - organizationId
-        - investigationId
-        - sequence
-        - at
-        - type
-        - payload
-      properties:
-        schemaVersion:
-          type: integer
-          const: 2
-        organizationId:
-          $ref: '#/components/schemas/OrganizationID'
-        conversationId:
-          $ref: '#/components/schemas/UUID'
-        investigationId:
-          $ref: '#/components/schemas/UUID'
-        sequence:
-          type: integer
-          format: int64
-          minimum: 1
-        at:
+        finishedAt:
           $ref: '#/components/schemas/Timestamp'
-        type:
-          type: string
-          minLength: 1
-          maxLength: 128
-          not:
-            enum:
-              - started
-              - progress
-              - tool_started
-              - tool_completed
-              - hypotheses_updated
-              - concluded
-              - failed
-              - cancelled
-        payload:
-          type: object
-          additionalProperties: true
-    InvestigationEvent:
-      oneOf:
-        - $ref: '#/components/schemas/StartedInvestigationEvent'
-        - $ref: '#/components/schemas/ProgressInvestigationEvent'
-        - $ref: '#/components/schemas/ToolStartedInvestigationEvent'
-        - $ref: '#/components/schemas/ToolCompletedInvestigationEvent'
-        - $ref: '#/components/schemas/ConcludedInvestigationEvent'
-        - $ref: '#/components/schemas/FailedInvestigationEvent'
-        - $ref: '#/components/schemas/CancelledInvestigationEvent'
-        - $ref: '#/components/schemas/UnknownInvestigationEvent'
-      discriminator:
-        propertyName: type
+        truncated:
+          type: boolean
     MergeIncidentRequest:
       type: object
       additionalProperties: false
@@ -3892,31 +3903,65 @@ components:
     OpenInvestigationRequest:
       type: object
       additionalProperties: false
-      required:
-        - incidentId
-      properties:
-        incidentId:
-          $ref: '#/components/schemas/UUID'
-    OpenConversationRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - subject
+      oneOf:
+        - required:
+            - incidentId
+        - required:
+            - question
       dependentRequired:
         windowFrom:
           - windowUntil
-          - message
         windowUntil:
           - windowFrom
-          - message
       properties:
         incidentId:
           $ref: '#/components/schemas/UUID'
-        subject:
+        conversationId:
+          $ref: '#/components/schemas/UUID'
+        question:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        windowFrom:
+          $ref: '#/components/schemas/Timestamp'
+        windowUntil:
+          $ref: '#/components/schemas/Timestamp'
+    OpenConversationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        incidentId:
+          $ref: '#/components/schemas/UUID'
+        title:
+          type: string
+          maxLength: 512
+          description: Omit for automatic naming.
+    RenameConversationRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - title
+      properties:
+        title:
           type: string
           minLength: 1
           maxLength: 512
-        message:
+    ConversationMessageRequest:
+      type: object
+      description: The JSON body is limited to 32 KiB.
+      additionalProperties: false
+      required:
+        - clientMessageId
+        - text
+      dependentRequired:
+        windowFrom:
+          - windowUntil
+        windowUntil:
+          - windowFrom
+      properties:
+        clientMessageId:
+          $ref: '#/components/schemas/UUID'
+        text:
           type: string
           minLength: 1
           maxLength: 8192
@@ -3925,43 +3970,21 @@ components:
           description: Inclusive start, before windowUntil. Normalized to UTC microseconds.
         windowUntil:
           $ref: '#/components/schemas/Timestamp'
-          description: Exclusive end, no later than acceptance time. Requires a first Message.
-    ConversationMessageRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - message
-      dependentRequired:
-        windowFrom:
-          - windowUntil
-        windowUntil:
-          - windowFrom
-      properties:
-        message:
-          type: string
-          minLength: 1
-          maxLength: 8192
-        windowFrom:
-          $ref: '#/components/schemas/Timestamp'
-          description: Inclusive start, before windowUntil. Normalized to UTC microseconds. Must match an existing queued batch.
-        windowUntil:
-          $ref: '#/components/schemas/Timestamp'
-          description: Exclusive end, no later than acceptance time. Omit both bounds to inherit the queued batch or use the default window.
+          description: Exclusive end, no later than acceptance time. Omit both bounds for the default window.
     Conversation:
       type: object
       additionalProperties: false
       required:
         - id
-        - subject
+        - title
         - source
         - createdAt
         - lastActivityAt
       properties:
         id:
           $ref: '#/components/schemas/UUID'
-        subject:
+        title:
           type: string
-          minLength: 1
           maxLength: 512
         source:
           type: string
@@ -4016,43 +4039,10 @@ components:
           maxLength: 1024
         investigationId:
           $ref: '#/components/schemas/UUID'
-        createdAt:
-          $ref: '#/components/schemas/Timestamp'
-    ConversationTurn:
-      type: object
-      additionalProperties: false
-      required:
-        - investigationId
-        - turn
-        - status
-        - createdAt
-      properties:
-        investigationId:
+        executionId:
           $ref: '#/components/schemas/UUID'
-        turn:
-          type: integer
-          minimum: 1
-        status:
-          type: string
-          enum:
-            - queued
-            - running
-            - concluded
-            - failed
-            - cancelled
-        stoppedBy:
-          type: string
-          enum:
-            - tool_runs
-            - reasoner_turns
-            - wall_clock
-            - context
-        error:
-          type: string
-          maxLength: 4096
+          description: Execution for a user Message in native Chat.
         createdAt:
-          $ref: '#/components/schemas/Timestamp'
-        concludedAt:
           $ref: '#/components/schemas/Timestamp'
     ConversationList:
       type: object
@@ -4076,72 +4066,54 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Conversation'
-    ConversationTurnPage:
+    ConversationMessagePage:
       type: object
       additionalProperties: false
       required:
-        - turns
+        - items
         - next
+        - total
       properties:
-        turns:
-          type: array
-          maxItems: 200
-          items:
-            $ref: '#/components/schemas/ConversationTurn'
         next:
           oneOf:
             - type: string
               maxLength: 512
             - type: 'null'
-    ConversationDetail:
-      allOf:
-        - $ref: '#/components/schemas/Conversation'
-        - type: object
-          required:
-            - messages
-            - turns
-            - turnsNext
-          properties:
-            messages:
-              type: array
-              items:
-                $ref: '#/components/schemas/ConversationMessage'
-            turns:
-              type: array
-              maxItems: 50
-              description: First page ordered by turn number then Investigation ID ascending.
-              items:
-                $ref: '#/components/schemas/ConversationTurn'
-            turnsNext:
-              description: Pass as cursor to the Conversation turns endpoint; null when exhausted.
-              oneOf:
-                - type: string
-                  maxLength: 512
-                - type: 'null'
-    ConversationOpened:
-      allOf:
-        - $ref: '#/components/schemas/Conversation'
-        - type: object
-          properties:
-            message:
-              $ref: '#/components/schemas/ConversationMessage'
-            turn:
-              $ref: '#/components/schemas/ConversationTurn'
-            queued:
-              type: boolean
+        total:
+          oneOf:
+            - type: integer
+              minimum: 0
+            - type: 'null'
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ConversationMessage'
     MessageAccepted:
       type: object
       additionalProperties: false
       required:
         - message
-        - queued
+        - executionId
+        - status
+        - eventsUrl
       properties:
         message:
           $ref: '#/components/schemas/ConversationMessage'
-        turn:
-          $ref: '#/components/schemas/ConversationTurn'
-        queued:
-          type: boolean
+        executionId:
+          $ref: '#/components/schemas/UUID'
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - needs_input
+            - completed
+            - failed
+            - cancelled
+        eventsUrl:
+          type: string
+          description: Path to the Chat execution snapshot stream.
     PostmortemHumanInput:
       type: object
       additionalProperties: false
@@ -4173,7 +4145,6 @@ components:
       required:
         - at
         - description
-        - runRefs
       properties:
         at:
           $ref: '#/components/schemas/Timestamp'
@@ -4189,12 +4160,17 @@ components:
             type: integer
             minimum: 1
           uniqueItems: true
+          readOnly: true
+          description: Historical references when present.
+        evidenceRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
     CitedStatement:
       type: object
       additionalProperties: false
       required:
         - statement
-        - runRefs
       properties:
         investigationId:
           $ref: '#/components/schemas/UUID'
@@ -4208,6 +4184,8 @@ components:
             type: integer
             minimum: 1
           uniqueItems: true
+          readOnly: true
+          description: Historical references when present.
         evidenceRefs:
           type: array
           items:
@@ -4220,7 +4198,6 @@ components:
         - owner
         - deadline
         - verification
-        - runRefs
       properties:
         title:
           type: string
@@ -4245,6 +4222,13 @@ components:
           items:
             type: integer
             minimum: 1
+          uniqueItems: true
+          readOnly: true
+          description: Historical references when present.
+        evidenceRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRef'
           uniqueItems: true
     Postmortem:
       type: object
@@ -4364,24 +4348,47 @@ components:
             timeline:
               type: array
               items:
-                $ref: '#/components/schemas/TimelineEntry'
+                allOf:
+                  - $ref: '#/components/schemas/TimelineEntry'
+                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
             rootCauses:
               type: array
               items:
-                $ref: '#/components/schemas/CitedStatement'
+                allOf:
+                  - $ref: '#/components/schemas/CitedStatement'
+                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
             contributingFactors:
               type: array
               items:
-                $ref: '#/components/schemas/CitedStatement'
+                allOf:
+                  - $ref: '#/components/schemas/CitedStatement'
+                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
             actionItems:
               type: array
               items:
-                $ref: '#/components/schemas/ActionItem'
+                allOf:
+                  - $ref: '#/components/schemas/ActionItem'
+                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
             openQuestions:
               type: array
               items:
                 type: string
                 maxLength: 8192
+    PostmortemCorrectionEvidence:
+      type: object
+      properties:
+        runRefs:
+          not: {}
+        evidenceRefs:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - toolRunId
+            properties:
+              toolRunId:
+                $ref: '#/components/schemas/UUID'
     GenericWebhookRequest:
       type: object
       additionalProperties: false

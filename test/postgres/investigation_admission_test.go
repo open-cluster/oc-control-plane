@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
-	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
@@ -55,100 +54,6 @@ func TestCreateInvestigationEnforcesBacklogAtomically(t *testing.T) {
 	}
 }
 
-func TestConversationAndDirectIngressShareOneAtomicBacklog(t *testing.T) {
-	database, organization, _ := twoOrganizationsInOneDatabase(t)
-	principal := ownerOf(t, organization)
-	chat := openConversation(t, database, organization, "service")
-	wanted := investigation.NewInvestigation{
-		Subject:    "service",
-		WindowFrom: time.Now().Add(-time.Hour), WindowUntil: time.Now(),
-	}
-
-	start := make(chan struct{})
-	errorsSeen := make(chan error, 2)
-	var ready sync.WaitGroup
-	ready.Add(2)
-	go func() {
-		ready.Done()
-		<-start
-		_, err := database.CreateInvestigation(context.Background(), principal, organization, wanted, 1)
-		errorsSeen <- err
-	}()
-	go func() {
-		ready.Done()
-		<-start
-		_, _, _, err := database.AppendMessageAndOpenTurn(context.Background(), principal,
-			organization, chat.ID, conversation.NewMessage{
-				Role:     conversation.RoleUser,
-				AuthorID: principal.UserID().String(), Text: "please investigate",
-			}, time.Hour, 1)
-		errorsSeen <- err
-	}()
-	ready.Wait()
-	close(start)
-
-	accepted, refused := 0, 0
-	for range 2 {
-		err := <-errorsSeen
-		switch {
-		case err == nil:
-			accepted++
-		case errors.Is(err, investigation.ErrQueueFull), errors.Is(err, conversation.ErrQueueFull):
-			refused++
-		default:
-			t.Fatalf("opening work: %v", err)
-		}
-	}
-	if accepted != 1 || refused != 1 {
-		t.Fatalf("accepted=%d refused=%d, want one of each", accepted, refused)
-	}
-}
-
-func TestConversationDrainDoesNotExceedBacklog(t *testing.T) {
-	database, organization, _ := twoOrganizationsInOneDatabase(t)
-	principal := ownerOf(t, organization)
-	chat := openConversation(t, database, organization, "service")
-	if _, err := appendMessageForTest(database, context.Background(), principal, organization, chat.ID,
-		conversation.NewMessage{Role: conversation.RoleUser,
-			AuthorID: principal.UserID().String(), Text: "first"}); err != nil {
-		t.Fatal(err)
-	}
-	turn, opened, err := openTurnForTest(database, context.Background(), organization, chat.ID, time.Hour)
-	if err != nil || !opened {
-		t.Fatalf("opening first turn: opened=%t err=%v", opened, err)
-	}
-	if _, _, claimed, err := database.ClaimInvestigation(context.Background(), aClaim("worker")); err != nil || !claimed {
-		t.Fatalf("claiming first turn: claimed=%t err=%v", claimed, err)
-	}
-	if _, err := appendMessageForTest(database, context.Background(), principal, organization, chat.ID,
-		conversation.NewMessage{Role: conversation.RoleUser,
-			AuthorID: principal.UserID().String(), Text: "follow up"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.ConcludeInvestigation(context.Background(), organization,
-		turn.InvestigationID, claimToken(t, database, organization, turn.InvestigationID), investigation.Conclusion{Summary: "done"}, "", investigation.Usage{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.CreateInvestigation(context.Background(), principal, organization,
-		investigation.NewInvestigation{Subject: "other",
-			WindowFrom: time.Now().Add(-time.Hour), WindowUntil: time.Now()}, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.OpenNextConversationTurn(context.Background(), organization, chat.ID, time.Hour, 1); !errors.Is(err, conversation.ErrQueueFull) {
-		t.Fatalf("OpenNextConversationTurn error = %v, want queue full", err)
-	}
-	if _, _, claimed, err := database.ClaimInvestigation(context.Background(), aClaim("other-worker")); err != nil || !claimed {
-		t.Fatalf("claiming queued work: claimed=%t err=%v", claimed, err)
-	}
-	if drained, err := database.OpenQueuedConversationTurn(context.Background(), time.Hour, 1); err != nil || !drained {
-		t.Fatalf("retrying durable drain: drained=%t err=%v", drained, err)
-	}
-	waiting, err := waitingTurnsForTest(database, context.Background(), organization)
-	if err != nil || waiting != 1 {
-		t.Fatalf("waiting=%d err=%v, want the follow-up Investigation", waiting, err)
-	}
-}
-
 func awaitInvestigationAdmissionWaiters(t *testing.T, ctx context.Context, pool *pgxpool.Pool, wanted int) {
 	t.Helper()
 	ticker := time.NewTicker(10 * time.Millisecond)
@@ -182,36 +87,22 @@ func TestInvestigationCancellationIsTerminalAttributedAndAudited(t *testing.T) {
 		t.Fatalf("opening the investigation: took=%v error=%v", took, err)
 	}
 	principal := ownerOf(t, organization)
-	ended, err := database.CancelInvestigation(context.Background(), principal, organization, turn.InvestigationID)
+	ended, err := database.CancelInvestigation(context.Background(), principal, organization, turn.ID)
 	if err != nil {
 		t.Fatalf("cancelling the investigation: %v", err)
 	}
 	if ended.Status != investigation.StatusCancelled {
 		t.Fatalf("investigation status = %s, want cancelled", ended.Status)
 	}
-	activity, err := database.Events(context.Background(), organization,
-		turn.InvestigationID, 0, 10)
-	if err != nil {
-		t.Fatalf("reading the cancelled investigation's activity: %v", err)
+	snapshot, err := database.InvestigationExecutionSnapshot(t.Context(), organization, turn.ID)
+	if err != nil || snapshot.Status != "cancelled" || !snapshot.Terminal() || snapshot.InvestigationID != turn.ID {
+		t.Fatalf("cancellation did not expose terminal state: %+v, %v", snapshot, err)
 	}
-	if len(activity) != 1 || activity[0].Type != investigation.EventCancelled ||
-		!activity[0].Type.Terminal() {
-		t.Fatalf("cancellation produced no explicit terminal semantic event: %+v", activity)
-	}
-	if activity[0].Payload["message"] != "Investigation cancelled by an operator" {
-		t.Fatalf("terminal cancellation activity is not safe and explicit: %+v", activity[0])
-	}
-	if err = database.AppendEvent(context.Background(), organization, turn.InvestigationID,
-		claimToken(t, database, organization, turn.InvestigationID), investigation.Event{Sequence: 2, At: time.Now().UTC(),
-			Type: investigation.EventProgress, Payload: map[string]any{"message": "too late"}}); !errors.Is(err, investigation.ErrAlreadyEnded) {
-		t.Fatalf("a remote worker appended activity after the terminal cancellation: %v", err)
-	}
-	activity, err = database.Events(context.Background(), organization, turn.InvestigationID, 0, 10)
-	if err != nil || len(activity) != 1 || !activity[len(activity)-1].Type.Terminal() {
-		t.Fatalf("the cancellation stream is not terminal: %+v, %v", activity, err)
+	if _, _, err := database.ClaimNextAgentExecution(context.Background(), time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
+		t.Fatalf("a worker claimed a terminal cancellation: %v", err)
 	}
 	if _, err = database.CancelInvestigation(context.Background(), principal, organization,
-		turn.InvestigationID); !errors.Is(err, investigation.ErrAlreadyEnded) {
+		turn.ID); !errors.Is(err, investigation.ErrAlreadyEnded) {
 		t.Fatalf("cancelling a terminal investigation = %v, want an explicit refusal", err)
 	}
 	events, err := database.AuditEvents(context.Background(), principal, organization, audit.Page{})
@@ -221,7 +112,7 @@ func TestInvestigationCancellationIsTerminalAttributedAndAudited(t *testing.T) {
 	for _, event := range events.Events {
 		if event.Action == audit.ActionInvestigationCancelled {
 			if event.Actor != principal.Actor() || event.Target.Kind != audit.TargetInvestigation ||
-				event.Target.ID != turn.InvestigationID.String() {
+				event.Target.ID != turn.ID.String() {
 				t.Fatalf("cancellation audit attribution = actor %+v target %+v", event.Actor, event.Target)
 			}
 			return
@@ -275,7 +166,7 @@ func TestInvestigationCancellationDurablyStopsPendingAndExecutingRelayJobs(t *te
 	newJob := func() uuid.UUID {
 		t.Helper()
 		job := storage.RelayJob{
-			ID: uuid.New(), InvestigationID: turn.InvestigationID,
+			ID: uuid.New(), InvestigationID: turn.ID,
 			IntegrationID: integration, RegistrationID: registration,
 			CapabilityID: "kubernetes.workload.runtime", CapabilityVersion: 1,
 			Arguments: []byte("bounded"),
@@ -291,7 +182,7 @@ func TestInvestigationCancellationDurablyStopsPendingAndExecutingRelayJobs(t *te
 	pending := newJob()
 
 	if _, err = database.CancelInvestigation(context.Background(), ownerOf(t, organization),
-		organization, turn.InvestigationID); err != nil {
+		organization, turn.ID); err != nil {
 		t.Fatalf("cancelling investigation-owned Relay work: %v", err)
 	}
 	pool, err := poolForTest(database, organization)
@@ -366,7 +257,7 @@ func TestInvestigationCancellationCannotRacePastAConcurrentRelayJob(t *testing.T
 					_, _ = barrier.Exec(context.Background(), `SELECT pg_advisory_unlock(82734019)`)
 				}
 			}()
-			job := storage.RelayJob{ID: uuid.New(), InvestigationID: turn.InvestigationID,
+			job := storage.RelayJob{ID: uuid.New(), InvestigationID: turn.ID,
 				IntegrationID: integration, RegistrationID: registration,
 				CapabilityID: "kubernetes.workload.runtime", CapabilityVersion: 1,
 				Arguments: []byte("bounded")}
@@ -400,7 +291,7 @@ func TestInvestigationCancellationCannotRacePastAConcurrentRelayJob(t *testing.T
 				if operation == "disconnect integration" {
 					cancelled <- database.DisconnectIntegration(context.Background(), principal, organization, integration)
 				} else {
-					_, cancelError := database.CancelInvestigation(context.Background(), principal, organization, turn.InvestigationID)
+					_, cancelError := database.CancelInvestigation(context.Background(), principal, organization, turn.ID)
 					cancelled <- cancelError
 				}
 			}()
