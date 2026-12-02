@@ -36,7 +36,7 @@ listeners; nothing mocks the database.
   timeouts, and shutdown; it accepts an assembled handler and imports no application packages.
 - The integrations core imports no provider; only `internal/app` assembles the catalog. No switch over integration types
   anywhere.
-- `internal/ai` owns agent profiles, authorized Toolkit adaptation, execution coordination, recovery and title generation.
+- `internal/agent` owns agent profiles, authorized Toolkit adaptation, execution coordination, recovery and title generation.
   AgentScope owns reasoning, context management and native events. Domain packages do not import the AI runtime.
 - No Kubernetes library in this module; cluster access belongs to the Relay.
 - Persisted enum values are frozen; extending one starts in `test/architecture`.

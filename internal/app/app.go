@@ -12,7 +12,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/sirupsen/logrus"
 
-	"github.com/open-cluster/oc-control-plane/internal/ai"
+	"github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
@@ -41,7 +41,7 @@ const (
 type Options struct {
 	Version           string
 	OnListen          func(net.Addr)
-	PrepareExecution  ai.PrepareExecution
+	PrepareExecution  agent.PrepareExecution
 	ExecutionWake     <-chan struct{}
 	Model             model.ChatModel
 	ModelBaseURL      string
@@ -137,14 +137,14 @@ func Run(
 	prepare := options.PrepareExecution
 	chatModel := options.Model
 	if prepare == nil && chatModel == nil && cfg.ModelProvider != "" {
-		chatModel, err = ai.NewChatModel(cfg, options.ModelBaseURL, ollamaContextSize)
+		chatModel, err = agent.NewChatModel(cfg, options.ModelBaseURL, ollamaContextSize)
 		if err != nil {
 			return err
 		}
 	}
 	if prepare == nil && chatModel != nil {
 		interactivity := cfg.SlackInteractivity && slackInstaller != nil && cfg.SlackSigningSecret != "" && sealer.Configured()
-		prepare = ai.PrepareAgentExecution(database, catalog, sealer, logger, chatModel, interactivity)
+		prepare = agent.PrepareAgentExecution(database, catalog, sealer, logger, chatModel, interactivity)
 	}
 
 	return serve(ctx, assembled{
@@ -179,7 +179,7 @@ type assembled struct {
 	database          *storage.Database
 	catalog           integrations.Catalog
 	sealer            seal.Sealer
-	prepareExecution  ai.PrepareExecution
+	prepareExecution  agent.PrepareExecution
 	chatModel         model.ChatModel
 	executionWake     <-chan struct{}
 	slackWake         chan struct{}

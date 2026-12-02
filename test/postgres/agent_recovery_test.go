@@ -26,7 +26,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/open-cluster/oc-control-plane/internal/ai"
+	ocagent "github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/app"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
@@ -245,11 +245,11 @@ func TestAgentCoordinatorCommitsReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startFixtureAgentWorker(t, ctx, database, nil, func(_ context.Context, organization uuid.UUID, claimed storage.AgentExecution) (ai.ExecutionProfile, error) {
+	startFixtureAgentWorker(t, ctx, database, nil, func(_ context.Context, organization uuid.UUID, claimed storage.AgentExecution) (ocagent.ExecutionProfile, error) {
 		if organization != org || claimed.ConversationID != chat.ID {
 			t.Error("execution went to the wrong Organization or caller")
 		}
-		return ai.ExecutionProfile{Config: ai.Config{Name: "fixture", Model: modelClient, ToolConcurrency: 1}}, nil
+		return ocagent.ExecutionProfile{Config: ocagent.Config{Name: "fixture", Model: modelClient, ToolConcurrency: 1}}, nil
 	})
 	select {
 	case <-started:
@@ -394,7 +394,7 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepare := func(_ context.Context, _ uuid.UUID, execution storage.AgentExecution) (ai.ExecutionProfile, error) {
+	prepare := func(_ context.Context, _ uuid.UUID, execution storage.AgentExecution) (ocagent.ExecutionProfile, error) {
 		probe := tool.NewFunctionTool("probe", "Read the fixture port", json.RawMessage(`{"type":"object"}`),
 			func(ctx context.Context, _ map[string]any) (any, error) {
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, fixture.Provider+"/probe", nil)
@@ -410,7 +410,7 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 				return string(result), err
 			})
 		probe.ReadOnly, probe.ConcurrencySafe = true, true
-		profile := ai.ExecutionProfile{Config: ai.Config{
+		profile := ocagent.ExecutionProfile{Config: ocagent.Config{
 			Name: "fixture", Model: m, Toolkit: tool.NewToolkit(probe), ToolConcurrency: 2,
 			Context: agent.ContextConfig{ContextSize: fixture.ContextSize},
 		}}
@@ -936,7 +936,7 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			startFixtureAgentWorker(t, ctx, database, nil, func(_ context.Context, _ uuid.UUID, _ storage.AgentExecution) (ai.ExecutionProfile, error) {
+			startFixtureAgentWorker(t, ctx, database, nil, func(_ context.Context, _ uuid.UUID, _ storage.AgentExecution) (ocagent.ExecutionProfile, error) {
 				probe := tool.NewFunctionTool("probe", "Reads the fixture", json.RawMessage(`{"type":"object"}`),
 					func(context.Context, map[string]any) (any, error) {
 						if fault == "confirmation" {
@@ -949,8 +949,8 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 				if fault == "confirmation" {
 					permissions = permission.NewContext(permission.ModeDefault)
 				}
-				return ai.ExecutionProfile{
-					Config: ai.Config{
+				return ocagent.ExecutionProfile{
+					Config: ocagent.Config{
 						Name:            "fixture",
 						Model:           m,
 						Toolkit:         tool.NewToolkit(probe),
@@ -979,13 +979,13 @@ func writeAgentAnswer(w http.ResponseWriter, answer string) {
 	_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 }
 
-func startFixtureAgentWorker(t *testing.T, ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare ai.PrepareExecution) <-chan struct{} {
+func startFixtureAgentWorker(t *testing.T, ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare ocagent.PrepareExecution) <-chan struct{} {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ai.Workers{
+		ocagent.Workers{
 			Database: db,
 			Count:    1,
 			Wake:     wake,
@@ -1125,12 +1125,12 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	startFixtureAgentWorker(t, t.Context(), database, nil, func(_ context.Context, owner uuid.UUID, execution storage.AgentExecution) (ai.ExecutionProfile, error) {
+	startFixtureAgentWorker(t, t.Context(), database, nil, func(_ context.Context, owner uuid.UUID, execution storage.AgentExecution) (ocagent.ExecutionProfile, error) {
 		if owner != org || (execution.InvestigationID != entity.ID && execution.InvestigationID != rejected.ID) {
 			t.Error("worker resolved a canceled or foreign Investigation")
 		}
-		return ai.ExecutionProfile{
-			Config: ai.Config{Name: "fixture", Model: m, ToolConcurrency: 1},
+		return ocagent.ExecutionProfile{
+			Config: ocagent.Config{Name: "fixture", Model: m, ToolConcurrency: 1},
 		}, nil
 	})
 	for {
@@ -1195,11 +1195,11 @@ func TestAgentCoordinatorCancelsDuringPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, canceled := make(chan struct{}), make(chan struct{})
-	startFixtureAgentWorker(t, ctx, db, nil, func(ctx context.Context, _ uuid.UUID, _ storage.AgentExecution) (ai.ExecutionProfile, error) {
+	startFixtureAgentWorker(t, ctx, db, nil, func(ctx context.Context, _ uuid.UUID, _ storage.AgentExecution) (ocagent.ExecutionProfile, error) {
 		close(started)
 		<-ctx.Done()
 		close(canceled)
-		return ai.ExecutionProfile{}, ctx.Err()
+		return ocagent.ExecutionProfile{}, ctx.Err()
 	})
 	select {
 	case <-started:
@@ -1244,7 +1244,7 @@ func TestAgentCoordinatorKeepsLeaseDuringToolCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := startFixtureAgentWorker(t, ctx, db, nil, func(_ context.Context, _ uuid.UUID, _ storage.AgentExecution) (ai.ExecutionProfile, error) {
+	done := startFixtureAgentWorker(t, ctx, db, nil, func(_ context.Context, _ uuid.UUID, _ storage.AgentExecution) (ocagent.ExecutionProfile, error) {
 		read := tool.NewFunctionTool("slow_read", "Read and close the fixture", json.RawMessage(`{"type":"object"}`),
 			func(ctx context.Context, _ map[string]any) (any, error) {
 				<-ctx.Done()
@@ -1253,7 +1253,7 @@ func TestAgentCoordinatorKeepsLeaseDuringToolCleanup(t *testing.T) {
 				return nil, ctx.Err()
 			})
 		read.ReadOnly, read.ConcurrencySafe = true, true
-		return ai.ExecutionProfile{Config: ai.Config{Name: "fixture", Model: m, Toolkit: tool.NewToolkit(read), ToolConcurrency: 1}}, nil
+		return ocagent.ExecutionProfile{Config: ocagent.Config{Name: "fixture", Model: m, Toolkit: tool.NewToolkit(read), ToolConcurrency: 1}}, nil
 	})
 	select {
 	case <-cleaning:
