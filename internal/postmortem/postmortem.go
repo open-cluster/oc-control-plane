@@ -108,9 +108,10 @@ type AlertEvent struct {
 }
 
 type Message struct {
-	Author string
-	Text   string
-	At     time.Time
+	ConversationID uuid.UUID `json:"-"`
+	Author         string
+	Text           string
+	At             time.Time
 }
 
 type HumanInput struct {
