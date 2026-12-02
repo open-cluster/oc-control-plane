@@ -42,7 +42,7 @@ type HTTPStore interface {
 		NewInvestigation, int) (Investigation, error)
 	WebInvestigation(context.Context, uuid.UUID, uuid.UUID) (Investigation, error)
 	InvestigationToolRuns(context.Context, uuid.UUID, uuid.UUID) ([]ToolRunRead, error)
-	ToolRunObservation(context.Context, uuid.UUID, HistoricalEvidenceRef) (ToolRunRead, uuid.UUID, error)
+	ToolRunObservation(context.Context, uuid.UUID, HistoricalEvidenceRef) (ToolRunRead, ToolRunObservationOwner, error)
 	QueryInvestigations(context.Context, authz.Principal, uuid.UUID, Query) (List, error)
 	CancelInvestigation(context.Context, authz.Principal, uuid.UUID,
 		uuid.UUID) (Investigation, error)
@@ -315,14 +315,19 @@ func (h Handlers) readObservation(writer http.ResponseWriter, request *http.Requ
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
-	run, id, err := h.Store.ToolRunObservation(ctx, h.organization(request), ref)
+	run, owner, err := h.Store.ToolRunObservation(ctx, h.organization(request), ref)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
 	}
 	writeJSON(writer, http.StatusOK, observationView{
-		runView: runViewOf(run), InvestigationID: id.String(), ObservationText: run.ObservationText,
-		IntegrationName: run.IntegrationName, IntegrationType: run.IntegrationType,
+		runView:         runViewOf(run),
+		InvestigationID: owner.InvestigationID,
+		ConversationID:  owner.ConversationID,
+		ExecutionID:     owner.ExecutionID,
+		ObservationText: run.ObservationText,
+		IntegrationName: run.IntegrationName,
+		IntegrationType: run.IntegrationType,
 	})
 }
 

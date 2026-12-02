@@ -986,7 +986,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getToolRunObservationByID
       summary: Inspect one retained Tool observation
-      description: Editor and Admin only. The Tool Run UUID resolves its owning Investigation. Returns the bounded text prepared for the model and current Integration display information. Legacy unavailable text is null, distinct from an empty string. Preparation does not prove remote provider delivery. Ordinary Investigation detail, lists, and events omit this text.
+      description: Editors and Admins can read a Tool Run observation for an Investigation or live web Conversation in their Organization. The response includes the owning Investigation or the Chat execution and Conversation IDs. It returns bounded prepared text and current Integration display information. Legacy unavailable text is null. An empty string means retained empty text. Successful preparation does not prove remote provider delivery. The web API excludes Slack Chat observations. Conversation and Investigation snapshots expose metadata separately.
       tags:
         - Investigations
   /api/v1/investigations/{investigation}/cancel:
@@ -3653,8 +3653,13 @@ components:
         - modelClipped
       allOf:
         - required:
-            - investigationId
             - observationText
+      oneOf:
+        - required:
+            - investigationId
+        - required:
+            - conversationId
+            - executionId
       properties:
         id:
           $ref: '#/components/schemas/UUID'
@@ -3712,6 +3717,10 @@ components:
           minimum: 0
           description: Execution duration in milliseconds derived from startedAt and finishedAt, including fractional milliseconds. Execution timestamps retain stored subsecond precision.
         investigationId:
+          $ref: '#/components/schemas/UUID'
+        conversationId:
+          $ref: '#/components/schemas/UUID'
+        executionId:
           $ref: '#/components/schemas/UUID'
         integrationName:
           type: string
