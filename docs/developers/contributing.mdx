@@ -29,7 +29,9 @@ make tools
 | Path | What belongs there |
 | --- | --- |
 | `cmd/` | Shipping process entry points |
-| `internal/app/` | Process composition, listeners, and route assembly |
+| `internal/app/` | Dependency composition, process supervision, and route assembly |
+| `internal/server/` | HTTP listener, timeouts, and graceful shutdown |
+| `internal/ai/` | AgentScope profiles, authorized Tools, durable execution coordination, and Chat titles |
 | `internal/integrations/` | Provider-independent catalog and provider adapters |
 | `internal/investigation/` | Investigation domain and reasoning boundary |
 | `internal/store/postgres/` | The only deployment PostgreSQL adapter |

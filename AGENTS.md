@@ -32,10 +32,12 @@ listeners; nothing mocks the database.
 
 - `internal/store/postgres` owns runtime database queries. Every tenant-owned query keeps Organization explicit and
   predicates on `org_id`. `internal/store/migration` owns schema migrations and the read-only compatibility check.
+- `internal/app` assembles dependencies and supervises the process. `internal/server` owns the HTTP listener,
+  timeouts, and shutdown; it accepts an assembled handler and imports no application packages.
 - The integrations core imports no provider; only `internal/app` assembles the catalog. No switch over integration types
   anywhere.
-- `internal/investigation` never imports `internal/investigation/agent`; reasoning implements the domain's boundary, and
-  vendors appear only in adapter subpackages.
+- `internal/ai` owns agent profiles, authorized Toolkit adaptation, execution coordination, recovery and title generation.
+  AgentScope owns reasoning, context management and native events. Domain packages do not import the AI runtime.
 - No Kubernetes library in this module; cluster access belongs to the Relay.
 - Persisted enum values are frozen; extending one starts in `test/architecture`.
 - Every application API route is declared `(method, pattern, permission)` in a `Routes()` table; a mux registration
@@ -58,6 +60,8 @@ listeners; nothing mocks the database.
 ## Engineering and performance
 
 - Prefer idiomatic Go and the smallest implementation that satisfies the requirement.
+- Put substantial keyed struct literals on multiple lines, one field per line. Keep short, obvious literals compact,
+  and leave generated code to its generator.
 - Organize code by product responsibility, not by abstract layers or patterns.
 - Introduce interfaces only where a consumer needs one.
 - Avoid wrappers, helpers, configuration, and new dependencies that do not remove meaningful complexity.

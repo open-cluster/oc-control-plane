@@ -1,4 +1,4 @@
-package app
+package ai
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -19,7 +18,6 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
 	"github.com/google/uuid"
 
-	"github.com/open-cluster/oc-control-plane/internal/ai"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
@@ -36,29 +34,12 @@ const (
 
 // ExecutionProfile supplies current authorized agent configuration for a claim.
 type ExecutionProfile struct {
-	ai.Config
+	Config
 	Input              func(context.Context) (string, error)
 	slackInteractivity bool
 }
 
 type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (ExecutionProfile, error)
-
-// RunExecutions owns worker lifetime. A wakeup after admission accelerates polling.
-func RunExecutions(ctx context.Context, db *storage.Database, workers int, wake <-chan struct{}, prepare PrepareExecution, logger *slog.Logger) {
-	runExecutions(ctx, db, workers, wake, nil, prepare, logger, nil, "")
-}
-
-func runExecutions(ctx context.Context, db *storage.Database, workers int, wake, slackWake <-chan struct{}, prepare PrepareExecution,
-	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID, string), modelSecret string,
-) {
-	var running sync.WaitGroup
-	for range max(1, workers) {
-		running.Go(func() {
-			runExecutionWorker(ctx, db, wake, slackWake, prepare, logger, suggestTitle, modelSecret)
-		})
-	}
-	running.Wait()
-}
 
 func runExecutionWorker(ctx context.Context, db *storage.Database, wake, slackWake <-chan struct{}, prepare PrepareExecution,
 	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID, string), modelSecret string,
@@ -160,12 +141,15 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		}
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
-	lifecycle := &executionReply{AgentStateSaver: saver, done: make(chan struct{})}
+	lifecycle := &executionReply{
+		AgentStateSaver: saver,
+		done:            make(chan struct{}),
+	}
 	profile.SessionID = execution.SessionID()
 	profile.StateSaver = lifecycle
 	profile.Hooks = append(slices.Clone(profile.Hooks), lifecycle)
 
-	runtime, err := ai.NewAgent(profile.Config, checkpoint)
+	runtime, err := NewAgent(profile.Config, checkpoint)
 	if err != nil {
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
@@ -274,7 +258,7 @@ func finishInvestigation(runCtx, leaseCtx context.Context, db *storage.Database,
 		}
 		return err
 	}
-	instruction := message.UserMsg("operator", ai.ConclusionInstructions)
+	instruction := message.UserMsg("operator", ConclusionInstructions)
 	if err := runtime.Observe(runCtx, []*message.Msg{instruction}); err != nil {
 		return failAgentExecution(leaseCtx, db, org, execution, usage)
 	}
@@ -333,7 +317,11 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, saveDraft fu
 	askUser func(event.RequireExternalExecutionEvent) (bool, error), modelSecret string,
 ) (executionOutcome, error) {
 	var outcome executionOutcome
-	draft := executionDraft{persist: saveDraft, secretForms: modelSecretForms(modelSecret), savedText: new("")}
+	draft := executionDraft{
+		persist:     saveDraft,
+		secretForms: modelSecretForms(modelSecret),
+		savedText:   new(""),
+	}
 	defer draft.stopTimer()
 	for {
 		select {

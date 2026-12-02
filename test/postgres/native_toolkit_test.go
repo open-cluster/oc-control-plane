@@ -23,7 +23,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/open-cluster/oc-control-plane/internal/ai"
-	"github.com/open-cluster/oc-control-plane/internal/app"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	executionview "github.com/open-cluster/oc-control-plane/internal/execution"
@@ -120,8 +119,8 @@ func TestNativeToolkitCommitsFastReadBeforeTheBatchCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startFixtureAgentWorker(t, ctx, database, nil, func(ctx context.Context, org uuid.UUID, claim storage.AgentExecution) (app.ExecutionProfile, error) {
-		profile := app.ExecutionProfile{Config: ai.Config{Name: "fixture", Model: client}}
+	startFixtureAgentWorker(t, ctx, database, nil, func(ctx context.Context, org uuid.UUID, claim storage.AgentExecution) (ai.ExecutionProfile, error) {
+		profile := ai.ExecutionProfile{Config: ai.Config{Name: "fixture", Model: client}}
 		err := profile.UseIntegrationTools(ctx, database, catalog, sealer, slog.Default(), org, claim)
 		return profile, err
 	})
@@ -279,7 +278,7 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var profile app.ExecutionProfile
+	var profile ai.ExecutionProfile
 	if err := profile.UseIntegrationTools(ctx, database, catalog, sealer, slog.Default(), org, claim); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +445,7 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 		writer != claim.ID || restored == nil || restored.PermissionCtx == nil {
 		t.Fatalf("checkpoint could not be restored: %v", err)
 	}
-	var resumed app.ExecutionProfile
+	var resumed ai.ExecutionProfile
 	if err := resumed.UseIntegrationTools(ctx, database, catalog, sealer, slog.Default(), org, reclaimed); err == nil {
 		t.Fatal("restored execution prepared Tools for a revoked Membership")
 	}

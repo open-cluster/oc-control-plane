@@ -344,6 +344,14 @@ func TestAgentScopeOwnsReasoning(t *testing.T) {
 		if surface == "internal/ai" {
 			_, native = loaded.Imports[runtime]
 		}
+		if surface == "internal/app" {
+			for imported := range loaded.Imports {
+				if strings.HasPrefix(imported, "github.com/agentscope-ai/") &&
+					imported != "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model" {
+					t.Errorf("the composition root imports agent execution machinery through %s; internal/ai owns execution", imported)
+				}
+			}
+		}
 		if surface == "internal/investigation" {
 			for imported := range loaded.Imports {
 				if strings.HasPrefix(imported, "github.com/agentscope-ai/") || imported == modulePath+"/internal/ai" {
@@ -363,6 +371,7 @@ func TestInvestigationRuntimeHasNoRetiredBillingOrPolicyMachinery(t *testing.T) 
 	paths := []string{
 		filepath.Join(moduleRoot, "internal", "investigation"),
 		filepath.Join(moduleRoot, "internal", "app"),
+		filepath.Join(moduleRoot, "internal", "ai"),
 		filepath.Join(moduleRoot, "internal", "store", "postgres"),
 		filepath.Join(moduleRoot, "api", "openapi.yaml"),
 		filepath.Join(moduleRoot, "docs", "api", "openapi.yaml"),
