@@ -423,7 +423,7 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(t.Context()); err != nil {
+	if _, err := migrateTestDatabase(database, t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	org := organization(t, "recover-native")
@@ -555,7 +555,7 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(t.Context()); err != nil {
+	if _, err := migrateTestDatabase(database, t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	org := organization(t, "recover-conclusion")
@@ -720,7 +720,7 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 func TestCompactedConversationSurvivesProcessRestart(t *testing.T) {
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(t.Context()); err != nil {
+	if _, err := migrateTestDatabase(database, t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	org := organization(t, "recover-compacted")

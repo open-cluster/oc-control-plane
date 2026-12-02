@@ -7,15 +7,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
@@ -201,34 +197,6 @@ func slackDeliveryWorker(t *testing.T, database *storage.Database, org, integrat
 	t.Cleanup(vendor.Close)
 	return slack.Worker{Replies: database, Sealer: sealer, Client: slack.NewClient(vendor.URL),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 20 * time.Millisecond, Batch: 1}
-}
-
-func applyMigrationsBefore(t *testing.T, conn *pgx.Conn, before string) {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "store", "postgres", "migrations", "*.sql"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("find PostgreSQL migrations: %v", err)
-	}
-	for _, file := range files {
-		version := strings.TrimSuffix(filepath.Base(file), ".sql")
-		if strings.HasPrefix(version, "0001_") {
-			continue
-		}
-		if strings.HasPrefix(version, before) {
-			return
-		}
-		body, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = conn.Exec(t.Context(), string(body)); err != nil {
-			t.Fatalf("apply %s: %v", version, err)
-		}
-		if _, err = conn.Exec(t.Context(), "INSERT INTO schema_migration(version) VALUES ($1)", version); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Fatalf("no migration matching %s", before)
 }
 
 func runSlackWorker(t *testing.T, worker slack.Worker) func() {

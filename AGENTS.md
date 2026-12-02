@@ -30,8 +30,8 @@ listeners; nothing mocks the database.
 
 ## Boundaries the build enforces
 
-- Only `internal/store/postgres` touches the deployment database; every tenant-owned query keeps Organization explicit
-  and predicates on `org_id`.
+- `internal/store/postgres` owns runtime database queries. Every tenant-owned query keeps Organization explicit and
+  predicates on `org_id`. `internal/store/migration` owns schema migrations and the read-only compatibility check.
 - The integrations core imports no provider; only `internal/app` assembles the catalog. No switch over integration types
   anywhere.
 - `internal/investigation` never imports `internal/investigation/agent`; reasoning implements the domain's boundary, and

@@ -374,6 +374,7 @@ func TestRunRefusesACredentialCatalogWithoutASealingKey(t *testing.T) {
 		HTTPListenAddress: freeAddress(t),
 		SealingKey:        nil,
 	}
+	migrateDatabase(t, cfg.DatabaseDSN)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

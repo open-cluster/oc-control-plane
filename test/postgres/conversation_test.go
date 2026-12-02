@@ -21,7 +21,7 @@ func twoOrganizationsInOneDatabase(
 	t.Helper()
 
 	database := openDatabaseForTest(t, postgresDSN(t))
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatalf("migrating: %v", err)
 	}
 	first, second := organization(t, "org-a"), organization(t, "org-b")

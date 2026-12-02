@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,10 +34,19 @@ type controlPlane struct {
 	session      *http.Cookie
 }
 
-func newControlPlane(workDir, dsn, modelURL string) (*controlPlane, error) {
+func newControlPlane(ctx context.Context, workDir, dsn, modelURL string) (*controlPlane, error) {
 	dsnPath := filepath.Join(workDir, "database.dsn")
 	if err := os.WriteFile(dsnPath, []byte(dsn), 0o600); err != nil {
 		return nil, fmt.Errorf("writing the database dsn: %w", err)
+	}
+	binary, err := migrationBinary()
+	if err != nil {
+		return nil, err
+	}
+	migrate := exec.CommandContext(ctx, binary)
+	migrate.Env = environmentFor(map[string]string{"OC_DATABASE_DSN_FILE": dsnPath})
+	if output, err := migrate.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("migrating the E2E database: %w\n%s", err, output)
 	}
 	modelKeyPath := filepath.Join(workDir, "model.key")
 	if err := os.WriteFile(modelKeyPath, []byte("e2e-scripted-model-credential"), 0o600); err != nil {

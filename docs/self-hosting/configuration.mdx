@@ -41,6 +41,7 @@ copy it to `.env`, fill in the file paths, and export its values before starting
 set -a
 . ./.env
 set +a
+go run ./cmd/migration &&
 go run ./cmd/controlplane
 ```
 
@@ -50,7 +51,7 @@ for Compose rather than the standalone `.env.example`.
 
 | Requirement | When needed |
 | --- | --- |
-| Database DSN and encryption key | A running HTTP service. Retain the encryption key across restarts. Recovery commands need only the database DSN. |
+| Database DSN and encryption key | A running HTTP service. Retain the encryption key across restarts. Migration and password recovery commands need only the database DSN. |
 | AI provider, exact model, and API key | Together, to enable Investigations. Without them, the API remains available and Investigation requests report unavailability. |
 | OIDC issuer, client ID, and client secret | Together, when using OIDC. Local authentication remains available. |
 | GitHub App credentials | Optional. The App ID and private key allow reads from existing Integrations. Connect also needs the OAuth client ID and secret. |
@@ -204,11 +205,8 @@ Customer Relays initiate outbound connections and pin the configured control-pla
 New Organizations retain Audit Events for 90 days. Admins can set automatic retention
 to 1–365 days or use 0 to disable automatic pruning. [Manage your Organization policy](/api-reference/policy/replace-organization-policy).
 
-Before upgrading, review any policy longer than 365 days. Use the previous version to
-set it to 0 to keep existing records without automatic pruning, or choose a shorter
-retention period after reviewing which events would be removed. OpenCluster pauses the
-upgrade until all policies are within range.
-Browser sessions have fixed idle and maximum lifetimes. If you are upgrading from a version with a session lifetime setting, remove it from your deployment configuration. The environment setting has no effect and the old YAML setting prevents startup.
+Browser sessions have fixed idle and maximum lifetimes. Retired pre-v0.1
+configuration settings are not accepted by the current YAML configuration loader.
 
 ## Model provider
 
@@ -331,11 +329,3 @@ automatic Investigations. If the current backlog cannot fit them, the whole deli
 refused with `503` and `Retry-After`. A delivery needing more slots than the configured
 limit receives permanent `400`. Without a model provider, alert intake records Incident state
 without reserving Investigation capacity.
-
-## Upgrading to Disconnect
-
-The Disconnect upgrade converts previously disabled Integrations to disconnected records. It clears their saved credentials, webhook secrets, verification results, and provider bindings. Historical investigations, evidence, conversations, and audit records remain available. Active Integrations keep their access.
-
-Before upgrading, inventory disabled Integrations without exporting secrets and notify their Admins. Take a secure database backup, then stop and drain all backend processes. Mixed versions are unsupported.
-
-Previously disabled Integrations cannot be enabled again. Create a new Integration with fresh credentials or provider authorization. Reverting the software cannot restore cleared secrets. Recovery requires the backup and a coordinated rollback.

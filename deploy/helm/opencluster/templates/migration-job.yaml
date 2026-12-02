@@ -1,0 +1,42 @@
+{{- if .Values.migration.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: {{ printf "%s-migration-" .Release.Name | quote }}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migration
+          image: {{ printf "%s:%s" (required "Set image.repository to the control-plane release repository" .Values.image.repository) (required "Set image.tag to the control-plane release tag" .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/migration"]
+          env:
+            - name: OC_DATABASE_DSN_FILE
+              value: "/run/opencluster/secrets/{{ .Values.database.dsnKey }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: database
+              mountPath: /run/opencluster/secrets
+              readOnly: true
+      volumes:
+        - name: database
+          secret:
+            secretName: {{ required "database.existingSecret is required" .Values.database.existingSecret }}
+            defaultMode: 0440
+{{- end }}

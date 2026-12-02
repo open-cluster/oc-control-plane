@@ -102,16 +102,6 @@ OpenCluster validates the Conclusion and commits it with the Investigation execu
 Chat commits the assistant Message and Conversation checkpoint together.
 A crash before commit can regenerate the report from the completed checkpoint without resuming
 the investigative reply.
-If your deployment predates Slack Chat, first upgrade Slack Chat admission and delivery
-together. To retire assigned Investigations, pause Slack intake and let accepted Investigations
-and Slack deliveries finish on that release. If a failed legacy delivery still owns a Slack
-stream, verify its closure at Slack and record the disposition before clearing the legacy
-stream flag. The delivery worker processes pending deliveries, so failed deliveries need
-operator review.
-
-Stop every instance of the old release before starting the retirement migration. The migration
-refuses outstanding legacy work and removes dormant legacy Slack context. Historical Messages
-and reports remain readable.
 Slack delivery has its own lease and retries updates to the same provider message. When Slack
 Interactivity is enabled, the person who asked can answer a clarification or cancel the reply.
 An initial post with an unknown outcome is recorded for review.
@@ -181,10 +171,17 @@ See [SECURITY.md](./SECURITY.md) and the
 The fastest way to run OpenCluster locally is with Docker Compose:
 
 ```bash
-docker compose -f deploy/compose/compose.yaml up --build
+docker compose -f deploy/compose/compose.yaml run --build --rm migration &&
+docker compose -f deploy/compose/compose.yaml up
 ```
 
 A local deployment requires PostgreSQL, an encryption key, and a supported model provider.
+Run one migration command at a time per database before starting the control plane for a
+new installation or release. Repeating the command skips applied migrations. The control
+plane checks schema compatibility at startup using a read-only transaction.
+v0.1 initializes a fresh database with one initial migration. Databases from earlier
+development builds are not upgraded in place. Back up retained data and provision an
+empty application database for v0.1. The migration command never resets an existing database.
 
 Follow [Docker Compose setup](https://docs.open-cluster.io/self-hosting/docker-compose) for installation and private initial signup.
 With a compatible frontend, open `/setup` over a trusted private connection to create

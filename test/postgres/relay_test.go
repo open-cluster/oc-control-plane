@@ -408,7 +408,7 @@ func migratedDatabase(t *testing.T) (*storage.Database, uuid.UUID) {
 	t.Helper()
 
 	database := openDatabaseForTest(t, postgresDSN(t))
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatalf("migrating: %v", err)
 	}
 	organization := uuid.MustParse(testOrganization)

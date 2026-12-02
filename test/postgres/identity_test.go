@@ -20,7 +20,7 @@ func TestLocalBootstrapRollsBackUserWhenTheSessionCannotBeIssued(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	_, _, err := database.BootstrapLocalUser(ctx,
@@ -55,7 +55,7 @@ func TestMembershipIsUniqueByUserAndRemovalKeepsTheUser(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	user, _, err := database.BootstrapLocalUser(ctx, "Operations", "admin@example.test", "Admin",
@@ -91,7 +91,7 @@ func TestConcurrentAdminChangesPreserveLastAdmin(t *testing.T) {
 	defer cancel()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	user, issued, err := database.BootstrapLocalUser(ctx,
@@ -167,7 +167,7 @@ func TestAUserWithLocalCredentialsCannotBeDeletedByCascade(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	user, _, err := database.BootstrapLocalUser(ctx, "Operations", "admin@example.test", "Admin", "encoded password with sufficient length", make([]byte, 32), "")
@@ -196,7 +196,7 @@ func TestConcurrentLocalBootstrapCreatesOneUser(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,7 +237,7 @@ func TestRecoveryAndLocalSignInSerializeBothLockOrders(t *testing.T) {
 			defer cancel()
 			dsn := postgresDSN(t)
 			database := openDatabaseForTest(t, dsn)
-			if _, err := database.Migrate(ctx); err != nil {
+			if _, err := migrateTestDatabase(database, ctx); err != nil {
 				t.Fatal(err)
 			}
 			previous := "previous encoded password verifier"
@@ -324,7 +324,7 @@ func awaitDatabaseLockWaiters(t *testing.T, ctx context.Context, connection *pgx
 func TestLocalSessionIssuanceRejectsReplacedVerifier(t *testing.T) {
 	ctx := context.Background()
 	database := openDatabaseForTest(t, postgresDSN(t))
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	previous := "previous encoded password verifier"
@@ -362,7 +362,7 @@ func TestPasswordMutationsRollBackWhenAuditFails(t *testing.T) {
 			ctx := context.Background()
 			dsn := postgresDSN(t)
 			database := openDatabaseForTest(t, dsn)
-			if _, err := database.Migrate(ctx); err != nil {
+			if _, err := migrateTestDatabase(database, ctx); err != nil {
 				t.Fatal(err)
 			}
 			digest := make([]byte, 32)
@@ -404,7 +404,7 @@ func TestRecoveryDoesNotConvertOIDCUsers(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	connection, err := pgx.Connect(ctx, dsn)
@@ -428,7 +428,7 @@ func TestRecoveryDoesNotConvertOIDCUsers(t *testing.T) {
 func TestRecoveryTargetsExistingLocalUserAndDeletesSessions(t *testing.T) {
 	ctx := context.Background()
 	database := openDatabaseForTest(t, postgresDSN(t))
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	digest := make([]byte, 32)
@@ -458,7 +458,7 @@ func TestSessionCleanupIsGlobalAndBounded(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	user, _, err := database.BootstrapLocalUser(ctx, "Operations", "admin@example.test", "Admin",
@@ -500,7 +500,7 @@ func TestCurrentSessionDeletionRollsBackWhenDeploymentAuditFails(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	digest := make([]byte, 32)
@@ -544,7 +544,7 @@ func TestSessionLookupIsReadOnly(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	digest := make([]byte, 32)
@@ -580,7 +580,7 @@ func TestSessionRefreshSerializesWithExpiryAndRevocation(t *testing.T) {
 	defer cancel()
 	dsn := postgresDSN(t)
 	db := openDatabaseForTest(t, dsn)
-	if _, err := db.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(db, ctx); err != nil {
 		t.Fatal(err)
 	}
 	digest := make([]byte, 32)
@@ -732,7 +732,7 @@ func TestSessionLookupRejectsExpiredAndDisabledUsers(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	digest := make([]byte, 32)

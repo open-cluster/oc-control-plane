@@ -13,7 +13,7 @@ func TestLocalSignupCannotReopenAfterAccountRemoval(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
-	if _, err := database.Migrate(ctx); err != nil {
+	if _, err := migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	user, _, err := database.BootstrapLocalUser(ctx, "Platform Team", "admin@example.test", "Admin",
@@ -33,7 +33,7 @@ func TestLocalSignupCannotReopenAfterAccountRemoval(t *testing.T) {
 	}
 	database.Close()
 	database = openDatabaseForTest(t, dsn)
-	if _, err = database.Migrate(ctx); err != nil {
+	if _, err = migrateTestDatabase(database, ctx); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err = database.BootstrapLocalUser(ctx, "Another Team", "another@example.test", "Another",

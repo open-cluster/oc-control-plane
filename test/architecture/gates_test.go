@@ -20,7 +20,7 @@ const moduleRoot = "../.."
 func TestBaselineUsesChangesVocabulary(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(moduleRoot, "internal", "store", "postgres", "migrations", "0001_current_schema.sql")
+	path := filepath.Join(moduleRoot, "internal", "store", "migration", "migrations", "0001_initial.sql")
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -68,8 +68,9 @@ func TestOnlyStorageImportsTheDatabaseDriver(t *testing.T) {
 
 	const driver = "github.com/jackc/pgx/v5"
 	allowed := map[string]bool{
-		"internal/store/postgres": true,
-		"test/architecture":       true,
+		"internal/store/postgres":  true,
+		"internal/store/migration": true,
+		"test/architecture":        true,
 	}
 
 	for _, loaded := range loadPackages(t) {
@@ -79,7 +80,7 @@ func TestOnlyStorageImportsTheDatabaseDriver(t *testing.T) {
 		}
 		for imported := range loaded.Imports {
 			if imported == driver || strings.HasPrefix(imported, driver+"/") {
-				t.Errorf("%s imports %s; database access belongs in internal/store/postgres",
+				t.Errorf("%s imports %s; database access belongs in internal/store",
 					path, imported)
 			}
 		}
@@ -115,7 +116,7 @@ func TestExportedStorageFunctionsTakeAnOrganization(t *testing.T) {
 	databaseWide := map[string]string{
 		"BootstrapLocalUser": "deployment bootstrap atomically creates the first Organization, User, Membership, password, and session",
 		"OpenDatabase":       "constructs the deployment pool; performs no tenant read",
-		"Migrate":            "applies schema to the deployment database; touches no tenant row",
+		"CheckSchema":        "checks the deployment migration ledger without reading tenant rows or changing the schema",
 		"Ping":               "reports deployment database reachability; reads no tenant data",
 		"Close":              "releases the deployment pool",
 		"IntegrationByID": "resolves a tenant FROM an opaque integration identifier; " +

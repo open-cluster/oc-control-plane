@@ -22,7 +22,7 @@ import (
 
 func TestAlertBatchSharesAdmissionLockWithManualInvestigationAndChat(t *testing.T) {
 	database := openDatabaseForTest(t, postgresDSN(t)+"&pool_max_conns=6")
-	if _, err := database.Migrate(context.Background()); err != nil {
+	if _, err := migrateTestDatabase(database, context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	organization := uuid.MustParse(testOrganization)

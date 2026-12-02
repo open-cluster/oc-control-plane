@@ -10,6 +10,9 @@ database:
   existingSecret: opencluster-database
   dsnKey: postgres-dsn
 
+migration:
+  enabled: false
+
 credentials:
   existingSecret: opencluster-credentials
   sealingKey: sealing-key
