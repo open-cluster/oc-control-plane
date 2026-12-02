@@ -58,6 +58,31 @@ func (q *Queries) AcceptedConversationMessage(ctx context.Context, arg AcceptedC
 	return i, err
 }
 
+const chatExecutionReplyWindow = `-- name: ChatExecutionReplyWindow :one
+SELECT window_from, window_until
+FROM conversation_message
+WHERE org_id = $1 AND conversation_id = $2
+  AND sequence = $3
+`
+
+type ChatExecutionReplyWindowParams struct {
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	MessageSequence int64
+}
+
+type ChatExecutionReplyWindowRow struct {
+	WindowFrom  time.Time
+	WindowUntil time.Time
+}
+
+func (q *Queries) ChatExecutionReplyWindow(ctx context.Context, arg ChatExecutionReplyWindowParams) (ChatExecutionReplyWindowRow, error) {
+	row := q.db.QueryRow(ctx, chatExecutionReplyWindow, arg.OrgID, arg.ConversationID, arg.MessageSequence)
+	var i ChatExecutionReplyWindowRow
+	err := row.Scan(&i.WindowFrom, &i.WindowUntil)
+	return i, err
+}
+
 const chatFallbackMessage = `-- name: ChatFallbackMessage :one
 SELECT m.text
 FROM conversation c
@@ -131,6 +156,78 @@ type ClearConversationPendingInputParams struct {
 func (q *Queries) ClearConversationPendingInput(ctx context.Context, arg ClearConversationPendingInputParams) error {
 	_, err := q.db.Exec(ctx, clearConversationPendingInput, arg.OrgID, arg.ConversationID)
 	return err
+}
+
+const conversationAgentInput = `-- name: ConversationAgentInput :one
+SELECT m.text, m.author_id, c.source, CASE WHEN i.incident_id IS NULL OR c.source <> 'web' THEN '' ELSE jsonb_build_object(
+       'title', left(i.title, 512), 'firstSeenAt', i.first_seen_at,
+       'lastSeenAt', i.last_seen_at, 'resolvedAt', i.resolved_at)::text END::text AS incident_summary
+  FROM conversation_message m
+  JOIN conversation c USING (org_id, conversation_id)
+  LEFT JOIN incident i ON i.org_id = c.org_id AND i.incident_id = c.incident_id
+ WHERE m.org_id = $1 AND m.conversation_id = $2 AND m.sequence = $3
+`
+
+type ConversationAgentInputParams struct {
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	MessageSequence int64
+}
+
+type ConversationAgentInputRow struct {
+	Text            string
+	AuthorID        string
+	Source          string
+	IncidentSummary string
+}
+
+func (q *Queries) ConversationAgentInput(ctx context.Context, arg ConversationAgentInputParams) (ConversationAgentInputRow, error) {
+	row := q.db.QueryRow(ctx, conversationAgentInput, arg.OrgID, arg.ConversationID, arg.MessageSequence)
+	var i ConversationAgentInputRow
+	err := row.Scan(
+		&i.Text,
+		&i.AuthorID,
+		&i.Source,
+		&i.IncidentSummary,
+	)
+	return i, err
+}
+
+const conversationOrigin = `-- name: ConversationOrigin :one
+SELECT c.source, i.integration_id,
+coalesce(s.channel_id, '')::text AS channel, coalesce(s.thread_ts, '')::text AS thread
+FROM conversation c
+LEFT JOIN slack_conversation s ON s.org_id = c.org_id AND s.conversation_id = c.conversation_id
+LEFT JOIN integration i ON i.org_id = c.org_id AND i.integration_id = s.integration_id AND i.provider = 'slack'
+    AND NOT i.disconnected AND i.verification_status = 'verified' AND i.verified_at IS NOT NULL
+    AND EXISTS (SELECT 1 FROM integration_installation installed
+                 WHERE installed.org_id = i.org_id AND installed.integration_id = i.integration_id
+                   AND installed.provider = i.provider)
+WHERE c.org_id = $1 AND c.conversation_id = $2 AND c.deleted_at IS NULL
+`
+
+type ConversationOriginParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+type ConversationOriginRow struct {
+	Source        string
+	IntegrationID pgtype.UUID
+	Channel       string
+	Thread        string
+}
+
+func (q *Queries) ConversationOrigin(ctx context.Context, arg ConversationOriginParams) (ConversationOriginRow, error) {
+	row := q.db.QueryRow(ctx, conversationOrigin, arg.OrgID, arg.ConversationID)
+	var i ConversationOriginRow
+	err := row.Scan(
+		&i.Source,
+		&i.IntegrationID,
+		&i.Channel,
+		&i.Thread,
+	)
+	return i, err
 }
 
 const deleteConversationCheckpoints = `-- name: DeleteConversationCheckpoints :exec

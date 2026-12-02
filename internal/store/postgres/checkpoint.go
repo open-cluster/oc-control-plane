@@ -9,7 +9,9 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+
+	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var ErrAgentCheckpoint = errors.New("agent checkpoint is invalid")
@@ -23,7 +25,11 @@ type AgentStateSaver struct {
 var _ agent.StateSaver = (*AgentStateSaver)(nil)
 
 func (p *Database) AgentStateSaver(organization uuid.UUID, execution AgentExecution) *AgentStateSaver {
-	return &AgentStateSaver{database: p, organization: organization, execution: execution}
+	return &AgentStateSaver{
+		database:     p,
+		organization: organization,
+		execution:    execution,
+	}
 }
 
 func (s *AgentStateSaver) SaveState(ctx context.Context, session string, state *agent.AgentState) error {
@@ -60,9 +66,11 @@ func encodeAgentCheckpoint(session string, state *agent.AgentState) ([]byte, err
 	return checkpoint, nil
 }
 
-func writeAgentCheckpoint(ctx context.Context, queries *dbgen2.Queries, org uuid.UUID, execution AgentExecution, checkpoint []byte) error {
-	written, err := queries.SaveAgentCheckpoint(ctx, dbgen2.SaveAgentCheckpointParams{
-		OrgID: org, SessionID: execution.SessionID(), ExecutionID: execution.ID,
+func writeAgentCheckpoint(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, execution AgentExecution, checkpoint []byte) error {
+	written, err := queries.SaveAgentCheckpoint(ctx, dbgen.SaveAgentCheckpointParams{
+		OrgID:          org,
+		SessionID:      execution.SessionID(),
+		ExecutionID:    execution.ID,
 		ConversationID: optionalUUID(execution.ConversationID),
 		State:          checkpoint,
 	})
@@ -86,8 +94,10 @@ func (s *AgentStateSaver) Restore(ctx context.Context) (*agent.AgentState, uuid.
 	var state *agent.AgentState
 	var writer uuid.UUID
 	err := s.database.withAgentLease(ctx, s.organization, s.execution, func(tx pgx.Tx) error {
-		row, err := s.database.queries.WithTx(tx).RestoreAgentCheckpoint(ctx, dbgen2.RestoreAgentCheckpointParams{
-			OrgID: s.organization, SessionID: session, ExecutionID: s.execution.ID,
+		row, err := s.database.queries.WithTx(tx).RestoreAgentCheckpoint(ctx, dbgen.RestoreAgentCheckpointParams{
+			OrgID:          s.organization,
+			SessionID:      session,
+			ExecutionID:    s.execution.ID,
 			ConversationID: optionalUUID(s.execution.ConversationID),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -121,30 +131,36 @@ func (s *AgentStateSaver) DeleteSession(ctx context.Context, session string) err
 		return ErrAgentCheckpoint
 	}
 	return s.database.withAgentLease(ctx, s.organization, s.execution, func(tx pgx.Tx) error {
-		return s.database.queries.WithTx(tx).DeleteAgentSessionCheckpoint(ctx, dbgen2.DeleteAgentSessionCheckpointParams{
-			OrgID: s.organization, SessionID: session, ExecutionID: s.execution.ID,
+		return s.database.queries.WithTx(tx).DeleteAgentSessionCheckpoint(ctx, dbgen.DeleteAgentSessionCheckpointParams{
+			OrgID:       s.organization,
+			SessionID:   session,
+			ExecutionID: s.execution.ID,
 		})
 	})
 }
 
-func finishAgentCheckpoint(ctx context.Context, queries *dbgen2.Queries, org uuid.UUID, execution AgentExecution, status AgentExecutionStatus) error {
+func finishAgentCheckpoint(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, execution AgentExecution, status executionstate.Status) error {
 	switch status {
-	case AgentExecutionCompleted:
+	case executionstate.Completed:
 		if execution.ConversationID == uuid.Nil {
 			return nil
 		}
 		// Promotion and removal of the previous Conversation snapshot commit with the outcome.
-		if err := queries.DeletePreviousConversationCheckpoint(ctx, dbgen2.DeletePreviousConversationCheckpointParams{
-			OrgID: org, ConversationID: execution.ConversationID,
-			SessionID: execution.SessionID(), ExecutionID: execution.ID,
+		if err := queries.DeletePreviousConversationCheckpoint(ctx, dbgen.DeletePreviousConversationCheckpointParams{
+			OrgID:          org,
+			ConversationID: execution.ConversationID,
+			SessionID:      execution.SessionID(),
+			ExecutionID:    execution.ID,
 		}); err != nil {
 			return err
 		}
-		return queries.PromoteConversationCheckpoint(ctx, dbgen2.PromoteConversationCheckpointParams{
-			OrgID: org, SessionID: execution.SessionID(), ExecutionID: execution.ID,
+		return queries.PromoteConversationCheckpoint(ctx, dbgen.PromoteConversationCheckpointParams{
+			OrgID:       org,
+			SessionID:   execution.SessionID(),
+			ExecutionID: execution.ID,
 		})
-	case AgentExecutionFailed, AgentExecutionCancelled:
-		return queries.DeleteExecutionCheckpoint(ctx, dbgen2.DeleteExecutionCheckpointParams{
+	case executionstate.Failed, executionstate.Cancelled:
+		return queries.DeleteExecutionCheckpoint(ctx, dbgen.DeleteExecutionCheckpointParams{
 			OrgID: org, ExecutionID: execution.ID,
 		})
 	default:

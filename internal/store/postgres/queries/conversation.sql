@@ -143,3 +143,30 @@ FROM conversation
 WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
   AND source = 'web' AND deleted_at IS NULL
 FOR UPDATE;
+
+-- name: ConversationOrigin :one
+SELECT c.source, i.integration_id,
+coalesce(s.channel_id, '')::text AS channel, coalesce(s.thread_ts, '')::text AS thread
+FROM conversation c
+LEFT JOIN slack_conversation s ON s.org_id = c.org_id AND s.conversation_id = c.conversation_id
+LEFT JOIN integration i ON i.org_id = c.org_id AND i.integration_id = s.integration_id AND i.provider = 'slack'
+    AND NOT i.disconnected AND i.verification_status = 'verified' AND i.verified_at IS NOT NULL
+    AND EXISTS (SELECT 1 FROM integration_installation installed
+                 WHERE installed.org_id = i.org_id AND installed.integration_id = i.integration_id
+                   AND installed.provider = i.provider)
+WHERE c.org_id = sqlc.arg(org_id) AND c.conversation_id = sqlc.arg(conversation_id) AND c.deleted_at IS NULL;
+
+-- name: ConversationAgentInput :one
+SELECT m.text, m.author_id, c.source, CASE WHEN i.incident_id IS NULL OR c.source <> 'web' THEN '' ELSE jsonb_build_object(
+       'title', left(i.title, 512), 'firstSeenAt', i.first_seen_at,
+       'lastSeenAt', i.last_seen_at, 'resolvedAt', i.resolved_at)::text END::text AS incident_summary
+  FROM conversation_message m
+  JOIN conversation c USING (org_id, conversation_id)
+  LEFT JOIN incident i ON i.org_id = c.org_id AND i.incident_id = c.incident_id
+ WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id) AND m.sequence = sqlc.arg(message_sequence);
+
+-- name: ChatExecutionReplyWindow :one
+SELECT window_from, window_until
+FROM conversation_message
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
+  AND sequence = sqlc.arg(message_sequence);

@@ -57,7 +57,7 @@ func TestAgentRecoveryKeepsLastCompletedConversation(t *testing.T) {
 	if err := database.AgentStateSaver(org, first).SaveState(ctx, first.SessionID(), snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.FinishAgentExecution(ctx, org, first, storage.AgentExecutionCompleted, "Port saved.", nil, investigation.Usage{}); err != nil {
+	if err := database.FinishAgentExecution(ctx, org, first, execution.Completed, "Port saved.", nil, investigation.Usage{}); err != nil {
 		t.Fatal(err)
 	}
 	interrupted := admitAndClaim("Inspect another service")
@@ -125,7 +125,7 @@ func TestSlackChatRestoresNativeContextAndRechecksInstallation(t *testing.T) {
 		t.Fatalf("first Slack Chat restored prior state: %v, %s, %v", restored, writer, err)
 	}
 	state := &agent.AgentState{SchemaVersion: agent.StateSchemaVersion, SessionID: first.SessionID(), Summary: "Native Chat context"}
-	if err := database.FinishAgentExecution(ctx, org, first, storage.AgentExecutionCompleted, "Native reply", nil, investigation.Usage{}, state); err != nil {
+	if err := database.FinishAgentExecution(ctx, org, first, execution.Completed, "Native reply", nil, investigation.Usage{}, state); err != nil {
 		t.Fatal(err)
 	}
 	accept("3.0")
@@ -146,11 +146,11 @@ func TestSlackChatRestoresNativeContextAndRechecksInstallation(t *testing.T) {
 	if _, _, err := database.AgentToolScope(ctx, org, followUp); !errors.Is(err, storage.ErrAgentToolRunUnavailable) {
 		t.Fatalf("revoked Slack installation could get a Tool scope: %v", err)
 	}
-	if err := database.FinishAgentExecution(ctx, org, followUp, storage.AgentExecutionCompleted, "Revoked result", nil,
+	if err := database.FinishAgentExecution(ctx, org, followUp, execution.Completed, "Revoked result", nil,
 		investigation.Usage{}); !errors.Is(err, storage.ErrAgentToolRunUnavailable) {
 		t.Fatalf("revoked Slack installation could commit Chat output: %v", err)
 	}
-	if err := database.FinishAgentExecution(ctx, org, followUp, storage.AgentExecutionFailed, "", nil, investigation.Usage{}); err != nil {
+	if err := database.FinishAgentExecution(ctx, org, followUp, execution.Failed, "", nil, investigation.Usage{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := database.ClaimNextAgentExecution(ctx, time.Minute); !errors.Is(err, storage.ErrAgentExecutionUnavailable) {
@@ -272,7 +272,7 @@ func TestAgentCoordinatorCommitsReply(t *testing.T) {
 func awaitAgentResult(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org, id uuid.UUID, answer string, requests *atomic.Int32, wantCalls int32) {
 	t.Helper()
 	for {
-		var status storage.AgentExecutionStatus
+		var status execution.Status
 		var count int
 		var text string
 		if err := pool.QueryRow(ctx, `
@@ -283,13 +283,13 @@ func awaitAgentResult(t *testing.T, ctx context.Context, pool *pgxpool.Pool, org
 			org, id, int16(conversation.RoleAssistant)).Scan(&status, &count, &text); err != nil {
 			t.Fatal(err)
 		}
-		if status == storage.AgentExecutionCompleted {
+		if status == execution.Completed {
 			if count != 1 || text != answer || (wantCalls > 0 && requests.Load() != wantCalls) {
 				t.Fatalf("terminal row and one Message were not committed together: count %d, text %q, requests %d", count, text, requests.Load())
 			}
 			break
 		}
-		if count != 0 || status == storage.AgentExecutionFailed {
+		if count != 0 || status == execution.Failed {
 			t.Fatalf("unexpected intermediate state: %s, assistant messages %d", status, count)
 		}
 		select {
@@ -319,7 +319,7 @@ func TestAgentExecutionCannotPublishAfterOwnershipEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			finish := func(owner uuid.UUID) error {
-				return database.FinishAgentExecution(ctx, owner, stale, storage.AgentExecutionCompleted, "stale reply", nil, investigation.Usage{})
+				return database.FinishAgentExecution(ctx, owner, stale, execution.Completed, "stale reply", nil, investigation.Usage{})
 			}
 			if err := finish(foreignOrg); !errors.Is(err, storage.ErrAgentLeaseLost) {
 				t.Fatalf("foreign result write error = %v", err)
@@ -960,11 +960,11 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 				}, nil
 			})
 			awaitAgentResult(t, ctx, pool, org, next.ID, "next answer", &requests, 0)
-			var status storage.AgentExecutionStatus
+			var status execution.Status
 			var hasReply bool
 			err = pool.QueryRow(ctx, "SELECT status, reply_message_sequence IS NOT NULL FROM agent_execution WHERE org_id = $1 AND execution_id = $2",
 				org, first.ID).Scan(&status, &hasReply)
-			if err != nil || status != storage.AgentExecutionFailed || hasReply {
+			if err != nil || status != execution.Failed || hasReply {
 				t.Fatalf("incomplete reply persisted as %s, hasReply %t: %v", status, hasReply, err)
 			}
 			if fault == "iteration limit" && !forced.Load() {
@@ -1050,7 +1050,7 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 	if _, err := database.AgentInvestigationInput(ctx, org, claim); !errors.Is(err, storage.ErrAgentLeaseLost) {
 		t.Fatalf("canceled Investigation could still read its input: %v", err)
 	}
-	if err := database.FinishAgentExecution(ctx, org, claim, storage.AgentExecutionCompleted, "",
+	if err := database.FinishAgentExecution(ctx, org, claim, execution.Completed, "",
 		&investigation.Conclusion{Status: investigation.Inconclusive, Summary: "stale"}, investigation.Usage{}); !errors.Is(err, storage.ErrAgentLeaseLost) {
 		t.Fatalf("canceled Investigation accepted a terminal write: %v", err)
 	}
@@ -1070,21 +1070,21 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 		},
 	}
 	conclusion.Status = investigation.SupportedExplanation
-	if err := database.FinishAgentExecution(ctx, org, claim, storage.AgentExecutionCompleted, "",
+	if err := database.FinishAgentExecution(ctx, org, claim, execution.Completed, "",
 		conclusion, investigation.Usage{}); err == nil {
 		t.Fatal("native finalization accepted a supported explanation without an explanatory Finding")
 	}
 	conclusion.Status = investigation.HistoricalAnswerOnly
-	if err := database.FinishAgentExecution(ctx, org, claim, storage.AgentExecutionCompleted, "",
+	if err := database.FinishAgentExecution(ctx, org, claim, execution.Completed, "",
 		conclusion, investigation.Usage{}); !errors.Is(err, investigation.ErrInvalidConclusion) {
 		t.Fatalf("standalone Investigation accepted answer_only: %v", err)
 	}
 	conclusion.Status = ""
-	if err := database.FinishAgentExecution(ctx, org, claim, storage.AgentExecutionCompleted, "",
+	if err := database.FinishAgentExecution(ctx, org, claim, execution.Completed, "",
 		conclusion, investigation.Usage{}); !errors.Is(err, investigation.ErrInvalidConclusion) {
 		t.Fatalf("standalone Investigation accepted an unassessed reply: %v", err)
 	}
-	if err := database.FinishAgentExecution(ctx, org, claim, storage.AgentExecutionFailed, "", nil, investigation.Usage{}); err != nil {
+	if err := database.FinishAgentExecution(ctx, org, claim, execution.Failed, "", nil, investigation.Usage{}); err != nil {
 		t.Fatal(err)
 	}
 	entity, work := admit("Inspect checkout")
@@ -1134,7 +1134,7 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 		}, nil
 	})
 	for {
-		var status storage.AgentExecutionStatus
+		var status execution.Status
 		var result investigation.Status
 		var summary string
 		var usage investigation.Usage
@@ -1144,13 +1144,13 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if status == storage.AgentExecutionCompleted {
+		if status == execution.Completed {
 			if result != investigation.StatusConcluded || summary != answer || usage != (investigation.Usage{InputTokens: 17, OutputTokens: 3}) {
 				t.Fatalf("expected an atomic Investigation conclusion, got %s, %q and usage %+v", result, summary, usage)
 			}
 			break
 		}
-		if result != investigation.StatusRunning || status == storage.AgentExecutionFailed || summary != "" {
+		if result != investigation.StatusRunning || status == execution.Failed || summary != "" {
 			t.Fatalf("unexpected intermediate result: %s, %s, %q", status, result, summary)
 		}
 		select {
@@ -1168,9 +1168,9 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 			t.Fatal("unavailable evidence supported a completed Investigation")
 		}
 		if result.Status == investigation.StatusFailed {
-			var status storage.AgentExecutionStatus
+			var status execution.Status
 			if err := pool.QueryRow(ctx, `SELECT status FROM agent_execution WHERE org_id = $1 AND execution_id = $2`,
-				org, rejectedWork).Scan(&status); err != nil || status != storage.AgentExecutionFailed {
+				org, rejectedWork).Scan(&status); err != nil || status != execution.Failed {
 				t.Fatalf("evidence rejection did not terminalize execution: %v, %v", status, err)
 			}
 			break
@@ -1378,7 +1378,7 @@ func TestAskUserCheckpointAndAnswerCommitBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	snapshot := func(status string) *execution.PendingInput {
+	snapshot := func(status execution.Status) *execution.PendingInput {
 		t.Helper()
 		snapshot, err := database.ChatExecutionSnapshot(ctx, principal, org, chat.ID, queued.ID)
 		if err != nil || snapshot.Status != status {

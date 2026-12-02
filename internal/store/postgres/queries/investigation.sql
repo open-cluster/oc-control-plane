@@ -91,3 +91,11 @@ SELECT sqlc.embed(integration),
 FROM integration
 WHERE integration.org_id = sqlc.arg(org_id) AND NOT integration.disconnected
 ORDER BY integration.name;
+
+-- name: FinishAgentInvestigation :execrows
+UPDATE investigation
+SET status = sqlc.arg(status), conclusion = sqlc.arg(conclusion),
+    error = sqlc.arg(error), concluded_at = now(),
+    spend_input_tokens = sqlc.arg(input_tokens), spend_output_tokens = sqlc.arg(output_tokens)
+WHERE org_id = sqlc.arg(org_id) AND investigation_id = sqlc.arg(investigation_id)
+  AND status = sqlc.arg(running_status)::smallint;

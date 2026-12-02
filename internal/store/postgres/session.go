@@ -10,11 +10,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 type SignedIn struct {
@@ -60,7 +60,7 @@ func (p *Database) IssueLocalSession(
 	var issued session.Session
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		current, err := queries.LockLocalPasswordForSignIn(ctx, dbgen2.LockLocalPasswordForSignInParams{
+		current, err := queries.LockLocalPasswordForSignIn(ctx, dbgen.LockLocalPasswordForSignInParams{
 			UserID: userID, Issuer: LocalIssuer,
 		})
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != previous) {
@@ -79,7 +79,7 @@ func (p *Database) IssueLocalSession(
 }
 
 func issueSessionIn(
-	ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID,
+	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
 	userID uuid.UUID, digest []byte, actor audit.Actor, sourceAddress string, detail audit.Detail,
 ) (session.Session, error) {
 	issued, err := insertSession(ctx, queries, userID, digest)
@@ -105,9 +105,9 @@ func issueSessionIn(
 	return issued, nil
 }
 
-func insertSession(ctx context.Context, queries *dbgen2.Queries, userID uuid.UUID, digest []byte) (session.Session, error) {
+func insertSession(ctx context.Context, queries *dbgen.Queries, userID uuid.UUID, digest []byte) (session.Session, error) {
 	idle, _ := session.Lifetimes()
-	row, err := queries.IssueSession(ctx, dbgen2.IssueSessionParams{
+	row, err := queries.IssueSession(ctx, dbgen.IssueSessionParams{
 		CredentialDigest: digest, UserID: userID, IdleLifetime: sessionInterval(idle),
 	})
 	if err != nil {
@@ -118,7 +118,7 @@ func insertSession(ctx context.Context, queries *dbgen2.Queries, userID uuid.UUI
 
 func (p *Database) SessionByToken(ctx context.Context, digest []byte) (SignedIn, error) {
 	_, maximum := session.Lifetimes()
-	row, err := p.queries.SessionByToken(ctx, dbgen2.SessionByTokenParams{
+	row, err := p.queries.SessionByToken(ctx, dbgen.SessionByTokenParams{
 		CredentialDigest: digest, MaximumLifetime: sessionInterval(maximum),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -155,7 +155,7 @@ func (p *Database) RefreshSession(ctx context.Context, principal authz.Principal
 	}
 	const renewalThreshold = 30 * time.Minute
 	idle, maximum := session.Lifetimes()
-	expires, err := p.queries.RefreshSession(ctx, dbgen2.RefreshSessionParams{
+	expires, err := p.queries.RefreshSession(ctx, dbgen.RefreshSessionParams{
 		SessionID: principal.SessionID(), UserID: principal.UserID(), CredentialDigest: digest,
 		OrgID: organization, IdleLifetime: sessionInterval(idle),
 		MaximumLifetime: sessionInterval(maximum), RenewalWindow: sessionInterval(idle - renewalThreshold),
@@ -191,7 +191,7 @@ func (p *Database) DeleteCurrentSession(ctx context.Context, principal authz.Pri
 	}
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		deleted, err := queries.DeleteCurrentSession(ctx, dbgen2.DeleteCurrentSessionParams{
+		deleted, err := queries.DeleteCurrentSession(ctx, dbgen.DeleteCurrentSessionParams{
 			SessionID: id, UserID: userID,
 		})
 		if err != nil {

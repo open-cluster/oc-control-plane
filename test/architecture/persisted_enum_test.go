@@ -14,6 +14,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/alertevent"
 	"github.com/open-cluster/oc-control-plane/internal/changes"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
@@ -84,6 +85,23 @@ func TestPersistedIntegrationStatusValuesAreFrozen(t *testing.T) {
 	}
 }
 
+func TestPersistedExecutionStatusValuesAreFrozen(t *testing.T) {
+	t.Parallel()
+
+	for fixed, status := range map[string]execution.Status{
+		"queued":      execution.Queued,
+		"running":     execution.Running,
+		"needs_input": execution.NeedsInput,
+		"completed":   execution.Completed,
+		"failed":      execution.Failed,
+		"cancelled":   execution.Cancelled,
+	} {
+		if string(status) != fixed {
+			t.Errorf("execution status = %q, want persisted value %q", status, fixed)
+		}
+	}
+}
+
 var (
 	jobStatusValues = []int{
 		int(storage.JobPending), int(storage.JobLeased), int(storage.JobSucceeded),
@@ -115,11 +133,11 @@ var enumColumns = map[string]map[string][]int{
 	"CancelInvestigationRelayJobs": {"status": jobStatusValues},
 	"CancelIntegrationRelayJobs":   {"status": jobStatusValues},
 	"FailDisconnectedSlackReplies": {"status": slackReplyValues},
-	"lease.go":                     {"status": jobStatusValues},
-	"result.go":                    {"status": jobStatusValues},
-	"job.go": {"status": append(append([]int(nil), jobStatusValues...),
+	"relay_lease.go":               {"status": jobStatusValues},
+	"relay_result.go":              {"status": jobStatusValues},
+	"relay_job.go": {"status": append(append([]int(nil), jobStatusValues...),
 		investigationStatusValues...)},
-	"relays.go":             {"status": jobStatusValues},
+	"relay_roster.go":       {"status": jobStatusValues},
 	"UpsertAlertEvent":      {"status": alertEventStatusValues},
 	"OpenIncident":          {"status": incidentStatusValues},
 	"RefreshIncident":       {"status": alertEventStatusValues},
@@ -127,7 +145,7 @@ var enumColumns = map[string]map[string][]int{
 	"slack_reply.go":        {"status": append(append([]int(nil), slackReplyValues...), investigationStatusValues...), "role": conversationRoleValues},
 	"investigation.go": {"status": append(append(append([]int(nil), investigationStatusValues...),
 		incidentStatusValues...), jobStatusValues...)},
-	"agent_execution.go":       {"status": investigationStatusValues, "role": conversationRoleValues},
+	"execution.go":             {"status": investigationStatusValues, "role": conversationRoleValues},
 	"execution_snapshot.go":    {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "role": conversationRoleValues},
 	"conversation_messages.go": {"role": conversationRoleValues},
 	"investigation_lease.go":   {"status": investigationStatusValues},
@@ -136,7 +154,7 @@ var enumColumns = map[string]map[string][]int{
 			incidentStatusValues...),
 		"role": conversationRoleValues,
 	},
-	"changes.go": {"change_kind": changeKindValues},
+	"relay_inventory.go": {"change_kind": changeKindValues},
 }
 
 var scannedColumns = []string{

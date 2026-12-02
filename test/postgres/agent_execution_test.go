@@ -66,7 +66,7 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 	if err := database.SaveChatDraft(ctx, org, claim, "Provisional"); err != nil {
 		t.Fatal(err)
 	}
-	assertActivity := func(draft, executionStatus, toolStatus string) {
+	assertActivity := func(draft string, executionStatus execution.Status, toolStatus string) {
 		t.Helper()
 		snapshot, err := database.ChatExecutionSnapshot(ctx, principal, org, chat.ID, claim.ID)
 		if err != nil || snapshot.Status != executionStatus || snapshot.DraftText != draft || len(snapshot.Tools) != 3 {
@@ -189,7 +189,7 @@ func TestDeleteChatFencesExecutionAndRetainsToolRunIdentity(t *testing.T) {
 	if err := saver.SaveState(ctx, active.SessionID(), state); !errors.Is(err, storage.ErrAgentLeaseLost) {
 		t.Fatalf("late checkpoint write = %v", err)
 	}
-	if err := db.FinishAgentExecution(ctx, org, active, storage.AgentExecutionCompleted,
+	if err := db.FinishAgentExecution(ctx, org, active, execution.Completed,
 		"late reply", nil, investigation.Usage{}); !errors.Is(err, storage.ErrAgentLeaseLost) {
 		t.Fatalf("late reply = %v", err)
 	}
@@ -286,7 +286,7 @@ func TestAgentExecution(t *testing.T) {
 		if err := saver.SaveState(ctx, session, snapshot); err != nil {
 			t.Fatal(err)
 		}
-		if err := database.FinishAgentExecution(ctx, organization, first, storage.AgentExecutionCompleted, "Port saved.", nil, investigation.Usage{}); err != nil {
+		if err := database.FinishAgentExecution(ctx, organization, first, execution.Completed, "Port saved.", nil, investigation.Usage{}); err != nil {
 			t.Fatal(err)
 		}
 

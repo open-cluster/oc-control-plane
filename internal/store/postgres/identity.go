@@ -9,10 +9,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var (
@@ -70,7 +70,7 @@ func (p *Database) membershipOf(ctx context.Context, user uuid.UUID) (authz.Memb
 	return authz.Membership{Organization: row.OrgID, DisplayName: row.DisplayName, Role: role}, nil
 }
 
-func userFromRow(row dbgen2.AppUser) User {
+func userFromRow(row dbgen.AppUser) User {
 	return User{
 		ID: row.UserID, Issuer: row.Issuer, Subject: row.Subject, Email: row.Email,
 		DisplayName: row.DisplayName, DisabledAt: row.DisabledAt.Time, CreatedAt: row.CreatedAt,
@@ -91,7 +91,7 @@ func (p *Database) ListMembers(
 		return MemberList{}, err
 	}
 	limit := pageLimit(page.Limit)
-	params := dbgen2.ListMembersParams{OrgID: organization, PageSize: int32(limit + 1)}
+	params := dbgen.ListMembersParams{OrgID: organization, PageSize: int32(limit + 1)}
 	if after != nil {
 		params.AfterTime = pgtype.Timestamptz{Time: *after, Valid: true}
 		params.AfterID = pgtype.UUID{Bytes: *afterID, Valid: true}
@@ -107,12 +107,12 @@ func (p *Database) ListMembers(
 		rows = rows[:limit]
 	}
 	for _, row := range rows {
-		list.Members = append(list.Members, memberFromRow(dbgen2.ReadMemberRow(row)))
+		list.Members = append(list.Members, memberFromRow(dbgen.ReadMemberRow(row)))
 	}
 	return list, nil
 }
 
-func memberFromRow(row dbgen2.ReadMemberRow) Member {
+func memberFromRow(row dbgen.ReadMemberRow) Member {
 	return Member{
 		UserID: row.UserID, Email: row.Email, DisplayName: row.DisplayName, Role: authz.Role(row.Role),
 		Disabled: row.DisabledAt.Valid, CreatedAt: row.CreatedAt,
@@ -146,12 +146,12 @@ func (p *Database) UpdateMembership(
 				return err
 			}
 		}
-		if err := queries.SetMembershipRole(ctx, dbgen2.SetMembershipRoleParams{
+		if err := queries.SetMembershipRole(ctx, dbgen.SetMembershipRoleParams{
 			OrgID: organization, UserID: user, Role: role,
 		}); err != nil {
 			return fmt.Errorf("updating a membership: %w", err)
 		}
-		row, err := queries.ReadMember(ctx, dbgen2.ReadMemberParams{UserID: user, OrgID: organization})
+		row, err := queries.ReadMember(ctx, dbgen.ReadMemberParams{UserID: user, OrgID: organization})
 		if err != nil {
 			return fmt.Errorf("reading updated membership: %w", err)
 		}
@@ -193,7 +193,7 @@ func (p *Database) RemoveMembership(
 			}
 		}
 
-		if err := queries.RemoveMembership(ctx, dbgen2.RemoveMembershipParams{
+		if err := queries.RemoveMembership(ctx, dbgen.RemoveMembershipParams{
 			OrgID: organization, UserID: user,
 		}); err != nil {
 			return fmt.Errorf("removing a membership: %w", err)
@@ -203,8 +203,8 @@ func (p *Database) RemoveMembership(
 	})
 }
 
-func lockMembershipRole(ctx context.Context, queries *dbgen2.Queries, organization, user uuid.UUID) (string, error) {
-	role, err := queries.LockMembershipRole(ctx, dbgen2.LockMembershipRoleParams{OrgID: organization, UserID: user})
+func lockMembershipRole(ctx context.Context, queries *dbgen.Queries, organization, user uuid.UUID) (string, error) {
+	role, err := queries.LockMembershipRole(ctx, dbgen.LockMembershipRoleParams{OrgID: organization, UserID: user})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrMembershipUnknown
 	}
@@ -215,7 +215,7 @@ func lockMembershipRole(ctx context.Context, queries *dbgen2.Queries, organizati
 }
 
 // Serialize membership mutations that can affect the Organization's last administrator.
-func lockOrganizationForMembershipChange(ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID) error {
+func lockOrganizationForMembershipChange(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID) error {
 	_, err := queries.LockOrganizationForMembershipChange(ctx, organization)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrUnknownOrganization
@@ -226,8 +226,8 @@ func lockOrganizationForMembershipChange(ctx context.Context, queries *dbgen2.Qu
 	return nil
 }
 
-func refuseIfLastAdmin(ctx context.Context, queries *dbgen2.Queries, organization, except uuid.UUID) error {
-	exists, err := queries.OtherAdminExists(ctx, dbgen2.OtherAdminExistsParams{
+func refuseIfLastAdmin(ctx context.Context, queries *dbgen.Queries, organization, except uuid.UUID) error {
+	exists, err := queries.OtherAdminExists(ctx, dbgen.OtherAdminExistsParams{
 		OrgID: organization, Role: string(authz.Admin), UserID: except,
 	})
 	if err != nil {

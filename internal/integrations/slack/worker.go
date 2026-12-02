@@ -134,20 +134,20 @@ func (w Worker) answer(ctx context.Context, reply Reply) {
 
 func replyText(snapshot execution.Snapshot) string {
 	switch snapshot.Status {
-	case "completed":
+	case execution.Completed:
 		if snapshot.Message != nil && snapshot.Message.Text != "" {
 			return snapshot.Message.Text
 		}
-	case "failed":
+	case execution.Failed:
 		return "OpenCluster could not complete this reply."
-	case "cancelled":
+	case execution.Cancelled:
 		return "This reply was cancelled."
-	case "needs_input":
+	case execution.NeedsInput:
 		if snapshot.PendingInput != nil {
 			return "OpenCluster has a question for the person who asked."
 		}
 		return ""
-	case "running":
+	case execution.Running:
 		if snapshot.DraftText != "" {
 			return "Working on this reply…\n\n" + snapshot.DraftText
 		}

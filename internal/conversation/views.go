@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 )
 
 type errorView struct {
@@ -37,10 +39,10 @@ type messageView struct {
 }
 
 type messageAcceptedView struct {
-	Message     messageView `json:"message"`
-	ExecutionID uuid.UUID   `json:"executionId"`
-	Status      string      `json:"status"`
-	EventsURL   string      `json:"eventsUrl"`
+	Message     messageView      `json:"message"`
+	ExecutionID uuid.UUID        `json:"executionId"`
+	Status      execution.Status `json:"status"`
+	EventsURL   string           `json:"eventsUrl"`
 }
 
 func conversationViewOf(conversation Conversation) conversationView {

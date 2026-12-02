@@ -20,6 +20,7 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
@@ -278,7 +279,7 @@ func finishInvestigation(runCtx, leaseCtx context.Context, db *storage.Database,
 		return failAgentExecution(leaseCtx, db, org, execution, usage)
 	}
 
-	err = db.FinishAgentExecution(leaseCtx, org, execution, storage.AgentExecutionCompleted,
+	err = db.FinishAgentExecution(leaseCtx, org, execution, executionstate.Completed,
 		"", &conclusion, usage)
 	if errors.Is(err, storage.ErrAgentEvidenceUnavailable) || errors.Is(err, investigation.ErrInvalidConclusion) ||
 		errors.Is(err, authz.ErrNotAMember) || errors.Is(err, storage.ErrAgentToolRunUnavailable) {
@@ -399,7 +400,7 @@ func finishAgentReply(ctx context.Context, db *storage.Database, org uuid.UUID, 
 func failAgentExecution(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
 	usage investigation.Usage,
 ) error {
-	return db.FinishAgentExecution(ctx, org, execution, storage.AgentExecutionFailed, "", nil, usage)
+	return db.FinishAgentExecution(ctx, org, execution, executionstate.Failed, "", nil, usage)
 }
 
 func terminalReply(state *agent.AgentState) (int, int) {

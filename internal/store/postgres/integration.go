@@ -13,11 +13,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var _ integrations.Store = (*Database)(nil)
@@ -58,7 +58,7 @@ func (p *Database) CreateIntegration(
 			status = pgtype.Text{String: request.Verification.Status.String(), Valid: true}
 			grants = verificationGrants(*request.Verification)
 		}
-		row, err := queries.CreateIntegration(ctx, dbgen2.CreateIntegrationParams{
+		row, err := queries.CreateIntegration(ctx, dbgen.CreateIntegrationParams{
 			IntegrationID: identityOrNew(request.ID), OrgID: organization,
 			Provider: string(request.Provider), Name: request.Name, Configuration: configuration,
 			RelayID:             pgtype.UUID{Bytes: request.RelayID, Valid: request.RelayID != uuid.Nil},
@@ -118,7 +118,7 @@ func (p *Database) Integration(
 	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return integrations.Integration{}, err
 	}
-	row, err := p.queries.IntegrationByOrganization(ctx, dbgen2.IntegrationByOrganizationParams{
+	row, err := p.queries.IntegrationByOrganization(ctx, dbgen.IntegrationByOrganizationParams{
 		OrgID: organization, IntegrationID: id,
 	})
 	found, err := resolveIntegration(row.Integration, row.Installation, err)
@@ -251,7 +251,7 @@ func (p *Database) UpdateIntegration(
 				return fmt.Errorf("encoding configuration: %w", err)
 			}
 		}
-		row, err := queries.UpdateIntegration(ctx, dbgen2.UpdateIntegrationParams{
+		row, err := queries.UpdateIntegration(ctx, dbgen.UpdateIntegrationParams{
 			OrgID: organization, IntegrationID: id, Name: optionalIntegrationName(update.Name),
 			Configuration: configuration, ConfigurationChanged: configurationChanged,
 		})
@@ -287,7 +287,7 @@ func (p *Database) DisconnectIntegration(
 	}
 	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
-		params := dbgen2.LockIntegrationForDisconnectParams{OrgID: organization, IntegrationID: id}
+		params := dbgen.LockIntegrationForDisconnectParams{OrgID: organization, IntegrationID: id}
 		disconnected, err := queries.LockIntegrationForDisconnect(ctx, params)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return integrations.ErrUnknown
@@ -300,16 +300,16 @@ func (p *Database) DisconnectIntegration(
 			return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationDeleted,
 				target, audit.Detail{"alreadyDisconnected": true})
 		}
-		if err := queries.MarkIntegrationDisconnected(ctx, dbgen2.MarkIntegrationDisconnectedParams(params)); err != nil {
+		if err := queries.MarkIntegrationDisconnected(ctx, dbgen.MarkIntegrationDisconnectedParams(params)); err != nil {
 			return err
 		}
-		if err := queries.DeleteIntegrationInstallation(ctx, dbgen2.DeleteIntegrationInstallationParams(params)); err != nil {
+		if err := queries.DeleteIntegrationInstallation(ctx, dbgen.DeleteIntegrationInstallationParams(params)); err != nil {
 			return err
 		}
-		if err := queries.CancelIntegrationRelayJobs(ctx, dbgen2.CancelIntegrationRelayJobsParams(params)); err != nil {
+		if err := queries.CancelIntegrationRelayJobs(ctx, dbgen.CancelIntegrationRelayJobsParams(params)); err != nil {
 			return err
 		}
-		if err := queries.FailDisconnectedSlackReplies(ctx, dbgen2.FailDisconnectedSlackRepliesParams(params)); err != nil {
+		if err := queries.FailDisconnectedSlackReplies(ctx, dbgen.FailDisconnectedSlackRepliesParams(params)); err != nil {
 			return err
 		}
 		return recordMutationAudit(ctx, queries, principal, audit.ActionIntegrationDeleted,
@@ -330,7 +330,7 @@ func (p *Database) RotateIntegrationWebhookSecret(
 	}
 	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
-		changed, err := queries.RotateIntegrationWebhookSecret(ctx, dbgen2.RotateIntegrationWebhookSecretParams{
+		changed, err := queries.RotateIntegrationWebhookSecret(ctx, dbgen.RotateIntegrationWebhookSecretParams{
 			OrgID: organization, IntegrationID: id, WebhookSecretDigest: digest,
 		})
 		if err != nil {
@@ -370,7 +370,7 @@ func (p *Database) ReplaceIntegrationCredential(
 		if err := checkExpectedIntegration(ctx, queries, organization, expectedIntegration); err != nil {
 			return err
 		}
-		row, err := queries.ReplaceIntegrationCredential(ctx, dbgen2.ReplaceIntegrationCredentialParams{
+		row, err := queries.ReplaceIntegrationCredential(ctx, dbgen.ReplaceIntegrationCredentialParams{
 			OrgID: organization, IntegrationID: id, Name: optionalIntegrationName(update.Name),
 			Configuration: configuration, CredentialSealed: sealed,
 			VerificationStatus: pgtype.Text{String: verification.Status.String(), Valid: true},
@@ -389,7 +389,7 @@ func (p *Database) ReplaceIntegrationCredential(
 			if err != nil {
 				return err
 			}
-			if err := installationError(queries.ReplaceIntegrationInstallation(ctx, dbgen2.ReplaceIntegrationInstallationParams(params))); err != nil {
+			if err := installationError(queries.ReplaceIntegrationInstallation(ctx, dbgen.ReplaceIntegrationInstallationParams(params))); err != nil {
 				return err
 			}
 			copy := *installed
@@ -423,7 +423,7 @@ func (p *Database) RecordIntegrationVerification(
 		if err := checkExpectedIntegration(ctx, queries, organization, expectedIntegration); err != nil {
 			return err
 		}
-		row, err := queries.RecordIntegrationVerification(ctx, dbgen2.RecordIntegrationVerificationParams{
+		row, err := queries.RecordIntegrationVerification(ctx, dbgen.RecordIntegrationVerificationParams{
 			OrgID: organization, IntegrationID: id,
 			VerificationStatus: pgtype.Text{String: verification.Status.String(), Valid: true},
 			VerificationGrants: verificationGrants(verification),
@@ -454,7 +454,7 @@ func (p *Database) IntegrationRelayStatus(
 	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return integrations.RelayStatus{}, err
 	}
-	row, err := p.queries.IntegrationRelayStatus(ctx, dbgen2.IntegrationRelayStatusParams{
+	row, err := p.queries.IntegrationRelayStatus(ctx, dbgen.IntegrationRelayStatusParams{
 		OrgID: organization, RegistrationID: relayID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -502,7 +502,7 @@ func (p *Database) LastAcceptedDelivery(
 	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return time.Time{}, err
 	}
-	last, err := p.queries.LastAcceptedDelivery(ctx, dbgen2.LastAcceptedDeliveryParams{
+	last, err := p.queries.LastAcceptedDelivery(ctx, dbgen.LastAcceptedDeliveryParams{
 		OrgID: organization, IntegrationID: id,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -515,7 +515,7 @@ func (p *Database) LastAcceptedDelivery(
 }
 
 func scanIntegration(row pgx.Row, organization uuid.UUID) (integrations.Integration, error) {
-	found := dbgen2.Integration{OrgID: organization}
+	found := dbgen.Integration{OrgID: organization}
 	var installation []byte
 	if err := row.Scan(
 		&found.IntegrationID, &found.Provider, &found.Name, &found.Configuration,
@@ -527,7 +527,7 @@ func scanIntegration(row pgx.Row, organization uuid.UUID) (integrations.Integrat
 	return integrationFromRow(found, installation)
 }
 
-func resolveIntegration(row dbgen2.Integration, installation []byte, err error) (integrations.Integration, error) {
+func resolveIntegration(row dbgen.Integration, installation []byte, err error) (integrations.Integration, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return integrations.Integration{}, integrations.ErrUnknown
 	}
@@ -537,7 +537,7 @@ func resolveIntegration(row dbgen2.Integration, installation []byte, err error) 
 	return integrationFromRow(row, installation)
 }
 
-func integrationFromRow(row dbgen2.Integration, installation []byte) (integrations.Integration, error) {
+func integrationFromRow(row dbgen.Integration, installation []byte) (integrations.Integration, error) {
 	if err := checkFiniteTimestamps(row.VerifiedAt); err != nil {
 		return integrations.Integration{}, fmt.Errorf("reading Integration verification time: %w", err)
 	}
@@ -614,8 +614,8 @@ func (p *Database) RecordCredentialUnseal(
 	})
 }
 
-func lockIntegration(ctx context.Context, queries *dbgen2.Queries, organization, id uuid.UUID) (integrations.Integration, error) {
-	row, err := queries.LockIntegration(ctx, dbgen2.LockIntegrationParams{
+func lockIntegration(ctx context.Context, queries *dbgen.Queries, organization, id uuid.UUID) (integrations.Integration, error) {
+	row, err := queries.LockIntegration(ctx, dbgen.LockIntegrationParams{
 		OrgID: organization, IntegrationID: id,
 	})
 	integration, err := resolveIntegration(row.Integration, row.Installation, err)
@@ -629,7 +629,7 @@ func lockIntegration(ctx context.Context, queries *dbgen2.Queries, organization,
 }
 
 // Lock the checked access settings until the mutation and its audit record commit.
-func checkExpectedIntegration(ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID, expectedIntegration integrations.Integration) error {
+func checkExpectedIntegration(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID, expectedIntegration integrations.Integration) error {
 	integration, err := lockIntegration(ctx, queries, organization, expectedIntegration.ID)
 	if err != nil {
 		return err
@@ -648,7 +648,7 @@ func checkExpectedIntegration(ctx context.Context, queries *dbgen2.Queries, orga
 
 // Serialize database admission with Disconnect without retaining locks during provider calls.
 func (p *Database) lockActiveIntegration(ctx context.Context, transaction pgx.Tx, organization, id uuid.UUID) error {
-	disconnected, err := p.queries.WithTx(transaction).LockActiveIntegration(ctx, dbgen2.LockActiveIntegrationParams{
+	disconnected, err := p.queries.WithTx(transaction).LockActiveIntegration(ctx, dbgen.LockActiveIntegrationParams{
 		OrgID: organization, IntegrationID: id,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

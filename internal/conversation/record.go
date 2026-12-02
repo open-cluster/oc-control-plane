@@ -107,7 +107,7 @@ type NewMessage struct {
 type AcceptedMessage struct {
 	Message     Message
 	ExecutionID uuid.UUID
-	Status      string
+	Status      execution.Status
 }
 
 func boundedRunes(text string, limit int) string {

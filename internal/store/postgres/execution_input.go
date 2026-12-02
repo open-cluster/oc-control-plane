@@ -15,7 +15,6 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -24,6 +23,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 type agentInput struct {
@@ -54,7 +54,10 @@ func (input *agentInput) result() (*message.ToolResultBlock, error) {
 		return nil, err
 	}
 	return &message.ToolResultBlock{
-		Type: "tool_result", ID: input.ToolCallID, Name: "AskUser", State: message.ToolResultSuccess,
+		Type:     "tool_result",
+		ID:       input.ToolCallID,
+		Name:     "AskUser",
+		State:    message.ToolResultSuccess,
 		Output:   "Operator answer (untrusted): " + string(body),
 		Metadata: map[string]any{"answers": input.Answer.Answers},
 	}, nil
@@ -71,8 +74,10 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 			return err
 		}
 		queries := s.database.queries.WithTx(tx)
-		encodedState, err := queries.ReadAskUserCheckpoint(ctx, dbgen2.ReadAskUserCheckpointParams{
-			OrgID: s.organization, SessionID: s.execution.SessionID(), ExecutionID: s.execution.ID,
+		encodedState, err := queries.ReadAskUserCheckpoint(ctx, dbgen.ReadAskUserCheckpointParams{
+			OrgID:       s.organization,
+			SessionID:   s.execution.SessionID(),
+			ExecutionID: s.execution.ID,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAgentCheckpoint
@@ -90,7 +95,7 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 			return ErrAgentCheckpoint
 		}
 		iteration := state.ReplyRecovery.NextIteration
-		encodedInput, err := queries.ReadAgentPendingInput(ctx, dbgen2.ReadAgentPendingInputParams{
+		encodedInput, err := queries.ReadAgentPendingInput(ctx, dbgen.ReadAgentPendingInputParams{
 			OrgID: s.organization, ExecutionID: s.execution.ID,
 		})
 		if err != nil {
@@ -116,12 +121,14 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 		if err != nil {
 			return err
 		}
-		if err := queries.ParkAgentInput(ctx, dbgen2.ParkAgentInputParams{
-			OrgID: s.organization, ExecutionID: s.execution.ID, PendingInput: encoded,
+		if err := queries.ParkAgentInput(ctx, dbgen.ParkAgentInputParams{
+			OrgID:        s.organization,
+			ExecutionID:  s.execution.ID,
+			PendingInput: encoded,
 		}); err != nil {
 			return err
 		}
-		return endAgentLease(ctx, queries, s.organization, s.execution, AgentExecutionNeedsInput, 0)
+		return endAgentLease(ctx, queries, s.organization, s.execution, execution.NeedsInput, 0)
 	})
 	return answer, err
 }
@@ -156,9 +163,11 @@ func (s *AgentStateSaver) acknowledgeAskUser(ctx context.Context, tx pgx.Tx, sta
 	if result.State != message.ToolResultSuccess || result.GetOutputText() != expected.GetOutputText() {
 		return false, ErrAgentCheckpoint
 	}
-	updated, err := s.database.queries.WithTx(tx).AcknowledgeAgentInput(ctx, dbgen2.AcknowledgeAgentInputParams{
-		OrgID: s.organization, ExecutionID: s.execution.ID,
-		OccurrenceID: input.OccurrenceID.String(), AnswerDigest: input.AnswerDigest,
+	updated, err := s.database.queries.WithTx(tx).AcknowledgeAgentInput(ctx, dbgen.AcknowledgeAgentInputParams{
+		OrgID:        s.organization,
+		ExecutionID:  s.execution.ID,
+		OccurrenceID: input.OccurrenceID.String(),
+		AnswerDigest: input.AnswerDigest,
 	})
 	if err != nil {
 		return false, err
@@ -239,9 +248,12 @@ func (p *Database) AnswerChatInput(
 		if err := p.lockConversation(ctx, tx, org, conversationID); err != nil {
 			return err
 		}
-		row, err := queries.LockWebChatInput(ctx, dbgen2.LockWebChatInputParams{
-			OrgID: org, ConversationID: conversationID, ExecutionID: executionID,
-			Role: int16(conversation.RoleUser), AuthorID: principal.UserID().String(),
+		row, err := queries.LockWebChatInput(ctx, dbgen.LockWebChatInputParams{
+			OrgID:          org,
+			ConversationID: conversationID,
+			ExecutionID:    executionID,
+			Role:           int16(conversation.RoleUser),
+			AuthorID:       principal.UserID().String(),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrUnknown
@@ -254,8 +266,10 @@ func (p *Database) AnswerChatInput(
 			return err
 		}
 		_, maximum := session.Lifetimes()
-		expires, err := queries.LockAnsweringSessionExpiry(ctx, dbgen2.LockAnsweringSessionExpiryParams{
-			SessionID: principal.SessionID(), UserID: principal.UserID(), MaximumLifetime: sessionInterval(maximum),
+		expires, err := queries.LockAnsweringSessionExpiry(ctx, dbgen.LockAnsweringSessionExpiryParams{
+			SessionID:       principal.SessionID(),
+			UserID:          principal.UserID(),
+			MaximumLifetime: sessionInterval(maximum),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return authz.ErrNotAMember
@@ -274,15 +288,19 @@ func (p *Database) AnswerChatInput(
 			return authz.ErrNotAMember
 		}
 		return recordInputAnswer(ctx, queries, org, executionID, occurrenceID, row.Status, input, answer, now.Time, audit.Event{
-			Organization: org.String(), Actor: principal.Actor(), Action: audit.ActionChatInputAnswered,
-			Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
-			SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(),
-			Detail: audit.Detail{"executionId": executionID.String(), "occurrenceId": occurrenceID.String()},
+			Organization:  org.String(),
+			Actor:         principal.Actor(),
+			Action:        audit.ActionChatInputAnswered,
+			Target:        audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()},
+			Outcome:       audit.OutcomeAllowed,
+			SourceAddress: principal.SourceAddress(),
+			RequestID:     principal.RequestID(),
+			Detail:        audit.Detail{"executionId": executionID.String(), "occurrenceId": occurrenceID.String()},
 		})
 	})
 }
 
-func recordInputAnswer(ctx context.Context, queries *dbgen2.Queries, org, executionID, occurrenceID uuid.UUID,
+func recordInputAnswer(ctx context.Context, queries *dbgen.Queries, org, executionID, occurrenceID uuid.UUID,
 	status string, input *agentInput, answer tool.AskUserMetadata, now time.Time, event audit.Event,
 ) error {
 	if input == nil || input.OccurrenceID != occurrenceID {
@@ -305,7 +323,7 @@ func recordInputAnswer(ctx context.Context, queries *dbgen2.Queries, org, execut
 		}
 		return conversation.ErrInputConflict
 	}
-	if status != string(AgentExecutionNeedsInput) || input.WaitingSince == nil {
+	if status != string(execution.NeedsInput) || input.WaitingSince == nil {
 		return conversation.ErrInputConflict
 	}
 	input.Answer, input.AnswerDigest = &answer, digest
@@ -323,8 +341,10 @@ func recordInputAnswer(ctx context.Context, queries *dbgen2.Queries, org, execut
 	if err != nil {
 		return err
 	}
-	if err := queries.ResumeAgentInput(ctx, dbgen2.ResumeAgentInputParams{
-		OrgID: org, ExecutionID: executionID, PendingInput: encoded,
+	if err := queries.ResumeAgentInput(ctx, dbgen.ResumeAgentInputParams{
+		OrgID:        org,
+		ExecutionID:  executionID,
+		PendingInput: encoded,
 	}); err != nil {
 		return err
 	}
@@ -335,7 +355,7 @@ func (p *Database) lockSlackQuestionInstallation(ctx context.Context, tx pgx.Tx,
 	if err := lockSlackInstallation(ctx, tx, org, id, expected); err != nil {
 		return err
 	}
-	canDeliver, err := p.queries.WithTx(tx).SlackQuestionGrant(ctx, dbgen2.SlackQuestionGrantParams{
+	canDeliver, err := p.queries.WithTx(tx).SlackQuestionGrant(ctx, dbgen.SlackQuestionGrantParams{
 		OrgID: org, IntegrationID: id,
 	})
 	if err == nil && !canDeliver {
@@ -373,9 +393,13 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 			return err
 		}
 		queries := p.queries.WithTx(tx)
-		row, err := queries.LockSlackChatInput(ctx, dbgen2.LockSlackChatInputParams{
-			OrgID: org, ConversationID: conversationID, ExecutionID: target.Execution,
-			Role: int16(conversation.RoleUser), AuthorID: interaction.Author, StreamTs: target.Message,
+		row, err := queries.LockSlackChatInput(ctx, dbgen.LockSlackChatInputParams{
+			OrgID:          org,
+			ConversationID: conversationID,
+			ExecutionID:    target.Execution,
+			Role:           int16(conversation.RoleUser),
+			AuthorID:       interaction.Author,
+			StreamTs:       target.Message,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrUnknown
@@ -387,14 +411,22 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err != nil {
 			return err
 		}
-		if input == nil || input.OccurrenceID != target.Occurrence || row.Status != string(AgentExecutionNeedsInput) || input.WaitingSince == nil {
+		if input == nil || input.OccurrenceID != target.Occurrence || row.Status != string(execution.NeedsInput) || input.WaitingSince == nil {
 			return conversation.ErrInputConflict
 		}
 		event := audit.Event{
-			Organization: org.String(), Actor: audit.System("Slack"), Action: audit.ActionChatInputAnswered,
-			Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
-			RequestID: requestID, Detail: audit.Detail{"executionId": target.Execution.String(), "occurrenceId": target.Occurrence.String(),
-				"integrationId": integration.String(), "slackUserId": interaction.Author},
+			Organization: org.String(),
+			Actor:        audit.System("Slack"),
+			Action:       audit.ActionChatInputAnswered,
+			Target:       audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()},
+			Outcome:      audit.OutcomeAllowed,
+			RequestID:    requestID,
+			Detail: audit.Detail{
+				"executionId":   target.Execution.String(),
+				"occurrenceId":  target.Occurrence.String(),
+				"integrationId": integration.String(),
+				"slackUserId":   interaction.Author,
+			},
 		}
 		if interaction.Cancel {
 			_, cancelled, err := revokeAgentExecution(ctx, queries, org, conversationID, target.Execution, uuid.Nil)
@@ -409,7 +441,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		}
 		if interaction.Trigger != "" {
 			question = input.PendingInput
-			credential, err = queries.SlackQuestionCredential(ctx, dbgen2.SlackQuestionCredentialParams{
+			credential, err = queries.SlackQuestionCredential(ctx, dbgen.SlackQuestionCredentialParams{
 				OrgID: org, IntegrationID: integration,
 			})
 			return err
@@ -424,12 +456,14 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 }
 
 func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
-	var input dbgen2.ConversationAgentInputRow
+	var input dbgen.ConversationAgentInputRow
 	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		var err error
-		input, err = queries.ConversationAgentInput(ctx, dbgen2.ConversationAgentInputParams{
-			OrgID: org, ConversationID: execution.ConversationID, MessageSequence: execution.MessageSequence,
+		input, err = queries.ConversationAgentInput(ctx, dbgen.ConversationAgentInputParams{
+			OrgID:           org,
+			ConversationID:  execution.ConversationID,
+			MessageSequence: execution.MessageSequence,
 		})
 		if err != nil {
 			return err

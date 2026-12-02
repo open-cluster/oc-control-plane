@@ -246,3 +246,115 @@ func scanRelaySummary(rows pgx.Rows) (RelaySummary, error) {
 	summary.Capabilities = capabilities
 	return summary, nil
 }
+
+type RelayCounts struct {
+	Total          int
+	Connected      int
+	Disconnected   int
+	Revoked        int
+	Degraded       int
+	ActiveRequests int
+	LivenessWindow time.Duration
+}
+
+func (p *Database) CountRelays(
+	ctx context.Context, principal authz.Principal, organization uuid.UUID,
+	liveness time.Duration,
+) (RelayCounts, error) {
+	if principal.Organization() != organization {
+		return RelayCounts{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return RelayCounts{}, err
+	}
+
+	summary := RelayCounts{LivenessWindow: liveness}
+	err = pool.QueryRow(ctx, `
+		SELECT count(*),
+		       count(*) FILTER (WHERE `+relayConnectedExpression+`),
+		       count(*) FILTER (WHERE NOT `+relayConnectedExpression+`
+		                          AND registration.revoked_at IS NULL),
+		       count(*) FILTER (WHERE registration.revoked_at IS NOT NULL),
+		       count(*) FILTER (WHERE registration.session_conflict_at IS NOT NULL),
+		       (SELECT count(*) FROM relay_job
+		         WHERE org_id = $1 AND status = 1)
+		  FROM relay_registration registration
+		 WHERE registration.org_id = $1`,
+		organization, liveness).
+		Scan(&summary.Total, &summary.Connected, &summary.Disconnected, &summary.Revoked,
+			&summary.Degraded, &summary.ActiveRequests)
+	if err != nil {
+		return RelayCounts{}, fmt.Errorf("summarising relays: %w", err)
+	}
+	return summary, nil
+}
+
+type RelayFailure struct {
+	JobID             uuid.UUID
+	CapabilityID      string
+	CapabilityVersion int
+	Integration       uuid.UUID
+	Cancelled         bool
+	At                time.Time
+}
+
+type RelayFailureList struct {
+	Failures []RelayFailure
+	Next     string
+}
+
+func (p *Database) RelayFailures(
+	ctx context.Context, principal authz.Principal, organization uuid.UUID,
+	registration uuid.UUID, page Page,
+) (RelayFailureList, error) {
+	if principal.Organization() != organization {
+		return RelayFailureList{}, ErrNotAMember
+	}
+	pool, err := p.poolAfterOrganizationValidation(organization)
+	if err != nil {
+		return RelayFailureList{}, err
+	}
+	limit := pageLimit(page.Limit)
+	after, afterID, err := decodeCursor(page.After, "-at")
+	if err != nil {
+		return RelayFailureList{}, err
+	}
+
+	rows, err := pool.Query(ctx, `
+		SELECT job_id, capability_id, capability_version, integration_id, status, terminal_at
+		  FROM relay_job
+		 WHERE org_id = $1 AND registration_id = $2 AND status IN (3, 4)
+		   AND ($4::timestamptz IS NULL
+		        OR (terminal_at, job_id) < ($4::timestamptz, $5::uuid))
+		 ORDER BY terminal_at DESC, job_id DESC
+		 LIMIT $3`,
+		organization, registration, limit+1, after, afterID)
+	if err != nil {
+		return RelayFailureList{}, fmt.Errorf("reading a relay's failures: %w", err)
+	}
+	defer rows.Close()
+
+	list := RelayFailureList{Failures: make([]RelayFailure, 0, limit)}
+	for rows.Next() {
+		var (
+			failure RelayFailure
+			status  int16
+		)
+		if err = rows.Scan(&failure.JobID, &failure.CapabilityID, &failure.CapabilityVersion,
+			&failure.Integration, &status, &failure.At); err != nil {
+			return RelayFailureList{}, fmt.Errorf("reading a relay failure: %w", err)
+		}
+		if len(list.Failures) == limit {
+			last := list.Failures[limit-1]
+			list.Next = encodeCursor("-at", last.At, last.JobID)
+			break
+		}
+		failure.Cancelled = JobStatus(status) == JobCancelled
+		list.Failures = append(list.Failures, failure)
+	}
+	if err = rows.Err(); err != nil {
+		return RelayFailureList{}, fmt.Errorf("reading a relay's failures: %w", err)
+	}
+	return list, nil
+}

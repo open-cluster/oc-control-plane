@@ -12,7 +12,7 @@ type Snapshot struct {
 	ExecutionID     uuid.UUID         `json:"executionId,omitzero"`
 	ConversationID  uuid.UUID         `json:"conversationId,omitzero"`
 	InvestigationID uuid.UUID         `json:"investigationId,omitzero"`
-	Status          string            `json:"status"`
+	Status          Status            `json:"status"`
 	DraftText       string            `json:"draftText,omitempty"`
 	Message         *CommittedMessage `json:"message,omitempty"`
 	ConclusionURL   string            `json:"conclusionUrl,omitempty"`
@@ -41,7 +41,7 @@ type ToolActivity struct {
 
 func (snapshot Snapshot) Terminal() bool {
 	switch snapshot.Status {
-	case "completed", "failed", "cancelled":
+	case Completed, Failed, Cancelled:
 		return true
 	default:
 		return false

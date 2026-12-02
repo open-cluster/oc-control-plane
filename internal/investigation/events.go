@@ -17,7 +17,7 @@ func (h Handlers) streamEvents(writer http.ResponseWriter, request *http.Request
 	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.InvestigationRead,
 		func(ctx context.Context) (execution.Snapshot, error) {
 			snapshot, err := h.Store.InvestigationExecutionSnapshot(ctx, organization, id)
-			if err == nil && snapshot.Status == "completed" {
+			if err == nil && snapshot.Status == execution.Completed {
 				snapshot.ConclusionURL = "/api/v1/investigations/" + id.String()
 			}
 			return snapshot, err
