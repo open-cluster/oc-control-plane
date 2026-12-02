@@ -9,9 +9,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 func (p *Database) StartConnectFlow(

@@ -17,7 +17,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
+	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var (
@@ -136,7 +136,7 @@ func (p *Database) admitAgentChat(
 	if err := lockOrganizationAdmissions(ctx, queries, organization); err != nil {
 		return AgentExecution{}, err
 	}
-	admittedAt, err := queries.LockWebChatAdmission(ctx, dbgen.LockWebChatAdmissionParams{
+	admittedAt, err := queries.LockWebChatAdmission(ctx, dbgen2.LockWebChatAdmissionParams{
 		OrgID: organization, ConversationID: conversationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -172,7 +172,7 @@ func (p *Database) admitAgentChat(
 		if !identical {
 			return AgentExecution{}, ErrClientMessageConflict
 		}
-		row, err := queries.AcceptedConversationMessage(ctx, dbgen.AcceptedConversationMessageParams{
+		row, err := queries.AcceptedConversationMessage(ctx, dbgen2.AcceptedConversationMessageParams{
 			OrgID: organization, ConversationID: conversationID, MessageSequence: prior.MessageSequence,
 		})
 		if err == nil {
@@ -217,8 +217,8 @@ func (p *Database) admitAgentChat(
 	return execution, nil
 }
 
-func queueAgentChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64) (AgentExecution, error) {
-	row, err := queries.QueueChatExecution(ctx, dbgen.QueueChatExecutionParams{
+func queueAgentChat(ctx context.Context, queries *dbgen2.Queries, org, conversationID uuid.UUID, sequence int64) (AgentExecution, error) {
+	row, err := queries.QueueChatExecution(ctx, dbgen2.QueueChatExecutionParams{
 		OrgID: org, ConversationID: conversationID, ExecutionID: uuid.New(), MessageSequence: sequence,
 	})
 	if err != nil {
@@ -293,7 +293,7 @@ func (p *Database) ClaimAgentExecution(
 	}
 	var execution AgentExecution
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		owner, err := p.queries.WithTx(tx).AgentExecutionOwner(ctx, dbgen.AgentExecutionOwnerParams{
+		owner, err := p.queries.WithTx(tx).AgentExecutionOwner(ctx, dbgen2.AgentExecutionOwnerParams{
 			OrgID: organization, ExecutionID: id,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -361,10 +361,10 @@ func (p *Database) claimEligibleAgentExecution(
 }
 
 func endAgentLease(
-	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
+	ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID,
 	execution AgentExecution, status AgentExecutionStatus, replySequence int64,
 ) error {
-	if err := queries.EndAgentLease(ctx, dbgen.EndAgentLeaseParams{
+	if err := queries.EndAgentLease(ctx, dbgen2.EndAgentLeaseParams{
 		OrgID: organization, ExecutionID: execution.ID, Status: string(status), ReplySequence: replySequence,
 	}); err != nil {
 		return err
@@ -399,13 +399,13 @@ func (p *Database) useAgentLease(ctx context.Context, tx pgx.Tx, org uuid.UUID, 
 }
 
 func useExecutionLease(
-	ctx context.Context, queries *dbgen.Queries, org, id, token uuid.UUID, action func(AgentExecution) error,
+	ctx context.Context, queries *dbgen2.Queries, org, id, token uuid.UUID, action func(AgentExecution) error,
 ) error {
 	if token == uuid.Nil {
 		return ErrAgentLeaseLost
 	}
 	// Lock before checking time so a transaction that waited cannot use an expired lease.
-	row, err := queries.LockCurrentExecutionLease(ctx, dbgen.LockCurrentExecutionLeaseParams{
+	row, err := queries.LockCurrentExecutionLease(ctx, dbgen2.LockCurrentExecutionLeaseParams{
 		OrgID: org, ExecutionID: id, LeaseToken: token,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -432,7 +432,7 @@ func useExecutionLease(
 
 func (p *Database) RenewAgentExecution(ctx context.Context, org uuid.UUID, execution AgentExecution, leaseFor time.Duration) error {
 	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		return p.queries.WithTx(tx).RenewAgentLease(ctx, dbgen.RenewAgentLeaseParams{
+		return p.queries.WithTx(tx).RenewAgentLease(ctx, dbgen2.RenewAgentLeaseParams{
 			OrgID: org, ExecutionID: execution.ID, LeaseDuration: leaseFor.String(),
 		})
 	})
@@ -564,7 +564,7 @@ func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUI
 		return 0, errors.New("completed Chat reply exceeds the Message limit")
 	}
 	queries := p.queries.WithTx(tx)
-	row, err := queries.ChatExecutionReplyWindow(ctx, dbgen.ChatExecutionReplyWindowParams{
+	row, err := queries.ChatExecutionReplyWindow(ctx, dbgen2.ChatExecutionReplyWindowParams{
 		OrgID: org, ConversationID: execution.ConversationID, MessageSequence: execution.MessageSequence,
 	})
 	if err != nil {
@@ -601,7 +601,7 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 		}
 		ended, reason, result = investigation.StatusConcluded, "", encoded
 	}
-	updated, err := queries.FinishAgentInvestigation(ctx, dbgen.FinishAgentInvestigationParams{
+	updated, err := queries.FinishAgentInvestigation(ctx, dbgen2.FinishAgentInvestigationParams{
 		OrgID: org, InvestigationID: execution.InvestigationID, Status: int16(ended),
 		Conclusion: result, Error: reason, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens,
 		RunningStatus: int16(investigation.StatusRunning),
@@ -616,9 +616,9 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 }
 
 func revokeAgentExecution(
-	ctx context.Context, queries *dbgen.Queries, org, conversationID, id, investigationID uuid.UUID,
+	ctx context.Context, queries *dbgen2.Queries, org, conversationID, id, investigationID uuid.UUID,
 ) (found, changed bool, err error) {
-	row, err := queries.RevokeAgentExecution(ctx, dbgen.RevokeAgentExecutionParams{
+	row, err := queries.RevokeAgentExecution(ctx, dbgen2.RevokeAgentExecutionParams{
 		OrgID: org, ConversationID: optionalUUID(conversationID),
 		ExecutionID: optionalUUID(id), InvestigationID: optionalUUID(investigationID),
 	})

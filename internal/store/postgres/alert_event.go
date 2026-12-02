@@ -12,9 +12,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/alertevent"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 type Delivery struct {
@@ -110,12 +110,12 @@ func compareAlertEvents(a, b alertevent.AlertEvent) int {
 	return a.StartedAt.Compare(b.StartedAt)
 }
 
-func claimDelivery(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID, delivery Delivery) (bool, error) {
+func claimDelivery(ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID, delivery Delivery) (bool, error) {
 	providerIdentity := delivery.ProviderIdentity
 	if providerIdentity == "" {
 		providerIdentity = fmt.Sprintf("%x", delivery.ContentDigest)
 	}
-	claimed, err := queries.ClaimWebhookDelivery(ctx, dbgen.ClaimWebhookDeliveryParams{
+	claimed, err := queries.ClaimWebhookDelivery(ctx, dbgen2.ClaimWebhookDeliveryParams{
 		DeliveryID: uuid.New(), OrgID: organization, IntegrationID: delivery.Integration,
 		ContentDigest: delivery.ContentDigest, ProviderIdentity: providerIdentity,
 		LifecyclePhase: string(delivery.LifecyclePhase), Truncated: int64(delivery.Truncated),
@@ -126,7 +126,7 @@ func claimDelivery(ctx context.Context, queries *dbgen.Queries, organization uui
 	if claimed == 1 {
 		return true, nil
 	}
-	digest, err := queries.AcceptedWebhookContent(ctx, dbgen.AcceptedWebhookContentParams{
+	digest, err := queries.AcceptedWebhookContent(ctx, dbgen2.AcceptedWebhookContentParams{
 		OrgID: organization, IntegrationID: delivery.Integration, ProviderIdentity: providerIdentity,
 		LifecyclePhase: string(delivery.LifecyclePhase),
 	})
@@ -140,7 +140,7 @@ func claimDelivery(ctx context.Context, queries *dbgen.Queries, organization uui
 }
 
 func upsertAlertEvent(
-	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
+	ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID,
 	delivery Delivery, alertEvent alertevent.AlertEvent,
 ) (uuid.UUID, bool, error) {
 	// Webhooks are unordered: a late firing must not overwrite a resolution and reopen its Incident.
@@ -155,7 +155,7 @@ func upsertAlertEvent(
 		}
 	}
 
-	row, err := queries.UpsertAlertEvent(ctx, dbgen.UpsertAlertEventParams{
+	row, err := queries.UpsertAlertEvent(ctx, dbgen2.UpsertAlertEventParams{
 		AlertEventID: uuid.New(), OrgID: organization, IntegrationID: delivery.Integration,
 		SourceKey: alertEvent.SourceKey, Status: int16(alertEvent.Status), Title: alertEvent.Title,
 		Summary: alertEvent.Summary, Labels: labels, Annotations: annotations, GeneratorUrl: alertEvent.GeneratorURL,
@@ -172,10 +172,10 @@ func upsertAlertEvent(
 }
 
 func regroupUpdatedAlertEvent(
-	ctx context.Context, queries *dbgen.Queries,
+	ctx context.Context, queries *dbgen2.Queries,
 	organization uuid.UUID, alertEventID uuid.UUID,
 ) error {
-	row, err := queries.AlertEventIncident(ctx, dbgen.AlertEventIncidentParams{
+	row, err := queries.AlertEventIncident(ctx, dbgen2.AlertEventIncidentParams{
 		OrgID: organization, AlertEventID: alertEventID,
 	})
 	if err != nil {
@@ -204,7 +204,7 @@ func (AlertBatchTooLargeError) Error() string {
 }
 
 func openAlertInvestigations(
-	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
+	ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID,
 	incidents []uuid.UUID, policy AlertAdmissionPolicy,
 ) error {
 	if len(incidents) == 0 || !policy.AgentAvailable {
@@ -219,7 +219,7 @@ func openAlertInvestigations(
 		}
 		return err
 	}
-	err := queries.OpenAutomaticInvestigations(ctx, dbgen.OpenAutomaticInvestigationsParams{
+	err := queries.OpenAutomaticInvestigations(ctx, dbgen2.OpenAutomaticInvestigationsParams{
 		OrgID: organization, IncidentIds: incidents, WindowLeadMicros: policy.WindowLead.Microseconds(),
 	})
 	if err != nil {

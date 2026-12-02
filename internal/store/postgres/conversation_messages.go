@@ -6,9 +6,9 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 func (p *Database) ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (conversation.MessagePage, error) {

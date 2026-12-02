@@ -11,30 +11,30 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/alertevent"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/incident"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 func groupAlertEvent(
-	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
+	ctx context.Context, queries *dbgen2.Queries, organization uuid.UUID,
 	delivery Delivery, alertEvent alertevent.AlertEvent, alertEventID uuid.UUID,
 ) (uuid.UUID, bool, error) {
 	key, basis := alertEvent.GroupingKey, incident.BasisSourceGrouping
 	if key == "" {
 		key, basis = alertEvent.SourceKey, incident.BasisUngrouped
 	}
-	row, err := queries.OpenIncident(ctx, dbgen.OpenIncidentParams{
+	row, err := queries.OpenIncident(ctx, dbgen2.OpenIncidentParams{
 		IncidentID: uuid.New(), OrgID: organization, IntegrationID: delivery.Integration,
 		GroupingKey: key, GroupingBasis: int16(basis), Title: alertEvent.Title, StartedAt: alertEvent.StartedAt,
 	})
 	if err != nil {
 		return uuid.Nil, false, fmt.Errorf("opening an Incident: %w", err)
 	}
-	if err := queries.LinkAlertEventToIncident(ctx, dbgen.LinkAlertEventToIncidentParams{
+	if err := queries.LinkAlertEventToIncident(ctx, dbgen2.LinkAlertEventToIncidentParams{
 		OrgID: organization, IncidentID: row.IncidentID, AlertEventID: alertEventID,
 	}); err != nil {
 		return uuid.Nil, false, fmt.Errorf("grouping an Alert Event: %w", err)
@@ -42,8 +42,8 @@ func groupAlertEvent(
 	return row.IncidentID, row.Opened, refreshIncident(ctx, queries, organization, row.IncidentID)
 }
 
-func refreshIncident(ctx context.Context, queries *dbgen.Queries, organization, incidentID uuid.UUID) error {
-	if err := queries.RefreshIncident(ctx, dbgen.RefreshIncidentParams{
+func refreshIncident(ctx context.Context, queries *dbgen2.Queries, organization, incidentID uuid.UUID) error {
+	if err := queries.RefreshIncident(ctx, dbgen2.RefreshIncidentParams{
 		OrgID: organization, IncidentID: incidentID,
 	}); err != nil {
 		return fmt.Errorf("recomputing an Incident: %w", err)
@@ -170,8 +170,8 @@ func (p *Database) Incident(ctx context.Context, organization, id uuid.UUID) (in
 	return findIncident(ctx, p.queries, organization, id)
 }
 
-func findIncident(ctx context.Context, queries *dbgen.Queries, organization, id uuid.UUID) (incident.Incident, error) {
-	row, err := queries.FindIncident(ctx, dbgen.FindIncidentParams{OrgID: organization, IncidentID: id})
+func findIncident(ctx context.Context, queries *dbgen2.Queries, organization, id uuid.UUID) (incident.Incident, error) {
+	row, err := queries.FindIncident(ctx, dbgen2.FindIncidentParams{OrgID: organization, IncidentID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return incident.Incident{}, incident.ErrUnknown
 	}
@@ -188,7 +188,7 @@ func (p *Database) IncidentAlertEvents(
 	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return incident.AlertEventList{}, err
 	}
-	exists, err := p.queries.IncidentExists(ctx, dbgen.IncidentExistsParams{OrgID: organization, IncidentID: id})
+	exists, err := p.queries.IncidentExists(ctx, dbgen2.IncidentExistsParams{OrgID: organization, IncidentID: id})
 	if err != nil {
 		return incident.AlertEventList{}, fmt.Errorf("reading an Incident: %w", err)
 	}
@@ -201,7 +201,7 @@ func (p *Database) IncidentAlertEvents(
 	}
 
 	limit := pageLimit(page.Limit)
-	params := dbgen.ListIncidentAlertEventsParams{OrgID: organization, IncidentID: id, PageSize: int32(limit + 1)}
+	params := dbgen2.ListIncidentAlertEventsParams{OrgID: organization, IncidentID: id, PageSize: int32(limit + 1)}
 	if after != nil {
 		params.AfterTime = pgtype.Timestamptz{Time: *after, Valid: true}
 		params.AfterID = pgtype.UUID{Bytes: *afterID, Valid: true}
@@ -253,7 +253,7 @@ func (p *Database) MergeIncidents(
 	var result incident.Incident
 	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
-		locked, err := queries.LockIncidentsForMerge(ctx, dbgen.LockIncidentsForMergeParams{
+		locked, err := queries.LockIncidentsForMerge(ctx, dbgen2.LockIncidentsForMergeParams{
 			OrgID: organization, AbsorbedID: merge.Absorbed, TargetID: merge.Into,
 		})
 		if err != nil {
@@ -270,7 +270,7 @@ func (p *Database) MergeIncidents(
 			return err
 		}
 
-		if err := queries.SupersedeIncident(ctx, dbgen.SupersedeIncidentParams{
+		if err := queries.SupersedeIncident(ctx, dbgen2.SupersedeIncidentParams{
 			OrgID: organization, IncidentID: absorbed.IncidentID,
 			SupersededBy: surviving.IncidentID, SupersedeReason: merge.Reason,
 		}); err != nil {
@@ -294,7 +294,7 @@ func (p *Database) MergeIncidents(
 	return result, nil
 }
 
-func mergeable(absorbed, surviving dbgen.LockIncidentsForMergeRow) error {
+func mergeable(absorbed, surviving dbgen2.LockIncidentsForMergeRow) error {
 	switch {
 	case absorbed.SupersededBy.Valid:
 		return fmt.Errorf("%w: %s has already been merged into %s",
@@ -308,7 +308,7 @@ func mergeable(absorbed, surviving dbgen.LockIncidentsForMergeRow) error {
 }
 
 func scanIncident(rows pgx.Rows, organization uuid.UUID) (incident.Incident, error) {
-	row := dbgen.Incident{OrgID: organization}
+	row := dbgen2.Incident{OrgID: organization}
 	var integrationName pgtype.Text
 	var alertEventCount int32
 	if err := rows.Scan(&row.IncidentID, &row.IntegrationID, &integrationName,
@@ -321,7 +321,7 @@ func scanIncident(rows pgx.Rows, organization uuid.UUID) (incident.Incident, err
 	return incidentFromRow(row, integrationName.String, alertEventCount)
 }
 
-func incidentFromRow(row dbgen.Incident, integrationName string, alertEventCount int32) (incident.Incident, error) {
+func incidentFromRow(row dbgen2.Incident, integrationName string, alertEventCount int32) (incident.Incident, error) {
 	if err := checkFiniteTimestamps(row.ResolvedAt, row.SupersededAt); err != nil {
 		return incident.Incident{}, fmt.Errorf("reading Incident lifecycle times: %w", err)
 	}

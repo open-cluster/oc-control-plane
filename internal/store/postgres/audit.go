@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 var (
@@ -30,7 +30,7 @@ func (p *Database) RecordEvent(
 	return writeEvent(ctx, p.queries, event)
 }
 
-func writeEvent(ctx context.Context, queries *dbgen.Queries, event audit.Event) error {
+func writeEvent(ctx context.Context, queries *dbgen2.Queries, event audit.Event) error {
 	bounded := event.Bounded()
 	if bounded.Detail == nil {
 		bounded.Detail = audit.Detail{}
@@ -44,7 +44,7 @@ func writeEvent(ctx context.Context, queries *dbgen.Queries, event audit.Event) 
 		occurred = time.Now().UTC()
 	}
 
-	if err := queries.InsertAuditEvent(ctx, dbgen.InsertAuditEventParams{
+	if err := queries.InsertAuditEvent(ctx, dbgen2.InsertAuditEventParams{
 		EventID:          uuid.New(),
 		Organization:     bounded.Organization,
 		ActorKind:        int16(bounded.Actor.Kind),
@@ -65,7 +65,7 @@ func writeEvent(ctx context.Context, queries *dbgen.Queries, event audit.Event) 
 }
 
 func recordMutationAudit(
-	ctx context.Context, queries *dbgen.Queries, principal authz.Principal,
+	ctx context.Context, queries *dbgen2.Queries, principal authz.Principal,
 	action audit.Action, target audit.Target, detail audit.Detail,
 ) error {
 	return writeEvent(ctx, queries, audit.Event{
@@ -95,7 +95,7 @@ func (p *Database) AuditEvents(
 	}
 
 	limit := pageLimit(page.Limit)
-	params := dbgen.ListAuditEventsParams{OrgID: organization, PageSize: int32(limit + 1)}
+	params := dbgen2.ListAuditEventsParams{OrgID: organization, PageSize: int32(limit + 1)}
 	if before != nil {
 		params.BeforeTime = pgtype.Timestamptz{Time: *before, Valid: true}
 		params.BeforeID = pgtype.UUID{Bytes: *beforeID, Valid: true}
@@ -160,7 +160,7 @@ func (p *Database) PruneEventsBefore(
 			return fmt.Errorf("declaring the audit prune: %w", err)
 		}
 		var err error
-		deleted, err = queries.PruneAuditEvents(ctx, dbgen.PruneAuditEventsParams{
+		deleted, err = queries.PruneAuditEvents(ctx, dbgen2.PruneAuditEventsParams{
 			OrgID: organization, BeforeTime: before, BatchSize: int64(limit),
 		})
 		return err
@@ -205,7 +205,7 @@ func (p *Database) SetOrganizationAuditRetention(
 		if err != nil {
 			return fmt.Errorf("reading the policy: %w", err)
 		}
-		if err := queries.SetOrganizationAuditRetention(ctx, dbgen.SetOrganizationAuditRetentionParams{
+		if err := queries.SetOrganizationAuditRetention(ctx, dbgen2.SetOrganizationAuditRetentionParams{
 			OrgID: organization, AuditRetentionDays: int64(retentionDays),
 		}); err != nil {
 			return fmt.Errorf("writing the policy: %w", err)

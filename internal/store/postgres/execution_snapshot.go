@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	dbgen2 "github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -14,7 +15,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 const activeSnapshotLease = `(e.status = 'running' AND e.lease_expires_at > statement_timestamp())`
@@ -110,7 +110,7 @@ func (p *Database) SaveChatDraft(ctx context.Context, org uuid.UUID, execution A
 		if _, _, err := agentToolScope(ctx, queries, org, execution); err != nil {
 			return err
 		}
-		return queries.UpdateChatDraft(ctx, dbgen.UpdateChatDraftParams{
+		return queries.UpdateChatDraft(ctx, dbgen2.UpdateChatDraftParams{
 			OrgID: org, ExecutionID: execution.ID, DraftText: text,
 		})
 	})
@@ -160,7 +160,7 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 	}
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		if _, err := queries.LockWebConversation(ctx, dbgen.LockWebConversationParams{
+		if _, err := queries.LockWebConversation(ctx, dbgen2.LockWebConversationParams{
 			OrgID: org, ConversationID: conversationID,
 		}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
