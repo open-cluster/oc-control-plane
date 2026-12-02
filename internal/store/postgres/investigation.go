@@ -86,7 +86,7 @@ func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, e
 		if err != nil {
 			return "", err
 		}
-		if len(input.Incident) > 16 * 1024 {
+		if len(input.Incident) > 16*1024 {
 			trigger.Labels = nil
 			trigger.Annotations = nil
 			trigger.GeneratorURL = ""
