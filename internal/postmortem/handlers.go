@@ -173,7 +173,7 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusUnprocessableEntity, errorView{Error: err.Error()})
 	case errors.Is(err, ErrNotEligible):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
-	case errors.Is(err, ErrAlreadyExists), errors.Is(err, ErrAlreadyReviewed), errors.Is(err, ErrRevisionChanged):
+	case errors.Is(err, ErrAlreadyExists), errors.Is(err, ErrAlreadyReviewed), errors.Is(err, ErrRevisionChanged), errors.Is(err, ErrSourceChanged):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
 	default:
 		if h.Logger != nil {
