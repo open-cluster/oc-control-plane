@@ -10,7 +10,6 @@ import (
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
-	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
