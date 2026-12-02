@@ -385,6 +385,8 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 			Error: "this Organization has reached its pending Investigation limit; wait for work to start and try again"})
 	case errors.Is(err, ErrAlreadyEnded):
 		writeJSON(writer, http.StatusConflict, errorView{Error: "investigation has already ended"})
+	case errors.Is(err, ErrConversationBusy):
+		writeJSON(writer, http.StatusConflict, errorView{Error: ErrConversationBusy.Error()})
 	case errors.Is(err, ErrBadCursor):
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: ErrBadCursor.Error()})
 	case errors.Is(err, audit.ErrWriteFailed):
