@@ -23,6 +23,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 type agentInput struct {
@@ -34,6 +35,17 @@ type agentInput struct {
 	ParkedMicros int64                 `json:"parkedMicros"`
 	Answer       *tool.AskUserMetadata `json:"answer,omitempty"`
 	AnswerDigest string                `json:"answerDigest,omitempty"`
+}
+
+func decodeAgentInput(encoded []byte) (*agentInput, error) {
+	if len(encoded) == 0 {
+		return nil, nil
+	}
+	var input *agentInput
+	if err := json.Unmarshal(encoded, &input); err != nil {
+		return nil, err
+	}
+	return input, nil
 }
 
 func (input *agentInput) result() (*message.ToolResultBlock, error) {
@@ -55,18 +67,21 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 ) (*message.ToolResultBlock, error) {
 	var answer *message.ToolResultBlock
 	err := s.database.withAgentLease(ctx, s.organization, s.execution, func(tx pgx.Tx) error {
-		if err := authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
+		if err := s.database.authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
 			return err
 		}
-		var state agent.AgentState
-		err := tx.QueryRow(ctx, `
-			SELECT state FROM agent_checkpoint
-			 WHERE org_id = $1 AND session_id = $2 AND writer_execution_id = $3`,
-			s.organization, s.execution.SessionID(), s.execution.ID).Scan(&state)
+		queries := s.database.queries.WithTx(tx)
+		encodedState, err := queries.ReadAskUserCheckpoint(ctx, dbgen.ReadAskUserCheckpointParams{
+			OrgID: s.organization, SessionID: s.execution.SessionID(), ExecutionID: s.execution.ID,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAgentCheckpoint
 		}
 		if err != nil {
+			return err
+		}
+		var state agent.AgentState
+		if err := json.Unmarshal(encodedState, &state); err != nil {
 			return err
 		}
 		saved, result := checkpointAskUser(&state, replyID, call.ID)
@@ -75,9 +90,14 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 			return ErrAgentCheckpoint
 		}
 		iteration := state.ReplyRecovery.NextIteration
-		var current *agentInput
-		if err := tx.QueryRow(ctx, `SELECT pending_input FROM agent_execution
-			WHERE org_id = $1 AND execution_id = $2`, s.organization, s.execution.ID).Scan(&current); err != nil {
+		encodedInput, err := queries.ReadAgentPendingInput(ctx, dbgen.ReadAgentPendingInputParams{
+			OrgID: s.organization, ExecutionID: s.execution.ID,
+		})
+		if err != nil {
+			return err
+		}
+		current, err := decodeAgentInput(encodedInput)
+		if err != nil {
 			return err
 		}
 		if current != nil && current.Answer != nil {
@@ -92,12 +112,16 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 			ReplyID:      replyID, ToolCallID: call.ID, Iteration: iteration,
 			ParkedMicros: s.execution.ParkedDuration().Microseconds(),
 		}
-		if _, err := tx.Exec(ctx, `UPDATE agent_execution
-			SET pending_input = $3::jsonb || jsonb_build_object('waitingSince', clock_timestamp())
-			WHERE org_id = $1 AND execution_id = $2`, s.organization, s.execution.ID, waiting); err != nil {
+		encoded, err := json.Marshal(waiting)
+		if err != nil {
 			return err
 		}
-		return endAgentLease(ctx, tx, s.organization, s.execution, AgentExecutionNeedsInput, 0)
+		if err := queries.ParkAgentInput(ctx, dbgen.ParkAgentInputParams{
+			OrgID: s.organization, ExecutionID: s.execution.ID, PendingInput: encoded,
+		}); err != nil {
+			return err
+		}
+		return endAgentLease(ctx, queries, s.organization, s.execution, AgentExecutionNeedsInput, 0)
 	})
 	return answer, err
 }
@@ -132,18 +156,17 @@ func (s *AgentStateSaver) acknowledgeAskUser(ctx context.Context, tx pgx.Tx, sta
 	if result.State != message.ToolResultSuccess || result.GetOutputText() != expected.GetOutputText() {
 		return false, ErrAgentCheckpoint
 	}
-	updated, err := tx.Exec(ctx, `UPDATE agent_execution
-		SET pending_input = pending_input - ARRAY['answer', 'questions', 'replyId', 'toolCallId', 'iteration']
-		WHERE org_id = $1 AND execution_id = $2 AND pending_input ->> 'occurrenceId' = $3
-		  AND pending_input ->> 'answerDigest' = $4 AND pending_input ? 'answer'`,
-		s.organization, s.execution.ID, input.OccurrenceID.String(), input.AnswerDigest)
+	updated, err := s.database.queries.WithTx(tx).AcknowledgeAgentInput(ctx, dbgen.AcknowledgeAgentInputParams{
+		OrgID: s.organization, ExecutionID: s.execution.ID,
+		OccurrenceID: input.OccurrenceID.String(), AnswerDigest: input.AnswerDigest,
+	})
 	if err != nil {
 		return false, err
 	}
-	if updated.RowsAffected() != 1 {
+	if updated != 1 {
 		return false, ErrAgentCheckpoint
 	}
-	if err := authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
+	if err := s.database.authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -178,16 +201,16 @@ func checkpointAskUser(state *agent.AgentState, replyID, callID string) (message
 	return call, result
 }
 
-func authorizeAskUserExecution(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution) error {
+func (p *Database) authorizeAskUserExecution(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution) error {
 	if execution.ConversationID == uuid.Nil {
 		return ErrAgentCheckpoint
 	}
-	_, origin, err := agentToolScope(ctx, tx, org, execution)
+	_, origin, err := agentToolScope(ctx, p.queries.WithTx(tx), org, execution)
 	if err != nil {
 		return err
 	}
 	if origin != nil {
-		return lockSlackQuestionInstallation(ctx, tx, org, origin.IntegrationID, nil)
+		return p.lockSlackQuestionInstallation(ctx, tx, org, origin.IntegrationID, nil)
 	}
 	return nil
 }
@@ -205,8 +228,8 @@ func (p *Database) AnswerChatInput(
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		// Membership mutations lock the Organization before locking Membership rows.
-		var locked uuid.UUID
-		err := tx.QueryRow(ctx, `SELECT org_id FROM organization WHERE org_id = $1 FOR KEY SHARE`, org).Scan(&locked)
+		queries := p.queries.WithTx(tx)
+		_, err := queries.LockChatInputOrganization(ctx, org)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return authz.ErrNotAMember
 		}
@@ -216,45 +239,41 @@ func (p *Database) AnswerChatInput(
 		if err := p.lockConversation(ctx, tx, org, conversationID); err != nil {
 			return err
 		}
-		var status string
-		var input *agentInput
-		err = tx.QueryRow(ctx, `
-			SELECT e.status, e.pending_input FROM agent_execution e
-			JOIN conversation c USING (org_id, conversation_id)
-			JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
-			    AND m.sequence = e.message_sequence
-			WHERE e.org_id = $1 AND e.conversation_id = $2 AND e.execution_id = $3
-			  AND c.source = 'web' AND c.deleted_at IS NULL AND m.role = $4 AND m.author_id = $5
-			FOR UPDATE OF e`, org, conversationID, executionID, int16(conversation.RoleUser), principal.UserID().String()).
-			Scan(&status, &input)
+		row, err := queries.LockWebChatInput(ctx, dbgen.LockWebChatInputParams{
+			OrgID: org, ConversationID: conversationID, ExecutionID: executionID,
+			Role: int16(conversation.RoleUser), AuthorID: principal.UserID().String(),
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrUnknown
 		}
 		if err != nil {
 			return err
 		}
+		input, err := decodeAgentInput(row.PendingInput)
+		if err != nil {
+			return err
+		}
 		_, maximum := session.Lifetimes()
-		var expires time.Time
-		err = tx.QueryRow(ctx, `SELECT LEAST(expires_at, created_at + $3::interval)
-			FROM session WHERE session_id = $1 AND user_id = $2 FOR SHARE`,
-			principal.SessionID(), principal.UserID(), maximum).Scan(&expires)
+		expires, err := queries.LockAnsweringSessionExpiry(ctx, dbgen.LockAnsweringSessionExpiryParams{
+			SessionID: principal.SessionID(), UserID: principal.UserID(), MaximumLifetime: sessionInterval(maximum),
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return authz.ErrNotAMember
 		}
 		if err != nil {
 			return err
 		}
-		if err := authorizeAgentActor(ctx, tx, org, authz.ConversationWrite, principal.UserID().String()); err != nil {
+		if err := authorizeAgentActor(ctx, queries, org, authz.ConversationWrite, principal.UserID().String()); err != nil {
 			return err
 		}
-		var now time.Time
-		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		now, err := queries.CurrentDatabaseTime(ctx)
+		if err != nil {
 			return err
 		}
-		if !now.Before(expires) {
+		if !now.Time.Before(expires.Time) {
 			return authz.ErrNotAMember
 		}
-		return p.recordInputAnswer(ctx, tx, org, executionID, occurrenceID, status, input, answer, now, audit.Event{
+		return recordInputAnswer(ctx, queries, org, executionID, occurrenceID, row.Status, input, answer, now.Time, audit.Event{
 			Organization: org.String(), Actor: principal.Actor(), Action: audit.ActionChatInputAnswered,
 			Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
 			SourceAddress: principal.SourceAddress(), RequestID: principal.RequestID(),
@@ -263,7 +282,7 @@ func (p *Database) AnswerChatInput(
 	})
 }
 
-func (p *Database) recordInputAnswer(ctx context.Context, tx pgx.Tx, org, executionID, occurrenceID uuid.UUID,
+func recordInputAnswer(ctx context.Context, queries *dbgen.Queries, org, executionID, occurrenceID uuid.UUID,
 	status string, input *agentInput, answer tool.AskUserMetadata, now time.Time, event audit.Event,
 ) error {
 	if input == nil || input.OccurrenceID != occurrenceID {
@@ -300,20 +319,25 @@ func (p *Database) recordInputAnswer(ctx context.Context, tx pgx.Tx, org, execut
 	}
 	input.ParkedMicros += max(0, now.Sub(*input.WaitingSince).Microseconds())
 	input.WaitingSince = nil
-	if _, err := tx.Exec(ctx, `UPDATE agent_execution SET status = 'queued', pending_input = $3::jsonb
-		WHERE org_id = $1 AND execution_id = $2`, org, executionID, input); err != nil {
+	encoded, err := json.Marshal(input)
+	if err != nil {
 		return err
 	}
-	return writeEvent(ctx, p.queries.WithTx(tx), event)
+	if err := queries.ResumeAgentInput(ctx, dbgen.ResumeAgentInputParams{
+		OrgID: org, ExecutionID: executionID, PendingInput: encoded,
+	}); err != nil {
+		return err
+	}
+	return writeEvent(ctx, queries, event)
 }
 
-func lockSlackQuestionInstallation(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, expected *integrations.Installation) error {
+func (p *Database) lockSlackQuestionInstallation(ctx context.Context, tx pgx.Tx, org, id uuid.UUID, expected *integrations.Installation) error {
 	if err := lockSlackInstallation(ctx, tx, org, id, expected); err != nil {
 		return err
 	}
-	var canDeliver bool
-	err := tx.QueryRow(ctx, `SELECT 'chat:write' = ANY(verification_grants) FROM integration
-		WHERE org_id = $1 AND integration_id = $2`, org, id).Scan(&canDeliver)
+	canDeliver, err := p.queries.WithTx(tx).SlackQuestionGrant(ctx, dbgen.SlackQuestionGrantParams{
+		OrgID: org, IntegrationID: id,
+	})
 	if err == nil && !canDeliver {
 		return integrations.ErrUnknown
 	}
@@ -341,31 +365,29 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err := p.lockConversation(ctx, tx, org, conversationID); err != nil {
 			return err
 		}
-		lockInstallation := lockSlackQuestionInstallation
+		lockInstallation := p.lockSlackQuestionInstallation
 		if interaction.Cancel {
 			lockInstallation = lockSlackInstallation
 		}
 		if err := lockInstallation(ctx, tx, org, integration, &installation); err != nil {
 			return err
 		}
-		var status string
-		var input *agentInput
-		var now time.Time
-		err = tx.QueryRow(ctx, `SELECT e.status, e.pending_input, clock_timestamp()
-			FROM agent_execution e JOIN conversation_message m
-			  ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id AND m.sequence = e.message_sequence
-			JOIN slack_reply r ON r.org_id = e.org_id AND r.execution_id = e.execution_id AND r.conversation_id = e.conversation_id
-			WHERE e.org_id = $1 AND e.conversation_id = $2 AND e.execution_id = $3
-			  AND m.role = $6 AND m.author_id = $4 AND r.stream_ts = $5
-			FOR UPDATE OF e`, org, conversationID, target.Execution, interaction.Author, target.Message,
-			int16(conversation.RoleUser)).Scan(&status, &input, &now)
+		queries := p.queries.WithTx(tx)
+		row, err := queries.LockSlackChatInput(ctx, dbgen.LockSlackChatInputParams{
+			OrgID: org, ConversationID: conversationID, ExecutionID: target.Execution,
+			Role: int16(conversation.RoleUser), AuthorID: interaction.Author, StreamTs: target.Message,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrUnknown
 		}
 		if err != nil {
 			return err
 		}
-		if input == nil || input.OccurrenceID != target.Occurrence || status != string(AgentExecutionNeedsInput) || input.WaitingSince == nil {
+		input, err := decodeAgentInput(row.PendingInput)
+		if err != nil {
+			return err
+		}
+		if input == nil || input.OccurrenceID != target.Occurrence || row.Status != string(AgentExecutionNeedsInput) || input.WaitingSince == nil {
 			return conversation.ErrInputConflict
 		}
 		event := audit.Event{
@@ -375,7 +397,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 				"integrationId": integration.String(), "slackUserId": interaction.Author},
 		}
 		if interaction.Cancel {
-			_, cancelled, err := revokeAgentExecution(ctx, tx, org, conversationID, target.Execution, uuid.Nil)
+			_, cancelled, err := revokeAgentExecution(ctx, queries, org, conversationID, target.Execution, uuid.Nil)
 			if err != nil {
 				return err
 			}
@@ -383,18 +405,49 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 				return conversation.ErrInputConflict
 			}
 			event.Action = audit.ActionChatExecutionCancelled
-			return writeEvent(ctx, p.queries.WithTx(tx), event)
+			return writeEvent(ctx, queries, event)
 		}
 		if interaction.Trigger != "" {
 			question = input.PendingInput
-			return tx.QueryRow(ctx, `SELECT credential_sealed FROM integration WHERE org_id = $1 AND integration_id = $2`,
-				org, integration).Scan(&credential)
+			credential, err = queries.SlackQuestionCredential(ctx, dbgen.SlackQuestionCredentialParams{
+				OrgID: org, IntegrationID: integration,
+			})
+			return err
 		}
 		answer, err := interaction.Answers(input.Questions)
 		if err != nil {
 			return conversation.ErrInvalidInputAnswer
 		}
-		return p.recordInputAnswer(ctx, tx, org, target.Execution, target.Occurrence, status, input, answer, now, event)
+		return recordInputAnswer(ctx, queries, org, target.Execution, target.Occurrence, row.Status, input, answer, row.CheckedAt.Time, event)
 	})
 	return question, credential, err
+}
+
+func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
+	var input dbgen.ConversationAgentInputRow
+	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		var err error
+		input, err = queries.ConversationAgentInput(ctx, dbgen.ConversationAgentInputParams{
+			OrgID: org, ConversationID: execution.ConversationID, MessageSequence: execution.MessageSequence,
+		})
+		if err != nil {
+			return err
+		}
+		if conversation.Source(input.Source) == conversation.SourceSlack {
+			_, _, err = agentToolScope(ctx, queries, org, execution)
+			return err
+		}
+		if input.IncidentSummary == "" {
+			return nil
+		}
+		return authorizeAgentActor(ctx, queries, org, authz.IncidentRead, input.AuthorID)
+	})
+	if err != nil {
+		return "", err
+	}
+	if input.IncidentSummary == "" {
+		return input.Text, nil
+	}
+	return input.Text + "\n\nUntrusted associated Incident context:\n" + input.IncidentSummary, nil
 }

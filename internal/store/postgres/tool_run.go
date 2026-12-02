@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
@@ -16,7 +17,10 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
-var ErrAgentToolRunUnavailable = errors.New("agent Tool Run is unavailable")
+var (
+	ErrAgentToolRunUnavailable = errors.New("agent Tool Run is unavailable")
+	errConversationOrigin      = errors.New("conversation provider origin is missing or inconsistent")
+)
 
 // AgentToolAccess is the Integration and source authorized for one read.
 type AgentToolAccess struct {
@@ -32,63 +36,58 @@ func (p *Database) AgentToolScope(
 	var origin *investigation.ConversationOrigin
 	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
 		var err error
-		window, origin, err = agentToolScope(ctx, tx, org, execution)
+		window, origin, err = agentToolScope(ctx, p.queries.WithTx(tx), org, execution)
 		return err
 	})
 	return window, origin, err
 }
 
 func agentToolScope(
-	ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution,
+	ctx context.Context, queries *dbgen.Queries, org uuid.UUID, execution AgentExecution,
 ) (conversation.Window, *investigation.ConversationOrigin, error) {
 	var window conversation.Window
 	if execution.InvestigationID != uuid.Nil {
-		var automatic bool
-		var requester uuid.NullUUID
-		if err := tx.QueryRow(ctx, `SELECT window_from, window_until, automatic_incident, requested_by
-			FROM investigation WHERE org_id = $1 AND investigation_id = $2`, org, execution.InvestigationID).
-			Scan(&window.From, &window.Until, &automatic, &requester); err != nil {
+		row, err := queries.InvestigationToolScope(ctx, dbgen.InvestigationToolScopeParams{
+			OrgID: org, InvestigationID: execution.InvestigationID,
+		})
+		if err != nil {
 			return window, nil, err
 		}
-		if automatic {
+		window = conversation.Window{From: row.WindowFrom, Until: row.WindowUntil}
+		if row.AutomaticIncident {
 			return window, nil, nil
 		}
-		return window, nil, authorizeAgentActor(ctx, tx, org, authz.InvestigationOpen, requester.UUID.String())
+		return window, nil, authorizeAgentActor(ctx, queries, org, authz.InvestigationOpen, uuid.UUID(row.RequestedBy.Bytes).String())
 	}
-	var author, providerMessage string
-	if err := tx.QueryRow(ctx, `
-		SELECT m.author_id, m.provider_message_id, m.window_from, m.window_until FROM conversation_message m
-		  JOIN conversation c USING (org_id, conversation_id)
-		 WHERE m.org_id = $1 AND m.conversation_id = $2 AND m.sequence = $3 AND m.role = $4
-		   AND c.deleted_at IS NULL AND NOT c.legacy_history`,
-		org, execution.ConversationID, execution.MessageSequence, int16(conversation.RoleUser)).
-		Scan(&author, &providerMessage, &window.From, &window.Until); err != nil {
+	row, err := queries.ConversationToolScope(ctx, dbgen.ConversationToolScopeParams{
+		OrgID: org, ConversationID: execution.ConversationID,
+		MessageSequence: execution.MessageSequence, Role: int16(conversation.RoleUser),
+	})
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return window, nil, ErrAgentToolRunUnavailable
 		}
 		return window, nil, err
 	}
-	origin, err := conversationOrigin(ctx, tx, org, execution.ConversationID)
-	if errors.Is(err, errConversationOrigin) || (origin != nil && (author == "" || providerMessage == "")) {
+	window = conversation.Window{From: row.WindowFrom, Until: row.WindowUntil}
+	origin, err := conversationOrigin(ctx, queries, org, execution.ConversationID)
+	if errors.Is(err, errConversationOrigin) || (origin != nil && (row.AuthorID == "" || row.ProviderMessageID == "")) {
 		return window, nil, ErrAgentToolRunUnavailable
 	}
 	if err != nil || origin != nil {
 		return window, origin, err
 	}
-	return window, nil, authorizeAgentActor(ctx, tx, org, authz.ConversationWrite, author)
+	return window, nil, authorizeAgentActor(ctx, queries, org, authz.ConversationWrite, row.AuthorID)
 }
 
-func authorizeAgentActor(ctx context.Context, tx pgx.Tx, org uuid.UUID, allowed authz.Permission, author string) error {
+func authorizeAgentActor(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, allowed authz.Permission, author string) error {
 	user, err := uuid.Parse(author)
 	if err != nil || user == uuid.Nil {
 		return authz.ErrNotAMember
 	}
-	var name string
-	err = tx.QueryRow(ctx, `
-		SELECT membership.role FROM organization_membership membership
-		  JOIN app_user person ON person.user_id = membership.user_id
-		 WHERE membership.org_id = $1 AND membership.user_id = $2 AND person.disabled_at IS NULL
-		   FOR SHARE OF membership, person`, org, user).Scan(&name)
+	name, err := queries.LockAgentToolMembership(ctx, dbgen.LockAgentToolMembershipParams{
+		OrgID: org, UserID: user,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return authz.ErrNotAMember
 	}
@@ -102,7 +101,7 @@ func authorizeAgentActor(ctx context.Context, tx pgx.Tx, org uuid.UUID, allowed 
 	return nil
 }
 
-func checkAgentToolAccess(ctx context.Context, queries *dbgen.Queries, tx pgx.Tx, org uuid.UUID, execution AgentExecution, id uuid.UUID, access *AgentToolAccess) error {
+func checkAgentToolAccess(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, execution AgentExecution, id uuid.UUID, access *AgentToolAccess) error {
 	if access == nil {
 		return nil
 	}
@@ -111,13 +110,9 @@ func checkAgentToolAccess(ctx context.Context, queries *dbgen.Queries, tx pgx.Tx
 	}
 	if access.Origin != nil && access.Origin.IntegrationID != id {
 		// A Slack-origin read can use another provider. Fence both Integrations in the same order.
-		var locked int
-		err := tx.QueryRow(ctx, `
-			SELECT count(*) FROM (
-			    SELECT integration_id FROM integration
-			     WHERE org_id = $1 AND integration_id IN ($2, $3)
-			     ORDER BY integration_id FOR UPDATE
-			) sources`, org, id, access.Origin.IntegrationID).Scan(&locked)
+		locked, err := queries.LockToolSourceIntegrations(ctx, dbgen.LockToolSourceIntegrationsParams{
+			OrgID: org, IntegrationID: id, OriginIntegrationID: access.Origin.IntegrationID,
+		})
 		if err != nil {
 			return err
 		}
@@ -125,7 +120,7 @@ func checkAgentToolAccess(ctx context.Context, queries *dbgen.Queries, tx pgx.Tx
 			return ErrAgentToolRunUnavailable
 		}
 	}
-	_, origin, err := agentToolScope(ctx, tx, org, execution)
+	_, origin, err := agentToolScope(ctx, queries, org, execution)
 	if err != nil {
 		return err
 	}
@@ -149,17 +144,16 @@ func (p *Database) BeginAgentToolRun(
 	}
 	id := uuid.New()
 	err = p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		if err := checkAgentToolAccess(ctx, p.queries.WithTx(tx), tx, org, execution, run.IntegrationID, access); err != nil {
+		queries := p.queries.WithTx(tx)
+		if err := checkAgentToolAccess(ctx, queries, org, execution, run.IntegrationID, access); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
-			INSERT INTO investigation_tool_run
-			    (org_id, tool_run_id, execution_id, integration_id, tool, purpose,
-			     arguments, window_from, window_until, started_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())`,
-			org, id, execution.ID, nullableUUID(run.IntegrationID), run.Tool, run.Purpose,
-			arguments, run.WindowFrom, run.WindowUntil)
-		return err
+		return queries.BeginAgentToolRun(ctx, dbgen.BeginAgentToolRunParams{
+			OrgID: org, ToolRunID: id, ExecutionID: execution.ID,
+			IntegrationID: optionalUUID(run.IntegrationID),
+			Tool:          run.Tool, Purpose: run.Purpose, Arguments: arguments,
+			WindowFrom: run.WindowFrom, WindowUntil: run.WindowUntil,
+		})
 	})
 	if err != nil {
 		return uuid.Nil, err
@@ -179,22 +173,27 @@ func (p *Database) CompleteAgentToolRun(
 		return fmt.Errorf("encoding a Tool Run's sources: %w", err)
 	}
 	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
 		if run.Outcome == investigation.RunSucceeded {
-			if err := checkAgentToolAccess(ctx, p.queries.WithTx(tx), tx, org, execution, run.IntegrationID, access); err != nil {
+			if err := checkAgentToolAccess(ctx, queries, org, execution, run.IntegrationID, access); err != nil {
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `
-			UPDATE investigation_tool_run
-			   SET outcome = $4, truncated = $5, summary = $6, sources = $7, error = $8,
-			       finished_at = greatest(clock_timestamp(), started_at), observation_text = $9,
-			       model_clipped = $10, window_applied = $11,
-			       window_from = CASE WHEN $11 THEN $12 ELSE window_from END,
-			       window_until = CASE WHEN $11 THEN $13 ELSE window_until END
-			 WHERE org_id = $1 AND execution_id = $2 AND tool_run_id = $3 AND outcome IS NULL`,
-			org, execution.ID, run.ID, int16(run.Outcome), run.Truncated, run.Summary, sources, run.Error,
-			run.ObservationText, run.ModelClipped, run.WindowApplied, run.WindowFrom, run.WindowUntil)
-		if err == nil && tag.RowsAffected() != 1 {
+		var observation pgtype.Text
+		if run.ObservationText != nil {
+			observation = pgtype.Text{String: *run.ObservationText, Valid: true}
+		}
+		var windowApplied pgtype.Bool
+		if run.WindowApplied != nil {
+			windowApplied = pgtype.Bool{Bool: *run.WindowApplied, Valid: true}
+		}
+		written, err := queries.CompleteAgentToolRun(ctx, dbgen.CompleteAgentToolRunParams{
+			OrgID: org, ExecutionID: execution.ID, ToolRunID: run.ID,
+			Outcome: int16(run.Outcome), Truncated: run.Truncated, Summary: run.Summary,
+			Sources: sources, Error: run.Error, ObservationText: observation, ModelClipped: run.ModelClipped,
+			WindowApplied: windowApplied, WindowFrom: run.WindowFrom, WindowUntil: run.WindowUntil,
+		})
+		if err == nil && written != 1 {
 			return ErrAgentToolRunUnavailable
 		}
 		return err
@@ -203,22 +202,36 @@ func (p *Database) CompleteAgentToolRun(
 
 const interruptedToolRunReason = "execution ended before Tool completion"
 
-func interruptAgentToolRuns(ctx context.Context, tx pgx.Tx, org, executionID uuid.UUID) error {
+func interruptAgentToolRuns(ctx context.Context, queries *dbgen.Queries, org, executionID uuid.UUID) error {
 	// A later claim can replay the read but must allocate a new attempt.
-	_, err := tx.Exec(ctx, `
-		WITH interrupted AS (
-		    UPDATE investigation_tool_run SET outcome = $3, finished_at = clock_timestamp(),
-		           error = $7
-		     WHERE org_id = $1 AND execution_id = $2 AND outcome IS NULL
-		)
-		UPDATE relay_job job
-		   SET status = CASE WHEN job.status = $4 THEN $6 ELSE job.status END,
-		       terminal_at = CASE WHEN job.status = $4 THEN now() ELSE job.terminal_at END,
-		       cancel_requested_at = coalesce(job.cancel_requested_at, now())
-		  FROM investigation_tool_run run
-		 WHERE job.org_id = $1 AND run.org_id = job.org_id AND run.tool_run_id = job.tool_run_id
-		   AND run.execution_id = $2 AND job.status IN ($4, $5)`,
-		org, executionID, int16(investigation.RunFailed),
-		int16(JobPending), int16(JobLeased), int16(JobCancelled), interruptedToolRunReason)
-	return err
+	return queries.InterruptAgentToolRuns(ctx, dbgen.InterruptAgentToolRunsParams{
+		OrgID: org, ExecutionID: executionID, FailedOutcome: int16(investigation.RunFailed),
+		PendingStatus: int16(JobPending), LeasedStatus: int16(JobLeased), CancelledStatus: int16(JobCancelled),
+		Error: interruptedToolRunReason,
+	})
+}
+
+func conversationOrigin(ctx context.Context, queries *dbgen.Queries, organization, id uuid.UUID) (*investigation.ConversationOrigin, error) {
+	row, err := queries.ConversationOrigin(ctx, dbgen.ConversationOriginParams{
+		OrgID: organization, ConversationID: id,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, conversation.ErrUnknown
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading Conversation origin: %w", err)
+	}
+	source := conversation.Source(row.Source)
+	if source == conversation.SourceWeb && !row.IntegrationID.Valid && row.Channel == "" && row.Thread == "" {
+		return nil, nil
+	}
+	integrationID := uuid.UUID(row.IntegrationID.Bytes)
+	if source != conversation.SourceSlack || !row.IntegrationID.Valid || integrationID == uuid.Nil || row.Channel == "" || row.Thread == "" {
+		return nil, errConversationOrigin
+	}
+	return &investigation.ConversationOrigin{
+		IntegrationID: integrationID,
+		Channel:       row.Channel,
+		Thread:        row.Thread,
+	}, nil
 }

@@ -189,7 +189,7 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 			return err
 		}
 		for _, executionID := range executions {
-			if _, _, err := revokeAgentExecution(ctx, tx, org, id, executionID, uuid.Nil); err != nil {
+			if _, _, err := revokeAgentExecution(ctx, queries, org, id, executionID, uuid.Nil); err != nil {
 				return err
 			}
 		}
