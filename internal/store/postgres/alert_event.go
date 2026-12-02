@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/open-cluster/oc-control-plane/internal/alertevent"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
@@ -34,7 +36,7 @@ func (p *Database) RecordDelivery(
 ) (DeliveryOutcome, error) {
 	// Delivery facts and Incident changes commit together. When AI admission is enabled,
 	// automatic Investigations join the same transaction.
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return DeliveryOutcome{}, err
 	}
@@ -49,7 +51,7 @@ func (p *Database) RecordDelivery(
 		return DeliveryOutcome{}, err
 	}
 
-	_, claimed, err := claimDelivery(ctx, transaction, organization, delivery)
+	claimed, err := claimDelivery(ctx, queries, organization, delivery)
 	if err != nil {
 		return DeliveryOutcome{}, err
 	}
@@ -63,7 +65,7 @@ func (p *Database) RecordDelivery(
 	ordered := slices.SortedFunc(slices.Values(delivery.AlertEvents), compareAlertEvents)
 	for _, alertEvent := range ordered {
 		alertEventID, inserted, upsertErr := upsertAlertEvent(
-			ctx, transaction, organization, delivery, alertEvent)
+			ctx, queries, organization, delivery, alertEvent)
 		if upsertErr != nil {
 			return DeliveryOutcome{}, upsertErr
 		}
@@ -91,7 +93,7 @@ func (p *Database) RecordDelivery(
 			return DeliveryOutcome{}, err
 		}
 	}
-	if err := openAlertInvestigations(ctx, transaction, organization, openedIncidents, policy); err != nil {
+	if err := openAlertInvestigations(ctx, queries, organization, openedIncidents, policy); err != nil {
 		return DeliveryOutcome{}, err
 	}
 	if err = transaction.Commit(ctx); err != nil {
@@ -108,47 +110,37 @@ func compareAlertEvents(a, b alertevent.AlertEvent) int {
 	return a.StartedAt.Compare(b.StartedAt)
 }
 
-func claimDelivery(
-	ctx context.Context, transaction pgx.Tx,
-	organization uuid.UUID, delivery Delivery,
-) (uuid.UUID, bool, error) {
-	deliveryID := uuid.New()
+func claimDelivery(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID, delivery Delivery) (bool, error) {
 	providerIdentity := delivery.ProviderIdentity
 	if providerIdentity == "" {
 		providerIdentity = fmt.Sprintf("%x", delivery.ContentDigest)
 	}
-	tag, err := transaction.Exec(ctx, `
-		INSERT INTO webhook_delivery
-			(delivery_id, org_id, integration_id, content_digest, provider_identity,
-			 lifecycle_phase, truncated)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (integration_id, provider_identity, lifecycle_phase)
-		DO NOTHING`,
-		deliveryID, organization, delivery.Integration, delivery.ContentDigest,
-		providerIdentity, delivery.LifecyclePhase, delivery.Truncated)
+	claimed, err := queries.ClaimWebhookDelivery(ctx, dbgen.ClaimWebhookDeliveryParams{
+		DeliveryID: uuid.New(), OrgID: organization, IntegrationID: delivery.Integration,
+		ContentDigest: delivery.ContentDigest, ProviderIdentity: providerIdentity,
+		LifecyclePhase: string(delivery.LifecyclePhase), Truncated: int64(delivery.Truncated),
+	})
 	if err != nil {
-		return uuid.Nil, false, fmt.Errorf("recording delivery: %w", err)
+		return false, fmt.Errorf("recording delivery: %w", err)
 	}
-	if tag.RowsAffected() == 1 {
-		return deliveryID, true, nil
+	if claimed == 1 {
+		return true, nil
 	}
-	var acceptedDigest []byte
-	if err := transaction.QueryRow(ctx, `
-		SELECT content_digest FROM webhook_delivery
-		 WHERE org_id = $1 AND integration_id = $2
-		   AND provider_identity = $3 AND lifecycle_phase = $4`,
-		organization, delivery.Integration, providerIdentity,
-		delivery.LifecyclePhase).Scan(&acceptedDigest); err != nil {
-		return uuid.Nil, false, fmt.Errorf("reading accepted delivery identity: %w", err)
+	digest, err := queries.AcceptedWebhookContent(ctx, dbgen.AcceptedWebhookContentParams{
+		OrgID: organization, IntegrationID: delivery.Integration, ProviderIdentity: providerIdentity,
+		LifecyclePhase: string(delivery.LifecyclePhase),
+	})
+	if err != nil {
+		return false, fmt.Errorf("reading accepted delivery identity: %w", err)
 	}
-	if !slices.Equal(acceptedDigest, delivery.ContentDigest) {
-		return uuid.Nil, false, ErrDeliveryIdentityConflict
+	if !slices.Equal(digest, delivery.ContentDigest) {
+		return false, ErrDeliveryIdentityConflict
 	}
-	return deliveryID, false, nil
+	return false, nil
 }
 
 func upsertAlertEvent(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
+	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
 	delivery Delivery, alertEvent alertevent.AlertEvent,
 ) (uuid.UUID, bool, error) {
 	// Webhooks are unordered: a late firing must not overwrite a resolution and reopen its Incident.
@@ -163,44 +155,20 @@ func upsertAlertEvent(
 		}
 	}
 
-	var resolvedAt *time.Time
-	if alertEvent.Status == alertevent.AlertEventResolved {
-		resolved := alertEvent.ResolvedAt
-		resolvedAt = &resolved
-	}
-
-	var (
-		alertEventID uuid.UUID
-		inserted     bool
-	)
-	err = transaction.QueryRow(ctx, `
-		INSERT INTO alert_event
-			(alert_event_id, org_id, integration_id, source_key, status,
-			 title, summary, labels, annotations, generator_url, started_at, resolved_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
-		ON CONFLICT (integration_id, source_key, started_at) DO UPDATE
-		   SET status        = EXCLUDED.status,
-		       title         = EXCLUDED.title,
-		       summary       = EXCLUDED.summary,
-		       labels        = EXCLUDED.labels,
-		       annotations   = EXCLUDED.annotations,
-		       generator_url = EXCLUDED.generator_url,
-		       resolved_at   = EXCLUDED.resolved_at,
-		       updated_at    = now()
-		 WHERE alert_event.status = 1
-		RETURNING alert_event_id, xmax = 0`,
-		uuid.New(), organization, delivery.Integration,
-		alertEvent.SourceKey, int16(alertEvent.Status),
-		alertEvent.Title, alertEvent.Summary, labels, annotations, alertEvent.GeneratorURL,
-		alertEvent.StartedAt, resolvedAt).
-		Scan(&alertEventID, &inserted)
+	row, err := queries.UpsertAlertEvent(ctx, dbgen.UpsertAlertEventParams{
+		AlertEventID: uuid.New(), OrgID: organization, IntegrationID: delivery.Integration,
+		SourceKey: alertEvent.SourceKey, Status: int16(alertEvent.Status), Title: alertEvent.Title,
+		Summary: alertEvent.Summary, Labels: labels, Annotations: annotations, GeneratorUrl: alertEvent.GeneratorURL,
+		StartedAt:  alertEvent.StartedAt,
+		ResolvedAt: pgtype.Timestamptz{Time: alertEvent.ResolvedAt, Valid: alertEvent.Status == alertevent.AlertEventResolved},
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, false, nil
 	}
 	if err != nil {
 		return uuid.Nil, false, fmt.Errorf("recording alert_event: %w", err)
 	}
-	return alertEventID, inserted, nil
+	return row.AlertEventID, row.Inserted, nil
 }
 
 func regroupUpdatedAlertEvent(
@@ -236,7 +204,7 @@ func (AlertBatchTooLargeError) Error() string {
 }
 
 func openAlertInvestigations(
-	ctx context.Context, tx pgx.Tx, organization uuid.UUID,
+	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
 	incidents []uuid.UUID, policy AlertAdmissionPolicy,
 ) error {
 	if len(incidents) == 0 || !policy.AgentAvailable {
@@ -245,26 +213,15 @@ func openAlertInvestigations(
 	if policy.MaximumPending > 0 && len(incidents) > policy.MaximumPending {
 		return AlertBatchTooLargeError{}
 	}
-	if err := reserveWaitingInvestigations(ctx, tx, organization, policy.MaximumPending, len(incidents)); err != nil {
+	if err := reserveWaitingInvestigations(ctx, queries, organization, policy.MaximumPending, len(incidents)); err != nil {
 		if errors.Is(err, ErrInvestigationCapacity) {
 			return AlertCapacityError{}
 		}
 		return err
 	}
-	_, err := tx.Exec(ctx, `
-		WITH opened AS (
-		    INSERT INTO investigation
-		        (investigation_id, org_id, incident_id, subject, window_from,
-		         window_until, automatic_incident)
-		    SELECT gen_random_uuid(), org_id, incident_id, title,
-		           first_seen_at - ($3 * interval '1 microsecond'), last_seen_at, true
-		      FROM incident
-		     WHERE org_id = $1 AND incident_id = ANY($2::uuid[])
-		    RETURNING org_id, investigation_id
-		)
-		INSERT INTO agent_execution (org_id, execution_id, investigation_id)
-		SELECT org_id, gen_random_uuid(), investigation_id FROM opened`,
-		organization, incidents, policy.WindowLead.Microseconds())
+	err := queries.OpenAutomaticInvestigations(ctx, dbgen.OpenAutomaticInvestigationsParams{
+		OrgID: organization, IncidentIds: incidents, WindowLeadMicros: policy.WindowLead.Microseconds(),
+	})
 	if err != nil {
 		return fmt.Errorf("opening automatic Incident Investigations: %w", err)
 	}

@@ -67,7 +67,7 @@ const incidentAlertEventCount = `(SELECT count(*)::integer FROM alert_event a
 func (p *Database) QueryIncidents(
 	ctx context.Context, organization uuid.UUID, query incident.Query,
 ) (incident.Page, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return incident.Page{}, err
 	}
@@ -164,7 +164,7 @@ var incidentOrderings = map[string]struct {
 }
 
 func (p *Database) Incident(ctx context.Context, organization, id uuid.UUID) (incident.Incident, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return incident.Incident{}, err
 	}
 	return findIncident(ctx, p.queries, organization, id)
@@ -178,14 +178,14 @@ func findIncident(ctx context.Context, queries *dbgen.Queries, organization, id 
 	if err != nil {
 		return incident.Incident{}, fmt.Errorf("reading an Incident: %w", err)
 	}
-	return incidentFromRow(row.Incident, row.IntegrationName, row.AlertEventCount), nil
+	return incidentFromRow(row.Incident, row.IntegrationName, row.AlertEventCount)
 }
 
 func (p *Database) IncidentAlertEvents(
 	ctx context.Context, organization uuid.UUID,
 	id uuid.UUID, page incident.AlertEventPage,
 ) (incident.AlertEventList, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return incident.AlertEventList{}, err
 	}
 	exists, err := p.queries.IncidentExists(ctx, dbgen.IncidentExistsParams{OrgID: organization, IncidentID: id})
@@ -216,6 +216,9 @@ func (p *Database) IncidentAlertEvents(
 		list.Next = encodeCursor("startedAt", last.StartedAt, last.AlertEventID)
 	}
 	for _, row := range rows {
+		if err := checkFiniteTimestamps(row.ResolvedAt); err != nil {
+			return incident.AlertEventList{}, fmt.Errorf("reading Alert Event resolution time: %w", err)
+		}
 		event := incident.AlertEvent{
 			ID: row.AlertEventID, Title: row.Title, Summary: row.Summary,
 			Firing:    alertevent.AlertEventStatus(row.Status) == alertevent.AlertEventFiring,
@@ -243,7 +246,7 @@ func (p *Database) MergeIncidents(
 	if principal.Organization() != organization {
 		return incident.Incident{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return incident.Incident{}, err
 	}
@@ -306,7 +309,7 @@ func mergeable(absorbed, surviving dbgen.LockIncidentsForMergeRow) error {
 
 func scanIncident(rows pgx.Rows, organization uuid.UUID) (incident.Incident, error) {
 	row := dbgen.Incident{OrgID: organization}
-	var integrationName *string
+	var integrationName pgtype.Text
 	var alertEventCount int32
 	if err := rows.Scan(&row.IncidentID, &row.IntegrationID, &integrationName,
 		&row.GroupingKey, &row.GroupingBasis, &row.Title, &row.Status, &row.FirstSeenAt,
@@ -315,10 +318,13 @@ func scanIncident(rows pgx.Rows, organization uuid.UUID) (incident.Incident, err
 		&row.CreatedAt, &row.UpdatedAt); err != nil {
 		return incident.Incident{}, fmt.Errorf("scanning an Incident: %w", err)
 	}
-	return incidentFromRow(row, orEmptyText(integrationName), alertEventCount), nil
+	return incidentFromRow(row, integrationName.String, alertEventCount)
 }
 
-func incidentFromRow(row dbgen.Incident, integrationName string, alertEventCount int32) incident.Incident {
+func incidentFromRow(row dbgen.Incident, integrationName string, alertEventCount int32) (incident.Incident, error) {
+	if err := checkFiniteTimestamps(row.ResolvedAt, row.SupersededAt); err != nil {
+		return incident.Incident{}, fmt.Errorf("reading Incident lifecycle times: %w", err)
+	}
 	found := incident.Incident{
 		ID: row.IncidentID, Organization: row.OrgID.String(), Integration: row.IntegrationID,
 		IntegrationName: integrationName, GroupingKey: row.GroupingKey, Basis: incident.Basis(row.GroupingBasis),
@@ -331,5 +337,5 @@ func incidentFromRow(row dbgen.Incident, integrationName string, alertEventCount
 		id := uuid.UUID(row.SupersededBy.Bytes)
 		found.SupersededBy = &id
 	}
-	return found
+	return found, nil
 }

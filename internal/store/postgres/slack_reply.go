@@ -11,6 +11,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/internal/dbgen"
 )
 
 const (
@@ -20,14 +21,14 @@ const (
 	SlackReplyFailed     = 4
 )
 
-func queueSlackChat(ctx context.Context, tx pgx.Tx, org, conversationID uuid.UUID, sequence int64) error {
-	chat, err := queueAgentChat(ctx, tx, org, conversationID, sequence)
+func queueSlackChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64) error {
+	chat, err := queueAgentChat(ctx, queries, org, conversationID, sequence)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO slack_reply (org_id, reply_id, execution_id, conversation_id, updated_at)
-		VALUES ($1, $2, $2, $3, now())`, org, chat.ID, conversationID)
-	return err
+	return queries.QueueSlackReply(ctx, dbgen.QueueSlackReplyParams{
+		OrgID: org, ReplyID: chat.ID, ConversationID: conversationID,
+	})
 }
 
 func (p *Database) ClaimSlackReplies(
@@ -44,7 +45,6 @@ func (p *Database) ClaimSlackReplies(
 			       SELECT org_id, reply_id
 			         FROM slack_reply
 			        WHERE status IN ($3, $1)
-			          AND execution_id IS NOT NULL
 			          AND next_attempt_at <= now()
 			          AND EXISTS (SELECT 1 FROM slack_conversation conversation JOIN integration
 			                       ON integration.org_id = conversation.org_id
@@ -138,7 +138,7 @@ const slackReplySnapshotQuery = `
 	   AND provider.verified_at IS NOT NULL`
 
 func (p *Database) SlackReplySnapshot(ctx context.Context, org uuid.UUID, reply slack.Reply) (execution.Snapshot, error) {
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return execution.Snapshot{}, err
 	}
@@ -215,7 +215,7 @@ func (p *Database) withSlackReplyClaim(
 	ctx context.Context, org uuid.UUID, id, owner uuid.UUID,
 	write func(pgx.Tx) error,
 ) error {
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return err
 	}

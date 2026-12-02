@@ -108,3 +108,38 @@ WHERE c.org_id = sqlc.arg(org_id)
         AND e.conversation_id = sqlc.arg(conversation_id)
         AND e.message_sequence < sqlc.arg(message_sequence) AND e.status = 'completed'
   );
+
+-- name: InsertConversationMessage :one
+INSERT INTO conversation_message (
+    conversation_id, org_id, sequence, role, author_id, author_name, text,
+    window_from, window_until, client_message_id, provider_message_id
+)
+SELECT sqlc.arg(conversation_id)::uuid, sqlc.arg(org_id)::uuid,
+       coalesce((SELECT max(existing.sequence)
+           FROM conversation_message existing
+           WHERE existing.org_id = sqlc.arg(org_id)::uuid
+             AND existing.conversation_id = sqlc.arg(conversation_id)::uuid), 0) + 1,
+       sqlc.arg(role)::smallint, sqlc.arg(author_id)::text, sqlc.arg(author_name)::text, sqlc.arg(text)::text,
+       sqlc.arg(window_from)::timestamptz, sqlc.arg(window_until)::timestamptz,
+       sqlc.narg(client_message_id)::uuid, sqlc.arg(provider_message_id)::text
+RETURNING sequence, role, author_id, author_name, text, source_reference,
+          investigation_id, created_at, window_from, window_until;
+
+-- name: TouchConversation :exec
+UPDATE conversation
+SET last_activity_at = now()
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
+
+-- name: AcceptedConversationMessage :one
+SELECT sequence, role, author_id, author_name, text, source_reference,
+       investigation_id, created_at, window_from, window_until
+FROM conversation_message
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
+  AND sequence = sqlc.arg(message_sequence);
+
+-- name: LockWebChatAdmission :one
+SELECT now()::timestamptz AS admitted_at
+FROM conversation
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
+  AND source = 'web' AND deleted_at IS NULL
+FOR UPDATE;

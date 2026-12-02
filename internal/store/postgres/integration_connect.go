@@ -18,7 +18,7 @@ func (p *Database) StartConnectFlow(
 	ctx context.Context, organization uuid.UUID, flow integrations.ConnectFlow,
 	state string,
 ) error {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return err
 	}
 	digest := sha256.Sum256([]byte(state))

@@ -119,7 +119,6 @@ func TestThePR2RouteCutoverHasOneCanonicalShape(t *testing.T) {
 		"GET /api/v1/conversations/{conversation}/executions/{execution}",
 		"GET /api/v1/conversations/{conversation}/executions/{execution}/events",
 		"GET /api/v1/conversations/{conversation}/messages",
-		"GET /api/v1/conversations/{conversation}/turns",
 		"GET /api/v1/incidents",
 		"GET /api/v1/incidents/{incident}",
 		"GET /api/v1/incidents/{incident}/alert-events",
@@ -163,7 +162,6 @@ func TestThePR2RouteCutoverHasOneCanonicalShape(t *testing.T) {
 		"POST /api/v1/local-users",
 		"POST /api/v1/relays/bootstrap-tokens",
 		"POST /api/v1/relays/{registration}/clear-conflict",
-		"POST /api/v1/slack/conversations/{conversation}/messages/{sequence}/recover",
 		"PUT /api/v1/policy",
 		"PUT /api/v1/auth/local/password",
 	}

@@ -321,7 +321,7 @@ The metrics endpoint exposes `oc.webhooks.requests` by `surface` and bounded `re
 
 `OC_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION` separately bounds the durable pending
 Investigation queue. Its default is `100`. Automatic alert Investigations, manual
-Investigations, and Conversation turns share this Organization-wide capacity across
+Investigations, and Chat replies share this Organization-wide capacity across
 replicas. Claimed Investigations no longer consume pending capacity.
 
 When a model provider is configured, an alert delivery that opens new Incidents must fit all their

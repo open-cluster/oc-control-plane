@@ -582,20 +582,19 @@ func TestSlackEvents_AnActionableMentionRequiresAnAgentBeforeAcceptance(t *testi
 		t.Fatal(err)
 	}
 	defer func() { _ = database.Close(context.Background()) }()
-	var deliveries, conversations, messages, work, investigations int
+	var deliveries, conversations, messages, investigations int
 	err = database.QueryRow(context.Background(), `SELECT
 		(SELECT count(*) FROM webhook_delivery WHERE org_id = $1),
 		(SELECT count(*) FROM conversation WHERE org_id = $1),
 		(SELECT count(*) FROM conversation_message WHERE org_id = $1),
-		(SELECT count(*) FROM slack_message_work WHERE org_id = $1),
 		(SELECT count(*) FROM investigation WHERE org_id = $1)`, surfaceOrg).
-		Scan(&deliveries, &conversations, &messages, &work, &investigations)
+		Scan(&deliveries, &conversations, &messages, &investigations)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deliveries != 0 || conversations != 0 || messages != 0 || work != 0 || investigations != 0 {
-		t.Fatalf("refused Slack mention persisted deliveries=%d Conversations=%d Messages=%d work=%d Investigations=%d",
-			deliveries, conversations, messages, work, investigations)
+	if deliveries != 0 || conversations != 0 || messages != 0 || investigations != 0 {
+		t.Fatalf("refused Slack mention persisted deliveries=%d Conversations=%d Messages=%d Investigations=%d",
+			deliveries, conversations, messages, investigations)
 	}
 }
 
@@ -697,19 +696,18 @@ func TestSlackEvents_AcceptedMentionRecordsAuditedSourceProvenance(t *testing.T)
 	}
 	defer func() { _ = database.Close(context.Background()) }()
 	var channel, thread, messageID, actor string
-	var observed, work int
+	var observed int
 	err = database.QueryRow(ctx, `
 		SELECT s.channel_id, s.thread_ts, m.provider_message_id, m.author_id,
 			(SELECT count(*) FROM audit_event a WHERE a.org_id = s.org_id
 			 AND a.target_id = s.conversation_id::text AND a.action = 'conversation.message-sent'
-			 AND a.detail->>'integrationId' = s.integration_id::text),
-			(SELECT count(*) FROM slack_message_work w WHERE w.org_id = s.org_id AND w.conversation_id = s.conversation_id)
+			 AND a.detail->>'integrationId' = s.integration_id::text)
 		FROM slack_conversation s JOIN conversation_message m USING (org_id, conversation_id)
-		WHERE s.org_id = $1 AND m.role = 1`, surfaceOrg).Scan(&channel, &thread, &messageID, &actor, &observed, &work)
+		WHERE s.org_id = $1 AND m.role = 1`, surfaceOrg).Scan(&channel, &thread, &messageID, &actor, &observed)
 	if err != nil || channel != "C0INCIDENTS" || thread != "1700000007.123" ||
-		messageID != thread || actor != "U9SRE" || observed != 1 || work != 0 {
-		t.Fatalf("bad Slack provenance: channel=%q thread=%q message=%q author=%q audits=%d work=%d: %v",
-			channel, thread, messageID, actor, observed, work, err)
+		messageID != thread || actor != "U9SRE" || observed != 1 {
+		t.Fatalf("bad Slack provenance: channel=%q thread=%q message=%q author=%q audits=%d: %v",
+			channel, thread, messageID, actor, observed, err)
 	}
 }
 

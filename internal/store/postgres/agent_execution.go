@@ -97,7 +97,7 @@ func (p *Database) admitChat(
 		return AgentExecution{}, errors.New("client message ID and text are required")
 	}
 
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return AgentExecution{}, err
 	}
@@ -132,15 +132,13 @@ func (p *Database) admitAgentChat(
 	ctx context.Context, tx pgx.Tx, principal authz.Principal, organization, conversationID, clientMessageID uuid.UUID,
 	input conversation.NewMessage, replayOnly bool,
 ) (AgentExecution, error) {
-	if err := lockOrganizationAdmissions(ctx, tx, organization); err != nil {
+	queries := p.queries.WithTx(tx)
+	if err := lockOrganizationAdmissions(ctx, queries, organization); err != nil {
 		return AgentExecution{}, err
 	}
-	var now time.Time
-	var legacy bool
-	err := tx.QueryRow(ctx, `
-		SELECT now(), legacy_history FROM conversation
-		 WHERE org_id = $1 AND conversation_id = $2 AND source = 'web' AND deleted_at IS NULL
-		 FOR UPDATE`, organization, conversationID).Scan(&now, &legacy)
+	admittedAt, err := queries.LockWebChatAdmission(ctx, dbgen.LockWebChatAdmissionParams{
+		OrgID: organization, ConversationID: conversationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentExecution{}, conversation.ErrUnknown
 	}
@@ -149,6 +147,7 @@ func (p *Database) admitAgentChat(
 	}
 
 	lead := conversation.QuestionWindow(conversation.DefaultIncidentWindowLead)
+	now := admittedAt.Time
 	window := conversation.Window{From: now.Add(-lead), Until: now}
 	var from, until *time.Time
 	if input.Window != nil {
@@ -173,39 +172,36 @@ func (p *Database) admitAgentChat(
 		if !identical {
 			return AgentExecution{}, ErrClientMessageConflict
 		}
-		prior.acceptedMessage, err = scanMessage(tx.QueryRow(ctx, `
-			SELECT sequence, role, author_id, author_name, text, source_reference,
-			       investigation_id, created_at, window_from, window_until
-			  FROM conversation_message
-			 WHERE org_id = $1 AND conversation_id = $2 AND sequence = $3`,
-			organization, conversationID, prior.MessageSequence))
+		row, err := queries.AcceptedConversationMessage(ctx, dbgen.AcceptedConversationMessageParams{
+			OrgID: organization, ConversationID: conversationID, MessageSequence: prior.MessageSequence,
+		})
+		if err == nil {
+			prior.acceptedMessage = conversationMessageFromRow(row)
+		}
 		return prior, err
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return AgentExecution{}, fmt.Errorf("reading accepted Chat input: %w", err)
 	}
-	if legacy {
-		return AgentExecution{}, conversation.ErrLegacyHistory
-	}
 	if replayOnly {
 		return AgentExecution{}, conversation.ErrChatUnavailable
 	}
 
-	if err := checkConversationQueueCapacity(ctx, tx, organization); err != nil {
+	if err := checkConversationQueueCapacity(ctx, queries, organization); err != nil {
 		return AgentExecution{}, err
 	}
 	input.Role = conversation.RoleUser
 	input.AuthorID = authorID
 	input.AuthorName = conversation.Bounded(principal.DisplayName(), conversation.MaxAuthorNameLength)
-	message, err := insertConversationMessage(ctx, tx, organization, conversationID, input, window, &clientMessageID, "")
+	message, err := insertConversationMessage(ctx, queries, organization, conversationID, input, window, &clientMessageID, "")
 	if err != nil {
 		return AgentExecution{}, err
 	}
-	execution, err := queueAgentChat(ctx, tx, organization, conversationID, message.Sequence)
+	execution, err := queueAgentChat(ctx, queries, organization, conversationID, message.Sequence)
 	if err != nil {
 		return AgentExecution{}, err
 	}
-	if err := writeEvent(ctx, p.queries.WithTx(tx), audit.Event{
+	if err := writeEvent(ctx, queries, audit.Event{
 		Organization:  organization.String(),
 		Actor:         principal.Actor(),
 		Action:        audit.ActionConversationMessage,
@@ -221,22 +217,23 @@ func (p *Database) admitAgentChat(
 	return execution, nil
 }
 
-func queueAgentChat(ctx context.Context, tx pgx.Tx, org, conversationID uuid.UUID, sequence int64) (AgentExecution, error) {
-	execution, err := scanAgentExecution(tx.QueryRow(ctx, `
-		INSERT INTO agent_execution AS e (org_id, execution_id, conversation_id, message_sequence)
-		VALUES ($1, $2, $3, $4) RETURNING `+agentExecutionColumns,
-		org, uuid.New(), conversationID, sequence))
+func queueAgentChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64) (AgentExecution, error) {
+	row, err := queries.QueueChatExecution(ctx, dbgen.QueueChatExecutionParams{
+		OrgID: org, ConversationID: conversationID, ExecutionID: uuid.New(), MessageSequence: sequence,
+	})
 	if err != nil {
 		return AgentExecution{}, fmt.Errorf("creating Chat execution: %w", err)
 	}
-	return execution, nil
+	return AgentExecution{
+		ID: row.ExecutionID, ConversationID: conversationID, MessageSequence: sequence, Status: AgentExecutionStatus(row.Status),
+	}, nil
 }
 
 const agentExecutionEligible = `
 	AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
 	AND (e.investigation_id IS NULL OR EXISTS (SELECT 1 FROM investigation owner
 	      WHERE owner.org_id = e.org_id AND owner.investigation_id = e.investigation_id
-	        AND owner.status = 1 AND owner.turn IS NULL))
+	        AND owner.status = 1))
 	AND NOT EXISTS (
 	    SELECT 1 FROM agent_execution head
 	     WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
@@ -290,7 +287,7 @@ func (p *Database) ClaimAgentExecution(
 	if leaseFor <= 0 {
 		return AgentExecution{}, errors.New("agent execution lease must be positive")
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return AgentExecution{}, err
 	}
@@ -309,7 +306,7 @@ func (p *Database) ClaimAgentExecution(
 			if err := p.lockConversation(ctx, tx, organization, uuid.UUID(owner.ConversationID.Bytes)); err != nil {
 				return err
 			}
-		} else if err := lockInvestigation(ctx, tx, organization, uuid.UUID(owner.InvestigationID.Bytes)); err != nil {
+		} else if err := lockInvestigation(ctx, p.queries.WithTx(tx), organization, uuid.UUID(owner.InvestigationID.Bytes)); err != nil {
 			return err
 		}
 		execution, err = p.claimEligibleAgentExecution(ctx, tx, organization, id, leaseFor)
@@ -382,7 +379,7 @@ func (p *Database) withAgentLease(ctx context.Context, organization uuid.UUID, e
 	if execution.LeaseToken == uuid.Nil {
 		return ErrAgentLeaseLost
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -488,7 +485,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			}
 		}
 	}
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return err
 	}
@@ -499,7 +496,7 @@ func (p *Database) finishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			err = p.lockConversation(ctx, tx, org, conversationID)
 		}
 		if err == nil && execution.InvestigationID != uuid.Nil {
-			err = lockInvestigation(ctx, tx, org, execution.InvestigationID)
+			err = lockInvestigation(ctx, p.queries.WithTx(tx), org, execution.InvestigationID)
 		}
 		if errors.Is(err, conversation.ErrUnknown) || errors.Is(err, investigation.ErrUnknown) {
 			return ErrAgentLeaseLost
@@ -566,13 +563,14 @@ func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUI
 	if utf8.RuneCountInString(text) > conversation.MaxMessageTextLength {
 		return 0, errors.New("completed Chat reply exceeds the Message limit")
 	}
-	row, err := p.queries.WithTx(tx).ChatExecutionReplyWindow(ctx, dbgen.ChatExecutionReplyWindowParams{
+	queries := p.queries.WithTx(tx)
+	row, err := queries.ChatExecutionReplyWindow(ctx, dbgen.ChatExecutionReplyWindowParams{
 		OrgID: org, ConversationID: execution.ConversationID, MessageSequence: execution.MessageSequence,
 	})
 	if err != nil {
 		return 0, err
 	}
-	written, err := insertConversationMessage(ctx, tx, org, execution.ConversationID,
+	written, err := insertConversationMessage(ctx, queries, org, execution.ConversationID,
 		conversation.NewMessage{Role: conversation.RoleAssistant, Text: text}, conversation.Window{From: row.WindowFrom, Until: row.WindowUntil}, nil, "")
 	return written.Sequence, err
 }

@@ -98,9 +98,8 @@ func TestOpenAPISeparatesAlertAndSlackBackpressureContracts(t *testing.T) {
 	}
 
 	for operation, responses := range map[string]map[string]openAPIReference{
-		"open Conversation":     document.Paths["/api/v1/conversations"].Post.Responses,
-		"append Message":        document.Paths["/api/v1/conversations/{conversation}/messages"].Post.Responses,
-		"recover Slack Message": document.Paths["/api/v1/slack/conversations/{conversation}/messages/{sequence}/recover"].Post.Responses,
+		"open Conversation": document.Paths["/api/v1/conversations"].Post.Responses,
+		"append Message":    document.Paths["/api/v1/conversations/{conversation}/messages"].Post.Responses,
 	} {
 		if got := responses["503"].Ref; got != "#/components/responses/Unavailable" {
 			t.Errorf("%s 503 response = %q, want unavailable contract", operation, got)
@@ -300,7 +299,6 @@ func TestOpenAPIListOperationsDeclareTheirQueryCapabilities(t *testing.T) {
 		"listIncidentAlertEvents": paged,
 		"listInvestigations":      append(slices.Clone(paged), "InvestigationIncidentFilter"),
 		"listConversations":       append(slices.Clone(paged), "ConversationSearch", "ConversationSort", "ConversationIncidentFilter"),
-		"listConversationTurns":   paged,
 	}
 
 	for pathName, path := range document.Paths {
@@ -460,12 +458,14 @@ func TestOpenAPITypesEveryInvestigationResult(t *testing.T) {
 		t.Fatalf("parse the canonical OpenAPI document: %v", err)
 	}
 
-	investigation := document.Components.Schemas["Investigation"]
-	for _, name := range []string{"Investigation", "ConversationTurn"} {
-		got := document.Components.Schemas[name].Properties["status"].Enum
-		if !slices.Equal(got, []string{"queued", "running", "concluded", "failed", "cancelled"}) {
-			t.Errorf("%s lifecycle statuses = %v", name, got)
+	for _, retired := range []string{"ConversationTurn", "ConversationTurnPage"} {
+		if _, present := document.Components.Schemas[retired]; present {
+			t.Errorf("retired schema %s remains documented", retired)
 		}
+	}
+	investigation := document.Components.Schemas["Investigation"]
+	if got := investigation.Properties["status"].Enum; !slices.Equal(got, []string{"queued", "running", "concluded", "failed", "cancelled"}) {
+		t.Errorf("Investigation lifecycle statuses = %v", got)
 	}
 	for _, retired := range []string{"integrationId", "spend"} {
 		if _, present := investigation.Properties[retired]; present {

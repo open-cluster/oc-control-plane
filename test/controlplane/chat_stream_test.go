@@ -171,7 +171,7 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 	}
 	var writes, reads int
 	err = conn.QueryRow(t.Context(), `
-		SELECT coalesce(sum(calls) FILTER (WHERE query LIKE 'UPDATE agent_execution SET draft_text = nullif%'), 0),
+		SELECT coalesce(sum(calls) FILTER (WHERE query ILIKE '%UPDATE agent_execution%SET draft_text = nullif%'), 0),
 		       coalesce(sum(calls) FILTER (WHERE query LIKE 'SELECT e.execution_id, c.conversation_id,%activity.tools%'), 0)
 		  FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&writes, &reads)
 	if err != nil {

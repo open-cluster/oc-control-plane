@@ -43,6 +43,10 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
 	database := openDatabaseForTest(t, dsn)
+	readOnly := openDatabaseForTest(t, dsn+"&default_transaction_read_only=on")
+	if err := readOnly.CheckSchema(ctx); err == nil || !strings.Contains(err.Error(), "migration ledger is missing") {
+		t.Fatalf("pre-migration schema check = %v, want missing ledger", err)
+	}
 	applied, err := migrateTestDatabase(database, ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +57,9 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	if applied, err := migrateTestDatabase(database, ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("repeated migration applied %v: %v", applied, err)
 	}
+	if err := readOnly.CheckSchema(ctx); err != nil {
+		t.Fatalf("read-only schema check after migration: %v", err)
+	}
 	connection, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -62,10 +69,10 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		"agent_checkpoint", "agent_execution",
 		"alert_event", "app_user", "audit_event", "change_event", "change_scope",
 		"conversation", "conversation_message", "incident", "integration",
-		"integration_connect_flow", "integration_installation", "investigation", "investigation_event",
+		"integration_connect_flow", "integration_installation", "investigation",
 		"investigation_tool_run", "local_password", "oidc_sign_in_flow", "organization",
 		"organization_membership", "postmortem", "relay_bootstrap_token", "relay_job", "relay_registration",
-		"schema_migration", "session", "slack_conversation", "slack_message_work",
+		"schema_migration", "session", "slack_conversation",
 		"slack_reply", "webhook_delivery",
 	}
 	var tables []string
@@ -87,7 +94,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		`SELECT NOT EXISTS (SELECT 1 FROM pg_indexes WHERE tablename='investigation_tool_run' AND indexdef LIKE '%observation_text%')`,
 		`SELECT array_agg(column_name::text ORDER BY ordinal_position) =
 			ARRAY['conversation_id','org_id','incident_id','source','title',
-			      'created_by','created_at','last_activity_at','custom_title','legacy_history','deleted_at']
+			      'created_by','created_at','last_activity_at','custom_title','deleted_at']
 			FROM information_schema.columns WHERE table_schema='public' AND table_name='conversation'`,
 		`SELECT data_type = 'text' AND column_default IS NULL
 			FROM information_schema.columns WHERE table_schema='public' AND table_name='conversation' AND column_name='source'`,
@@ -128,7 +135,12 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		`SELECT to_regclass('change_ledger_scope') IS NULL`,
 		`SELECT to_regclass('session') IS NOT NULL`,
 		`SELECT to_regclass('webhook_delivery') IS NOT NULL`,
-		`SELECT to_regclass('slack_message_work') IS NOT NULL`,
+		`SELECT to_regclass('slack_message_work') IS NULL`,
+		`SELECT to_regclass('investigation_event') IS NULL`,
+		`SELECT is_nullable = 'NO' FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'slack_reply' AND column_name = 'execution_id'`,
+		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'slack_reply' AND column_name = 'investigation_id')`,
 		`SELECT to_regclass('conversation_message_assigned_idx') IS NULL`,
 		`SELECT to_regclass('webhook_job') IS NULL`,
 		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns

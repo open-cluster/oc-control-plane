@@ -13,6 +13,51 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptedConversationMessage = `-- name: AcceptedConversationMessage :one
+SELECT sequence, role, author_id, author_name, text, source_reference,
+       investigation_id, created_at, window_from, window_until
+FROM conversation_message
+WHERE org_id = $1 AND conversation_id = $2
+  AND sequence = $3
+`
+
+type AcceptedConversationMessageParams struct {
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	MessageSequence int64
+}
+
+type AcceptedConversationMessageRow struct {
+	Sequence        int64
+	Role            int16
+	AuthorID        string
+	AuthorName      string
+	Text            string
+	SourceReference string
+	InvestigationID pgtype.UUID
+	CreatedAt       time.Time
+	WindowFrom      time.Time
+	WindowUntil     time.Time
+}
+
+func (q *Queries) AcceptedConversationMessage(ctx context.Context, arg AcceptedConversationMessageParams) (AcceptedConversationMessageRow, error) {
+	row := q.db.QueryRow(ctx, acceptedConversationMessage, arg.OrgID, arg.ConversationID, arg.MessageSequence)
+	var i AcceptedConversationMessageRow
+	err := row.Scan(
+		&i.Sequence,
+		&i.Role,
+		&i.AuthorID,
+		&i.AuthorName,
+		&i.Text,
+		&i.SourceReference,
+		&i.InvestigationID,
+		&i.CreatedAt,
+		&i.WindowFrom,
+		&i.WindowUntil,
+	)
+	return i, err
+}
+
 const chatFallbackMessage = `-- name: ChatFallbackMessage :one
 SELECT m.text
 FROM conversation c
@@ -103,6 +148,78 @@ func (q *Queries) DeleteConversationCheckpoints(ctx context.Context, arg DeleteC
 	return err
 }
 
+const insertConversationMessage = `-- name: InsertConversationMessage :one
+INSERT INTO conversation_message (
+    conversation_id, org_id, sequence, role, author_id, author_name, text,
+    window_from, window_until, client_message_id, provider_message_id
+)
+SELECT $1::uuid, $2::uuid,
+       coalesce((SELECT max(existing.sequence)
+           FROM conversation_message existing
+           WHERE existing.org_id = $2::uuid
+             AND existing.conversation_id = $1::uuid), 0) + 1,
+       $3::smallint, $4::text, $5::text, $6::text,
+       $7::timestamptz, $8::timestamptz,
+       $9::uuid, $10::text
+RETURNING sequence, role, author_id, author_name, text, source_reference,
+          investigation_id, created_at, window_from, window_until
+`
+
+type InsertConversationMessageParams struct {
+	ConversationID    uuid.UUID
+	OrgID             uuid.UUID
+	Role              int16
+	AuthorID          string
+	AuthorName        string
+	Text              string
+	WindowFrom        pgtype.Timestamptz
+	WindowUntil       pgtype.Timestamptz
+	ClientMessageID   pgtype.UUID
+	ProviderMessageID string
+}
+
+type InsertConversationMessageRow struct {
+	Sequence        int64
+	Role            int16
+	AuthorID        string
+	AuthorName      string
+	Text            string
+	SourceReference string
+	InvestigationID pgtype.UUID
+	CreatedAt       time.Time
+	WindowFrom      time.Time
+	WindowUntil     time.Time
+}
+
+func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConversationMessageParams) (InsertConversationMessageRow, error) {
+	row := q.db.QueryRow(ctx, insertConversationMessage,
+		arg.ConversationID,
+		arg.OrgID,
+		arg.Role,
+		arg.AuthorID,
+		arg.AuthorName,
+		arg.Text,
+		arg.WindowFrom,
+		arg.WindowUntil,
+		arg.ClientMessageID,
+		arg.ProviderMessageID,
+	)
+	var i InsertConversationMessageRow
+	err := row.Scan(
+		&i.Sequence,
+		&i.Role,
+		&i.AuthorID,
+		&i.AuthorName,
+		&i.Text,
+		&i.SourceReference,
+		&i.InvestigationID,
+		&i.CreatedAt,
+		&i.WindowFrom,
+		&i.WindowUntil,
+	)
+	return i, err
+}
+
 const listRevocableConversationExecutions = `-- name: ListRevocableConversationExecutions :many
 SELECT execution_id
 FROM agent_execution
@@ -156,6 +273,26 @@ func (q *Queries) LockConversation(ctx context.Context, arg LockConversationPara
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const lockWebChatAdmission = `-- name: LockWebChatAdmission :one
+SELECT now()::timestamptz AS admitted_at
+FROM conversation
+WHERE org_id = $1 AND conversation_id = $2
+  AND source = 'web' AND deleted_at IS NULL
+FOR UPDATE
+`
+
+type LockWebChatAdmissionParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) LockWebChatAdmission(ctx context.Context, arg LockWebChatAdmissionParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, lockWebChatAdmission, arg.OrgID, arg.ConversationID)
+	var admitted_at pgtype.Timestamptz
+	err := row.Scan(&admitted_at)
+	return admitted_at, err
 }
 
 const lockWebConversation = `-- name: LockWebConversation :one
@@ -329,6 +466,22 @@ type SoftDeleteConversationParams struct {
 
 func (q *Queries) SoftDeleteConversation(ctx context.Context, arg SoftDeleteConversationParams) error {
 	_, err := q.db.Exec(ctx, softDeleteConversation, arg.OrgID, arg.ConversationID)
+	return err
+}
+
+const touchConversation = `-- name: TouchConversation :exec
+UPDATE conversation
+SET last_activity_at = now()
+WHERE org_id = $1 AND conversation_id = $2
+`
+
+type TouchConversationParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) TouchConversation(ctx context.Context, arg TouchConversationParams) error {
+	_, err := q.db.Exec(ctx, touchConversation, arg.OrgID, arg.ConversationID)
 	return err
 }
 

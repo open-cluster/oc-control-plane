@@ -61,7 +61,6 @@ var (
 	ErrBadCursor             = errors.New("after is not a page position from a previous response")
 	ErrQueueFull             = errors.New("this organization has too much work waiting")
 	ErrClientMessageConflict = errors.New("client message ID already names different input")
-	ErrLegacyHistory         = errors.New("this Conversation is read-only; create a new Conversation to continue")
 	ErrChatUnavailable       = errors.New("this deployment has no model provider configured for Chat")
 	ErrInputConflict         = errors.New("the question is no longer pending or already has a different answer")
 	ErrInvalidInputAnswer    = errors.New("the answer does not match the pending questions")
@@ -88,16 +87,6 @@ type Message struct {
 	InvestigationID         uuid.UUID
 	ExecutionID             uuid.UUID
 	CreatedAt               time.Time
-}
-
-type Turn struct {
-	InvestigationID uuid.UUID
-	Ordinal         int
-	Status          string
-	StoppedBy       string
-	Error           string
-	CreatedAt       time.Time
-	ConcludedAt     time.Time
 }
 
 type NewConversation struct {
@@ -143,11 +132,6 @@ type List struct {
 	Next          string
 }
 
-type TurnPage struct {
-	Turns []Turn
-	Next  string
-}
-
 type MessagePage struct {
 	Messages []Message
 	Next     string
@@ -162,8 +146,6 @@ type Store interface {
 	RenameConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID, title string) (Conversation, error)
 	DeleteConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID) error
 	ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (MessagePage, error)
-	ConversationTurns(ctx context.Context, org uuid.UUID, id uuid.UUID,
-		limit int, cursor string) (TurnPage, error)
 	AdmitConversationMessage(ctx context.Context, who authz.Principal, org, id, clientMessageID uuid.UUID, input NewMessage, replayOnly bool) (AcceptedMessage, error)
 	ChatExecutionSnapshot(ctx context.Context, viewer authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
 	AnswerChatInput(ctx context.Context, who authz.Principal, org, chat, id, occurrence uuid.UUID, answer tool.AskUserMetadata) error

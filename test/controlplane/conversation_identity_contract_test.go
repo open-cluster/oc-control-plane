@@ -177,7 +177,7 @@ func TestConversationAIAdmissionRequiresAnAgentBeforeDurableMutation(t *testing.
 	if opened.Title != "" {
 		t.Fatalf("empty Conversation has title %q", opened.Title)
 	}
-	for _, path := range []string{base, base + "/" + opened.ID, base + "/" + opened.ID + "/turns"} {
+	for _, path := range []string{base, base + "/" + opened.ID, base + "/" + opened.ID + "/messages"} {
 		if status, body = plane.call(t, http.MethodGet, path, nil); status != http.StatusOK {
 			t.Fatalf("reading retained Conversation at %s = %d: %s", path, status, body)
 		}

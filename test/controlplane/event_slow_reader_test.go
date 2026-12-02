@@ -10,14 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/open-cluster/oc-control-plane/internal/app"
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 )
 
-func TestSnapshotStreamBoundsLegacyBacklogForSlowReaders(t *testing.T) {
+func TestTerminalSnapshotStreamClosesForSlowReaders(t *testing.T) {
 	for _, proxy := range []bool{false, true} {
 		name := "listener"
 		if proxy {
@@ -26,10 +24,8 @@ func TestSnapshotStreamBoundsLegacyBacklogForSlowReaders(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			address := freeAddress(t)
-			var dsn string
 			running := startControlPlaneRunning(t, func(cfg *config.Config) {
 				cfg.HTTPListenAddress = address
-				dsn = cfg.DatabaseDSN
 			}, app.Options{Model: &blockingModel{}})
 			plane := &integrationPlane{controlPlane: running, api: address, intake: address}
 			_, turn := plane.openConversation(t, "large replay", "investigate checkout")
@@ -37,30 +33,11 @@ func TestSnapshotStreamBoundsLegacyBacklogForSlowReaders(t *testing.T) {
 			if status != http.StatusOK {
 				t.Fatalf("cancel = %d: %s", status, body)
 			}
-			seedEventBacklog(t, dsn, turn)
 			if proxy {
 				plane.api = startEventProxy(t, address)
 			}
 			assertSlowEventReader(t, plane, turn)
 		})
-	}
-}
-
-func seedEventBacklog(t *testing.T, dsn, turn string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	connection, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = connection.Close(context.Background()) }()
-	_, err = connection.Exec(ctx, `INSERT INTO investigation_event
-		(investigation_id, org_id, sequence, at, type, payload)
-		SELECT $1, $2, sequence, clock_timestamp(), 2, jsonb_build_object('text', repeat('x', 512))
-		FROM generate_series(100, 20099) AS sequence`, turn, surfaceOrg)
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -114,7 +91,7 @@ func assertSlowEventReader(t *testing.T, plane *integrationPlane, turn string) {
 	}
 	snapshots := assertSerializedSnapshots(t, string(body))
 	if len(snapshots) != 1 {
-		t.Fatalf("legacy backlog leaked into %d snapshots", len(snapshots))
+		t.Fatalf("terminal stream returned %d snapshots", len(snapshots))
 	}
 }
 

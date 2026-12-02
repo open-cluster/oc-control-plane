@@ -39,7 +39,7 @@ func (p *Database) CreateIntegration(
 	if principal.Organization() != organization {
 		return integrations.Integration{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return integrations.Integration{}, err
 	}
@@ -115,7 +115,7 @@ func (p *Database) IntegrationByID(ctx context.Context, id uuid.UUID) (integrati
 func (p *Database) Integration(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
 ) (integrations.Integration, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return integrations.Integration{}, err
 	}
 	row, err := p.queries.IntegrationByOrganization(ctx, dbgen.IntegrationByOrganizationParams{
@@ -138,7 +138,7 @@ func (p *Database) QueryIntegrations(
 	if principal.Organization() != organization {
 		return integrations.List{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return integrations.List{}, err
 	}
@@ -229,7 +229,7 @@ func (p *Database) UpdateIntegration(
 	if principal.Organization() != organization {
 		return integrations.Integration{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return integrations.Integration{}, err
 	}
@@ -281,7 +281,7 @@ func (p *Database) DisconnectIntegration(
 	if principal.Organization() != organization {
 		return ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -309,9 +309,6 @@ func (p *Database) DisconnectIntegration(
 		if err := queries.CancelIntegrationRelayJobs(ctx, dbgen.CancelIntegrationRelayJobsParams(params)); err != nil {
 			return err
 		}
-		if err := queries.FailDisconnectedSlackMessageWork(ctx, dbgen.FailDisconnectedSlackMessageWorkParams(params)); err != nil {
-			return err
-		}
 		if err := queries.FailDisconnectedSlackReplies(ctx, dbgen.FailDisconnectedSlackRepliesParams(params)); err != nil {
 			return err
 		}
@@ -327,7 +324,7 @@ func (p *Database) RotateIntegrationWebhookSecret(
 	if principal.Organization() != organization {
 		return ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -356,7 +353,7 @@ func (p *Database) ReplaceIntegrationCredential(
 	if principal.Organization() != organization {
 		return integrations.Integration{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return integrations.Integration{}, err
 	}
@@ -416,7 +413,7 @@ func (p *Database) RecordIntegrationVerification(
 	if principal.Organization() != organization {
 		return integrations.Integration{}, ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return integrations.Integration{}, err
 	}
@@ -454,7 +451,7 @@ func (p *Database) IntegrationRelayStatus(
 	if relayID == uuid.Nil {
 		return integrations.RelayStatus{}, nil
 	}
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return integrations.RelayStatus{}, err
 	}
 	row, err := p.queries.IntegrationRelayStatus(ctx, dbgen.IntegrationRelayStatusParams{
@@ -464,6 +461,9 @@ func (p *Database) IntegrationRelayStatus(
 		return integrations.RelayStatus{}, nil
 	}
 	if err != nil {
+		return integrations.RelayStatus{}, fmt.Errorf("reading a relay's status: %w", err)
+	}
+	if err := checkFiniteTimestamps(row.LastSeenAt, row.SessionEndedAt, row.RevokedAt); err != nil {
 		return integrations.RelayStatus{}, fmt.Errorf("reading a relay's status: %w", err)
 	}
 	status := integrations.RelayStatus{Bound: true}
@@ -499,7 +499,7 @@ func decodeCapabilityNames(raw []byte) ([]string, error) {
 func (p *Database) LastAcceptedDelivery(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
 ) (time.Time, error) {
-	if _, err := p.poolForOrganization(organization); err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return time.Time{}, err
 	}
 	last, err := p.queries.LastAcceptedDelivery(ctx, dbgen.LastAcceptedDeliveryParams{
@@ -514,7 +514,7 @@ func (p *Database) LastAcceptedDelivery(
 	return last, nil
 }
 
-func scanIntegration(row scanned, organization uuid.UUID) (integrations.Integration, error) {
+func scanIntegration(row pgx.Row, organization uuid.UUID) (integrations.Integration, error) {
 	found := dbgen.Integration{OrgID: organization}
 	var installation []byte
 	if err := row.Scan(
@@ -538,6 +538,9 @@ func resolveIntegration(row dbgen.Integration, installation []byte, err error) (
 }
 
 func integrationFromRow(row dbgen.Integration, installation []byte) (integrations.Integration, error) {
+	if err := checkFiniteTimestamps(row.VerifiedAt); err != nil {
+		return integrations.Integration{}, fmt.Errorf("reading Integration verification time: %w", err)
+	}
 	found := integrations.Integration{
 		ID: row.IntegrationID, OrgID: row.OrgID.String(), Provider: integrations.Provider(row.Provider),
 		Name: row.Name, WebhookSecretDigest: row.WebhookSecretDigest, CredentialSealed: row.CredentialSealed,
@@ -578,17 +581,10 @@ func orEmptyConfiguration(configuration map[string]any) map[string]any {
 }
 
 func verificationGrants(verification integrations.Verification) []string {
-	if verification.Status != integrations.StatusVerified {
+	if verification.Status != integrations.StatusVerified || verification.Grants == nil {
 		return []string{}
 	}
-	return orEmptyGrants(verification.Grants)
-}
-
-func orEmptyGrants(grants []string) []string {
-	if grants == nil {
-		return []string{}
-	}
-	return grants
+	return verification.Grants
 }
 
 func identityOrNew(id uuid.UUID) uuid.UUID {

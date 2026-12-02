@@ -222,7 +222,7 @@ func (p *Database) AnswerChatInput(
 	if principal.Organization() != org || !principal.HavePermission(authz.ConversationWrite) {
 		return authz.ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return err
 	}
@@ -349,7 +349,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 ) (execution.PendingInput, []byte, error) {
 	var question execution.PendingInput
 	var credential []byte
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return question, nil, err
 	}

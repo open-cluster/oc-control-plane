@@ -75,3 +75,31 @@ WHERE org_id = sqlc.arg(org_id) AND incident_id = sqlc.arg(incident_id);
 SELECT incident_id
 FROM alert_event
 WHERE org_id = sqlc.arg(org_id) AND alert_event_id = sqlc.arg(alert_event_id);
+
+-- name: ClaimWebhookDelivery :execrows
+INSERT INTO webhook_delivery (delivery_id, org_id, integration_id, content_digest,
+                              provider_identity, lifecycle_phase, truncated)
+VALUES (sqlc.arg(delivery_id), sqlc.arg(org_id), sqlc.arg(integration_id), sqlc.arg(content_digest),
+        sqlc.arg(provider_identity), sqlc.arg(lifecycle_phase), sqlc.arg(truncated)::bigint)
+ON CONFLICT (integration_id, provider_identity, lifecycle_phase) DO NOTHING;
+
+-- name: AcceptedWebhookContent :one
+SELECT content_digest
+FROM webhook_delivery
+WHERE org_id = sqlc.arg(org_id) AND integration_id = sqlc.arg(integration_id)
+  AND provider_identity = sqlc.arg(provider_identity) AND lifecycle_phase = sqlc.arg(lifecycle_phase);
+
+-- name: UpsertAlertEvent :one
+INSERT INTO alert_event (alert_event_id, org_id, integration_id, source_key, status,
+                         title, summary, labels, annotations, generator_url,
+                         started_at, resolved_at, updated_at)
+VALUES (sqlc.arg(alert_event_id), sqlc.arg(org_id), sqlc.arg(integration_id),
+        sqlc.arg(source_key), sqlc.arg(status), sqlc.arg(title), sqlc.arg(summary),
+        sqlc.arg(labels), sqlc.arg(annotations), sqlc.arg(generator_url),
+        sqlc.arg(started_at), sqlc.narg(resolved_at), now())
+ON CONFLICT (integration_id, source_key, started_at) DO UPDATE
+SET status = excluded.status, title = excluded.title, summary = excluded.summary,
+    labels = excluded.labels, annotations = excluded.annotations, generator_url = excluded.generator_url,
+    resolved_at = excluded.resolved_at, updated_at = now()
+WHERE alert_event.org_id = excluded.org_id AND alert_event.status = 1
+RETURNING alert_event_id, (xmax = 0)::boolean AS inserted;

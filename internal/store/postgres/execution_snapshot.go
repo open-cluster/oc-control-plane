@@ -80,7 +80,7 @@ const investigationSnapshotQuery = `
 	 WHERE i.org_id = $1 AND i.investigation_id = $2 AND ` + webInvestigationSource
 
 func (p *Database) ChatExecutionSnapshot(ctx context.Context, viewer authz.Principal, org, conversationID, executionID uuid.UUID) (execution.Snapshot, error) {
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return execution.Snapshot{}, err
 	}
@@ -93,7 +93,7 @@ func (p *Database) ChatExecutionSnapshot(ctx context.Context, viewer authz.Princ
 }
 
 func (p *Database) InvestigationExecutionSnapshot(ctx context.Context, org, id uuid.UUID) (execution.Snapshot, error) {
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return execution.Snapshot{}, err
 	}
@@ -154,7 +154,7 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 	if principal.Organization() != org || !principal.HavePermission(authz.ConversationWrite) {
 		return snapshot, authz.ErrNotAMember
 	}
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return snapshot, err
 	}

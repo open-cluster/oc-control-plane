@@ -36,16 +36,6 @@ type messageView struct {
 	CreatedAt       string    `json:"createdAt"`
 }
 
-type turnView struct {
-	InvestigationID string `json:"investigationId"`
-	Turn            int    `json:"turn"`
-	Status          string `json:"status"`
-	StoppedBy       string `json:"stoppedBy,omitempty"`
-	Error           string `json:"error,omitempty"`
-	CreatedAt       string `json:"createdAt"`
-	ConcludedAt     string `json:"concludedAt,omitempty"`
-}
-
 type messageAcceptedView struct {
 	Message     messageView `json:"message"`
 	ExecutionID uuid.UUID   `json:"executionId"`
@@ -85,21 +75,6 @@ func messageViewOf(message Message) messageView {
 	if !message.WindowFrom.IsZero() {
 		view.WindowFrom = message.WindowFrom.UTC().Format(time.RFC3339Nano)
 		view.WindowUntil = message.WindowUntil.UTC().Format(time.RFC3339Nano)
-	}
-	return view
-}
-
-func turnViewOf(turn Turn) turnView {
-	view := turnView{
-		InvestigationID: turn.InvestigationID.String(),
-		Turn:            turn.Ordinal,
-		Status:          turn.Status,
-		StoppedBy:       turn.StoppedBy,
-		Error:           turn.Error,
-		CreatedAt:       stamp(turn.CreatedAt),
-	}
-	if !turn.ConcludedAt.IsZero() {
-		view.ConcludedAt = stamp(turn.ConcludedAt)
 	}
 	return view
 }

@@ -45,7 +45,7 @@ const webInvestigationSource = "NOT EXISTS (" + privateInvestigationSources + ")
 func (p *Database) EvidenceMissing(ctx context.Context,
 	organization, conversationID uuid.UUID,
 	refs []investigation.EvidenceRef) (bool, error) {
-	db, err := p.poolForOrganization(organization)
+	db, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return false, err
 	}

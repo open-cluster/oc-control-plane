@@ -34,7 +34,7 @@ FROM investigation WHERE org_id = sqlc.arg(org_id) AND investigation_id = sqlc.a
 SELECT m.author_id, m.provider_message_id, m.window_from, m.window_until FROM conversation_message m
   JOIN conversation c USING (org_id, conversation_id)
  WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id) AND m.sequence = sqlc.arg(message_sequence) AND m.role = sqlc.arg(role)
-   AND c.deleted_at IS NULL AND NOT c.legacy_history;
+   AND c.deleted_at IS NULL;
 
 -- name: LockAgentToolMembership :one
 SELECT membership.role FROM organization_membership membership
@@ -168,3 +168,21 @@ SET status = sqlc.arg(status), conclusion = sqlc.arg(conclusion),
     spend_input_tokens = sqlc.arg(input_tokens), spend_output_tokens = sqlc.arg(output_tokens)
 WHERE org_id = sqlc.arg(org_id) AND investigation_id = sqlc.arg(investigation_id)
   AND status = sqlc.arg(running_status)::smallint;
+
+-- name: LockOrganizationAdmissions :exec
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(org_id)::uuid::text, 0));
+
+-- name: CountQueuedConversationExecutions :one
+SELECT count(*)
+FROM agent_execution
+WHERE org_id = sqlc.arg(org_id) AND status = 'queued' AND conversation_id IS NOT NULL;
+
+-- name: QueueChatExecution :one
+INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence)
+VALUES (sqlc.arg(org_id), sqlc.arg(execution_id), sqlc.arg(conversation_id)::uuid,
+        sqlc.arg(message_sequence)::bigint)
+RETURNING execution_id, status;
+
+-- name: QueueSlackReply :exec
+INSERT INTO slack_reply (org_id, reply_id, execution_id, conversation_id, updated_at)
+VALUES (sqlc.arg(org_id), sqlc.arg(reply_id), sqlc.arg(reply_id), sqlc.arg(conversation_id), now());

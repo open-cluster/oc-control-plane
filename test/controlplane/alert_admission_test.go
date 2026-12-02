@@ -240,16 +240,6 @@ func TestAcceptedAlertInvestigationRemainsClaimableAfterApplicationRestart(t *te
 	if _, err := database.Investigation(context.Background(), org, claimed.InvestigationID); err != nil {
 		t.Fatalf("reading Investigation after restart: %v", err)
 	}
-	connection, err := pgx.Connect(t.Context(), plane.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = connection.Close(context.Background()) }()
-	var work int
-	if err := connection.QueryRow(t.Context(), `SELECT count(*) FROM slack_message_work WHERE org_id = $1`, org).
-		Scan(&work); err != nil || work != 0 {
-		t.Fatalf("alert still depended on webhook work: rows=%d err=%v", work, err)
-	}
 }
 
 func startAlertAdmissionIntake(t *testing.T, maximum int) *intakePlane {

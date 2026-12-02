@@ -25,7 +25,6 @@ const (
 	InvestigationObservationRead Permission = "investigation.observation.read"
 	InvestigationOpen            Permission = "investigation.open"
 	InvestigationCancel          Permission = "investigation.cancel"
-	SlackMessageRecover          Permission = "slack-message.recover"
 	ConversationRead             Permission = "conversation.read"
 	ConversationWrite            Permission = "conversation.write"
 	IdentityRead                 Permission = "identity.read"
@@ -53,7 +52,6 @@ var allPermissions = []Permission{
 	InvestigationObservationRead,
 	InvestigationOpen,
 	InvestigationCancel,
-	SlackMessageRecover,
 	ConversationRead,
 	ConversationWrite,
 	IdentityRead,

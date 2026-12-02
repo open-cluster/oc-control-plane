@@ -229,7 +229,7 @@ const conversationToolScope = `-- name: ConversationToolScope :one
 SELECT m.author_id, m.provider_message_id, m.window_from, m.window_until FROM conversation_message m
   JOIN conversation c USING (org_id, conversation_id)
  WHERE m.org_id = $1 AND m.conversation_id = $2 AND m.sequence = $3 AND m.role = $4
-   AND c.deleted_at IS NULL AND NOT c.legacy_history
+   AND c.deleted_at IS NULL
 `
 
 type ConversationToolScopeParams struct {
@@ -261,6 +261,19 @@ func (q *Queries) ConversationToolScope(ctx context.Context, arg ConversationToo
 		&i.WindowUntil,
 	)
 	return i, err
+}
+
+const countQueuedConversationExecutions = `-- name: CountQueuedConversationExecutions :one
+SELECT count(*)
+FROM agent_execution
+WHERE org_id = $1 AND status = 'queued' AND conversation_id IS NOT NULL
+`
+
+func (q *Queries) CountQueuedConversationExecutions(ctx context.Context, orgID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countQueuedConversationExecutions, orgID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const deleteAgentSessionCheckpoint = `-- name: DeleteAgentSessionCheckpoint :exec
@@ -501,6 +514,15 @@ func (q *Queries) LockCurrentExecutionLease(ctx context.Context, arg LockCurrent
 	return i, err
 }
 
+const lockOrganizationAdmissions = `-- name: LockOrganizationAdmissions :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))
+`
+
+func (q *Queries) LockOrganizationAdmissions(ctx context.Context, orgID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockOrganizationAdmissions, orgID)
+	return err
+}
+
 const lockToolSourceIntegrations = `-- name: LockToolSourceIntegrations :one
 SELECT count(*) FROM (
     SELECT integration_id FROM integration
@@ -538,6 +560,37 @@ func (q *Queries) PromoteConversationCheckpoint(ctx context.Context, arg Promote
 	return err
 }
 
+const queueChatExecution = `-- name: QueueChatExecution :one
+INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence)
+VALUES ($1, $2, $3::uuid,
+        $4::bigint)
+RETURNING execution_id, status
+`
+
+type QueueChatExecutionParams struct {
+	OrgID           uuid.UUID
+	ExecutionID     uuid.UUID
+	ConversationID  uuid.UUID
+	MessageSequence int64
+}
+
+type QueueChatExecutionRow struct {
+	ExecutionID uuid.UUID
+	Status      string
+}
+
+func (q *Queries) QueueChatExecution(ctx context.Context, arg QueueChatExecutionParams) (QueueChatExecutionRow, error) {
+	row := q.db.QueryRow(ctx, queueChatExecution,
+		arg.OrgID,
+		arg.ExecutionID,
+		arg.ConversationID,
+		arg.MessageSequence,
+	)
+	var i QueueChatExecutionRow
+	err := row.Scan(&i.ExecutionID, &i.Status)
+	return i, err
+}
+
 const queueInvestigationExecution = `-- name: QueueInvestigationExecution :one
 INSERT INTO agent_execution (org_id, execution_id, investigation_id)
 VALUES ($1, gen_random_uuid(), $2::uuid)
@@ -554,6 +607,22 @@ func (q *Queries) QueueInvestigationExecution(ctx context.Context, arg QueueInve
 	var execution_id uuid.UUID
 	err := row.Scan(&execution_id)
 	return execution_id, err
+}
+
+const queueSlackReply = `-- name: QueueSlackReply :exec
+INSERT INTO slack_reply (org_id, reply_id, execution_id, conversation_id, updated_at)
+VALUES ($1, $2, $2, $3, now())
+`
+
+type QueueSlackReplyParams struct {
+	OrgID          uuid.UUID
+	ReplyID        uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) QueueSlackReply(ctx context.Context, arg QueueSlackReplyParams) error {
+	_, err := q.db.Exec(ctx, queueSlackReply, arg.OrgID, arg.ReplyID, arg.ConversationID)
+	return err
 }
 
 const renewAgentLease = `-- name: RenewAgentLease :exec

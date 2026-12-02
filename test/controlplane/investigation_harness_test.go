@@ -10,7 +10,6 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-cluster/oc-control-plane/internal/app"
 	"github.com/open-cluster/oc-control-plane/internal/config"
@@ -170,45 +169,4 @@ func (p *integrationPlane) openConversation(t *testing.T, subject, message strin
 	var investigation struct{ ID string }
 	decodeInto(t, answer, &investigation)
 	return opened.ID, investigation.ID
-}
-
-func (p *integrationPlane) seedHistoricalTurn(t *testing.T, id, question string) string {
-	t.Helper()
-	ctx := t.Context()
-	conn, err := pgx.Connect(ctx, p.databaseDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	turn := uuid.NewString()
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE conversation SET legacy_history = true
-			WHERE org_id = $1 AND conversation_id = $2`, surfaceOrg, id); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO investigation
-			(org_id, investigation_id, conversation_id, turn, subject, window_from, window_until, status, concluded_at, conclusion)
-			SELECT c.org_id, $3, c.conversation_id,
-			       (SELECT coalesce(max(turn), 0) + 1 FROM investigation WHERE org_id = $1 AND conversation_id = $2),
-			       c.title, now() - interval '1 day', now(), 2, now(),
-			       '{"status":"answer_only","summary":"Historical answer"}'
-			  FROM conversation c WHERE c.org_id = $1 AND c.conversation_id = $2`, surfaceOrg, id, turn); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `INSERT INTO conversation_message
-			(org_id, conversation_id, sequence, role, author_id, author_name, text, investigation_id, window_from, window_until)
-			SELECT c.org_id, c.conversation_id,
-			       (SELECT coalesce(max(sequence), 0) FROM conversation_message WHERE org_id = $1 AND conversation_id = $2) + messages.role,
-			       messages.role, CASE WHEN messages.role = 1 THEN c.created_by ELSE '' END,
-			       CASE WHEN messages.role = 1 THEN 'Test Administrator' ELSE '' END,
-			       messages.text, i.investigation_id, i.window_from, i.window_until
-			FROM conversation c JOIN investigation i USING (org_id, conversation_id)
-			CROSS JOIN (VALUES (1, $4::text), (2, 'Historical answer')) messages(role, text)
-			WHERE c.org_id = $1 AND c.conversation_id = $2 AND i.investigation_id = $3`, surfaceOrg, id, turn, question)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return turn
 }

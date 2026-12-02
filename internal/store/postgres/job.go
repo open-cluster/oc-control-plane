@@ -45,7 +45,7 @@ func (p *Database) EnqueueVerifiedJob(
 	if job.ToolRunID != uuid.Nil {
 		return ErrJobRefused
 	}
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return err
 	}
@@ -58,7 +58,7 @@ func (p *Database) EnqueueAgentToolJob(
 	if job.ToolRunID == uuid.Nil || job.InvestigationID != uuid.Nil {
 		return ErrJobRefused
 	}
-	pool, err := p.poolForOrganization(org)
+	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func (c JobCancellation) String() string {
 func (p *Database) RequestJobCancellation(
 	ctx context.Context, organization uuid.UUID, jobID uuid.UUID,
 ) (JobCancellation, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return 0, err
 	}
@@ -163,7 +163,7 @@ func (p *Database) RequestJobCancellation(
 func (p *Database) PendingCancellations(
 	ctx context.Context, organization uuid.UUID, sessionID uuid.UUID,
 ) ([]JobFence, error) {
-	pool, err := p.poolForOrganization(organization)
+	pool, err := p.poolAfterOrganizationValidation(organization)
 	if err != nil {
 		return nil, err
 	}

@@ -34,6 +34,16 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		VALUES ($1, 'test', $2, 'reviewer@example.test')`, principal.UserID(), principal.UserID().String()); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("non-finite resolution", func(t *testing.T) {
+		if _, err := pool.Exec(t.Context(), `
+			UPDATE incident SET status = 2, resolved_at = 'infinity'::timestamptz
+			WHERE incident_id = $1 AND org_id = $2`, incident, organization); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.GenerationInput(t.Context(), organization, incident); err == nil {
+			t.Fatal("Postmortem generation accepted a non-finite resolution timestamp")
+		}
+	})
 	if _, err = pool.Exec(context.Background(), `
 		UPDATE incident
 		   SET status = 2, resolved_at = now(), updated_at = now()
@@ -61,8 +71,8 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	nativeReport := uuid.New()
 	base := time.Date(2026, 8, 27, 9, 0, 0, 0, time.UTC)
 	if _, err := pool.Exec(t.Context(), `
-		INSERT INTO investigation_event (org_id, investigation_id, sequence, at, type)
-		VALUES ($1, $2, 1, $3, 1), ($1, $2, 2, $3::timestamptz + interval '1 minute', 6)`,
+		UPDATE investigation SET concluded_at = $3::timestamptz + interval '1 minute'
+		WHERE org_id = $1 AND investigation_id = $2`,
 		organization, legacyReport, base); err != nil {
 		t.Fatal(err)
 	}
@@ -99,21 +109,20 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		t.Fatalf("generation input = %+v err=%v", input, err)
 	}
 	draft := postmortem.DraftFrom(input)
-	if len(input.InvestigationTimeline) != 4 {
-		t.Fatalf("expected exactly two lifecycle entries per Investigation: %+v", input.InvestigationTimeline)
+	if len(input.InvestigationTimeline) != 3 {
+		t.Fatalf("expected three recorded lifecycle entries: %+v", input.InvestigationTimeline)
 	}
 	for index, expected := range []struct {
 		id          uuid.UUID
 		description string
 	}{
-		{legacyReport, "Investigation started"},
 		{legacyReport, "Investigation concluded"},
 		{nativeReport, "Investigation started"},
 		{nativeReport, "Investigation failed"},
 	} {
 		entry := input.InvestigationTimeline[index]
 		if entry.InvestigationID != expected.id.String() || entry.Description != expected.description ||
-			!entry.At.Equal(base.Add(time.Duration(index)*time.Minute)) {
+			!entry.At.Equal(base.Add(time.Duration(index+1)*time.Minute)) {
 			t.Fatalf("timeline entry %d did not preserve the lifecycle facts: %+v", index, entry)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -12,12 +13,7 @@ import (
 )
 
 type querier interface {
-	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
-}
-
-type scanned interface {
-	Scan(destination ...any) error
 }
 
 type executor interface {
@@ -50,4 +46,13 @@ func decodeStringArray(raw []byte) ([]string, error) {
 
 func optionalUUID(id uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: id, Valid: id != uuid.Nil}
+}
+
+func checkFiniteTimestamps(timestamps ...pgtype.Timestamptz) error {
+	for _, timestamp := range timestamps {
+		if timestamp.InfinityModifier != pgtype.Finite {
+			return fmt.Errorf("cannot represent PostgreSQL timestamp %v in Go", timestamp.InfinityModifier)
+		}
+	}
+	return nil
 }

@@ -1135,32 +1135,6 @@ paths:
       description: Remove Conversation content and stop its work. Linked independent Investigation reports are retained.
       tags:
         - Conversations
-  /api/v1/conversations/{conversation}/turns:
-    parameters:
-      - $ref: '#/components/parameters/ConversationID'
-    get:
-      security:
-        - SessionCookie: []
-      x-opencluster-access: privileged
-      x-opencluster-cookie-csrf: not-required
-      x-opencluster-idempotency: not-applicable
-      responses:
-        '200':
-          description: A bounded page of turns.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConversationTurnPage'
-        default:
-          $ref: '#/components/responses/ErrorResponse'
-      operationId: listConversationTurns
-      summary: List conversation turns
-      description: Returns historical turns ordered by turn number then Investigation ID, ascending. Cursors are scoped to the Organization, Conversation and ordering. Only limit and cursor are accepted.
-      tags:
-        - Conversations
-      parameters:
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Cursor'
   /api/v1/conversations/{conversation}/messages:
     parameters:
       - $ref: '#/components/parameters/ConversationID'
@@ -1499,30 +1473,6 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/WebhookUnavailable'
-  /api/v1/slack/conversations/{conversation}/messages/{sequence}/recover:
-    parameters:
-      - $ref: '#/components/parameters/ConversationID'
-      - $ref: '#/components/parameters/MessageSequence'
-    post:
-      security:
-        - SessionCookie: []
-      x-opencluster-access: privileged
-      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
-      x-opencluster-idempotency: not-supported
-      responses:
-        '204':
-          $ref: '#/components/responses/NoContent'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '503':
-          $ref: '#/components/responses/Unavailable'
-        default:
-          $ref: '#/components/responses/ErrorResponse'
-      operationId: recoverSlackMessage
-      summary: Recover terminal Slack message processing
-      description: Admits an eligible Slack Message left by the previous intake worker into Chat. Messages that already have an execution or belong to an Investigation are ineligible.
-      tags:
-        - Slack
 components:
   securitySchemes:
     SessionCookie:
@@ -1797,13 +1747,6 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/UUID'
-    MessageSequence:
-      name: sequence
-      in: path
-      required: true
-      schema:
-        type: integer
-        minimum: 1
   responses:
     ErrorResponse:
       description: The operation did not complete.
@@ -4101,42 +4044,6 @@ components:
           description: Execution for a user Message in native Chat.
         createdAt:
           $ref: '#/components/schemas/Timestamp'
-    ConversationTurn:
-      type: object
-      additionalProperties: false
-      required:
-        - investigationId
-        - turn
-        - status
-        - createdAt
-      properties:
-        investigationId:
-          $ref: '#/components/schemas/UUID'
-        turn:
-          type: integer
-          minimum: 1
-        status:
-          type: string
-          enum:
-            - queued
-            - running
-            - concluded
-            - failed
-            - cancelled
-        stoppedBy:
-          type: string
-          enum:
-            - tool_runs
-            - reasoner_turns
-            - wall_clock
-            - context
-        error:
-          type: string
-          maxLength: 4096
-        createdAt:
-          $ref: '#/components/schemas/Timestamp'
-        concludedAt:
-          $ref: '#/components/schemas/Timestamp'
     ConversationList:
       type: object
       additionalProperties: false
@@ -4159,23 +4066,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Conversation'
-    ConversationTurnPage:
-      type: object
-      additionalProperties: false
-      required:
-        - turns
-        - next
-      properties:
-        turns:
-          type: array
-          maxItems: 200
-          items:
-            $ref: '#/components/schemas/ConversationTurn'
-        next:
-          oneOf:
-            - type: string
-              maxLength: 512
-            - type: 'null'
     ConversationMessagePage:
       type: object
       additionalProperties: false
