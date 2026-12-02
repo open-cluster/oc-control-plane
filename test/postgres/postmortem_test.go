@@ -278,7 +278,7 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft.Revision = reviewed.Revision + 1
-	if _, err := database.ReplaceDraft(ctx, principal, organization, postmortem.StatusReviewed, draft); !errors.Is(err, postmortem.ErrDraftGeneration) {
+	if _, err := database.ReplaceDraft(ctx, principal, organization, postmortem.StatusReviewed, draft, nil); !errors.Is(err, postmortem.ErrDraftGeneration) {
 		t.Fatalf("a draft referencing pruned evidence returned %v", err)
 	}
 	saved, err := database.Postmortem(ctx, organization, incident)
