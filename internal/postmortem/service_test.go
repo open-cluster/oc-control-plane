@@ -88,6 +88,7 @@ func TestPostmortemManualFieldProvenanceIsPrivateAndSurvivesRegeneration(t *test
 	impact := "Operator-confirmed impact."
 	summary := "Reviewed timeline of the event."
 	current := ApplyCorrections(Postmortem{
+		manualFields:     make(map[string]bool),
 		IncidentID:       uuid.New(),
 		Impact:           NeedsHumanInput,
 		ExecutiveSummary: NeedsHumanInput,
@@ -115,8 +116,32 @@ func TestPostmortemManualFieldProvenanceIsPrivateAndSurvivesRegeneration(t *test
 		Impact:           "New unverified impact.",
 		ExecutiveSummary: "New unverified summary.",
 	}
-	regenerated := PreserveManualFields(restored, generated)
+	generated.manualFields = make(map[string]bool)
+	regenerated := ApplyCorrections(generated, restored.operatorCorrections())
 	if regenerated.Impact != impact || regenerated.ExecutiveSummary != summary {
 		t.Fatalf("regeneration lost operator corrections: %+v", regenerated)
+	}
+}
+
+func TestLegacyPostmortemCannotRegenerateWithoutOwnership(t *testing.T) {
+	t.Parallel()
+
+	incident := uuid.New()
+	store := &serviceStore{current: Postmortem{
+		IncidentID: incident,
+		Revision:   3,
+		Status:     StatusReviewed,
+		Impact:     "Operator recorded a seven-minute outage.",
+	}}
+	service := Service{
+		Store: store,
+		Draft: func(context.Context, GenerationInput, string) (Postmortem, error) {
+			t.Error("legacy Postmortem reached the model without verified field ownership")
+			return Postmortem{}, nil
+		},
+	}
+	_, err := service.Regenerate(t.Context(), authz.Principal{}, uuid.New(), incident, HumanInput{})
+	if !errors.Is(err, ErrLegacyDocument) || store.replaced.IncidentID != uuid.Nil {
+		t.Fatalf("legacy regeneration replaced the retained document: %+v, %v", store.replaced, err)
 	}
 }

@@ -171,7 +171,7 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusBadGateway, errorView{Error: err.Error()})
 	case errors.Is(err, ErrSnapshotTooLarge):
 		writeJSON(writer, http.StatusUnprocessableEntity, errorView{Error: err.Error()})
-	case errors.Is(err, ErrNotEligible):
+	case errors.Is(err, ErrNotEligible), errors.Is(err, ErrLegacyDocument):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
 	case errors.Is(err, ErrAlreadyExists), errors.Is(err, ErrAlreadyReviewed), errors.Is(err, ErrRevisionChanged), errors.Is(err, ErrSourceChanged):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
