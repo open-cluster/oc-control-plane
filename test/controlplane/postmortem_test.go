@@ -270,7 +270,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	}
 	requests := len(agent.requests)
 	status, body = plane.call(t, http.MethodPost, url+"/regenerate", map[string]string{
-		"resolution": strings.Repeat("x", 33 * 1024),
+		"resolution": strings.Repeat("x", 33*1024),
 	})
 	if status != http.StatusUnprocessableEntity || len(agent.requests) != requests {
 		t.Fatalf("oversized snapshot reached the provider: %d: %s", status, body)
