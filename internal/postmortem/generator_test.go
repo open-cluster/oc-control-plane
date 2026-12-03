@@ -118,14 +118,10 @@ func TestDraftGeneratorKeepsMissingHumanFactsExplicit(t *testing.T) {
 			draft.Timeline, draft.OpenQuestions)
 	}
 
-	foundRun := false
-	for _, entry := range draft.Timeline {
-		if entry.Description == "Checkout failed" {
-			foundRun = len(entry.EvidenceRefs) == 1 && entry.EvidenceRefs[0].ToolRunID == runID
+	for i, entry := range draft.Timeline {
+		if len(entry.EvidenceRefs) != 0 || i > 0 && entry.At.Before(draft.Timeline[i-1].At) {
+			t.Fatalf("fallback timeline contains diagnostic Tool Runs or is out of order: %+v", draft.Timeline)
 		}
-	}
-	if !foundRun {
-		t.Errorf("timeline omitted the retained Tool Run identity: %+v", draft.Timeline)
 	}
 
 	input.Results[0].Conclusion.Impact = investigation.Impact{

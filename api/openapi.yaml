@@ -872,6 +872,9 @@ paths:
         required: false
       responses:
         "201": { $ref: "#/components/responses/Postmortem" }
+        "409": { $ref: "#/components/responses/ErrorResponse" }
+        "422": { $ref: "#/components/responses/ErrorResponse" }
+        "502": { $ref: "#/components/responses/ErrorResponse" }
         default: { $ref: "#/components/responses/ErrorResponse" }
     patch:
       <<: *privileged-write
@@ -901,6 +904,9 @@ paths:
         required: false
       responses:
         "200": { $ref: "#/components/responses/Postmortem" }
+        "409": { $ref: "#/components/responses/ErrorResponse" }
+        "422": { $ref: "#/components/responses/ErrorResponse" }
+        "502": { $ref: "#/components/responses/ErrorResponse" }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/incidents/{incident}/postmortem/review:
     parameters: *incident-path

@@ -13,6 +13,21 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
 
+type postmortemSnapshotStore struct {
+	postmortem.Store
+	afterRead func()
+}
+
+func (s postmortemSnapshotStore) GenerationInput(
+	ctx context.Context, organization, incident uuid.UUID,
+) (postmortem.GenerationInput, error) {
+	input, err := s.Store.GenerationInput(ctx, organization, incident)
+	if err == nil {
+		s.afterRead()
+	}
+	return input, err
+}
+
 func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	t.Parallel()
 
@@ -143,7 +158,7 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		t.Fatalf("wrong testimony in Postmortem: %s", testimony)
 	}
 	created, err := database.CreateDraft(context.Background(), principal,
-		organization, draft)
+		organization, draft, nil)
 	if err != nil || created.Revision != 1 || created.Status != postmortem.StatusDraft ||
 		created.CreatedAt.IsZero() || created.UpdatedAt.IsZero() {
 		t.Fatalf("created = %+v err=%v", created, err)
@@ -152,7 +167,7 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	draft.Revision = 2
 	draft.Resolution = "Rolled back the deployment."
 	replaced, err := database.ReplaceDraft(context.Background(), principal,
-		organization, draft)
+		organization, postmortem.StatusDraft, draft, nil)
 	if err != nil || replaced.Revision != 2 || replaced.Resolution != draft.Resolution {
 		t.Fatalf("replaced = %+v err=%v", replaced, err)
 	}
@@ -166,6 +181,74 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	if err != nil || corrected.Impact != impact || corrected.ActionItems[0].Owner != "Database team" {
 		t.Fatalf("corrected = %+v err=%v", corrected, err)
 	}
+	t.Run("regeneration cannot overwrite a concurrent correction", func(t *testing.T) {
+		const concurrentImpact = "Correction while a replacement draft is in progress."
+		service := postmortem.Service{Store: postmortemSnapshotStore{
+			Store: database,
+			afterRead: func() {
+				impact := concurrentImpact
+				var err error
+				corrected, err = database.Correct(t.Context(), principal, organization, incident,
+					postmortem.Corrections{Impact: &impact})
+				if err != nil {
+					t.Fatal(err)
+				}
+			},
+		}}
+		_, err := service.Regenerate(t.Context(), principal, organization, incident, postmortem.HumanInput{})
+		if !errors.Is(err, postmortem.ErrRevisionChanged) {
+			t.Fatalf("stale regeneration returned %v", err)
+		}
+		saved, err := database.Postmortem(t.Context(), organization, incident)
+		if err != nil || saved.Revision != corrected.Revision || saved.Impact != concurrentImpact {
+			t.Fatalf("concurrent correction was lost: %+v, %v", saved, err)
+		}
+	})
+	t.Run("deleted testimony cannot be republished", func(t *testing.T) {
+		if len(input.Messages) == 0 || input.Messages[0].ConversationID == uuid.Nil {
+			t.Fatal("expected an attributed web Conversation in the snapshot")
+		}
+		started := make(chan struct{})
+		resume := make(chan struct{})
+		service := postmortem.Service{
+			Store: database,
+			Draft: func(_ context.Context, fresh postmortem.GenerationInput, _ string) (postmortem.Postmortem, error) {
+				close(started)
+				<-resume
+				return postmortem.DraftFrom(fresh), nil
+			},
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := service.Regenerate(
+				context.Background(),
+				principal,
+				organization,
+				incident,
+				postmortem.HumanInput{},
+			)
+			done <- err
+		}()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("generation stopped before the source-change test: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("regeneration did not reach the snapshot boundary")
+		}
+		if _, err := pool.Exec(t.Context(), `
+			UPDATE conversation SET deleted_at = now()
+			WHERE org_id = $1 AND conversation_id = $2`,
+			organization, input.Messages[0].ConversationID); err != nil {
+			close(resume)
+			t.Fatal(err)
+		}
+		close(resume)
+		if err := <-done; !errors.Is(err, postmortem.ErrSourceChanged) {
+			t.Fatalf("regeneration with deleted testimony returned %v", err)
+		}
+	})
+
 	ctx := t.Context()
 	runID, reportID := uuid.New(), uuid.New()
 	if _, err := pool.Exec(ctx, `
@@ -208,7 +291,19 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	if _, err := database.Correct(ctx, principal, organization, incident, postmortem.Corrections{ActionItems: &restricted}); !errors.Is(err, postmortem.ErrUnavailableEvidence) {
 		t.Errorf("correction accepted a restricted Investigation: %v", err)
 	}
-	reviewed, err := database.Review(ctx, principal, organization, incident)
+	service := postmortem.Service{Store: postmortemSnapshotStore{
+		Store: database,
+		afterRead: func() {
+			if _, err := database.Review(ctx, principal, organization, incident); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}}
+	if _, err := service.Regenerate(ctx, principal, organization, incident,
+		postmortem.HumanInput{}); !errors.Is(err, postmortem.ErrRevisionChanged) {
+		t.Fatalf("regeneration concurrent with review returned %v", err)
+	}
+	reviewed, err := database.Postmortem(ctx, organization, incident)
 	if err != nil || reviewed.Status != postmortem.StatusReviewed || reviewed.ReviewedAt.IsZero() ||
 		reviewed.ReviewedByUserID == nil || *reviewed.ReviewedByUserID != principal.UserID() ||
 		reviewed.Revision != corrected.Revision {
@@ -221,6 +316,19 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	if reviewed.UpdatedAt.Before(created.CreatedAt.Add(-time.Second)) {
 		t.Errorf("review timestamp moved backwards: created=%s reviewed=%s",
 			created.CreatedAt, reviewed.UpdatedAt)
+	}
+
+	if _, err := pool.Exec(ctx, "DELETE FROM investigation_tool_run WHERE org_id = $1 AND tool_run_id = $2",
+		organization, legacyRun); err != nil {
+		t.Fatal(err)
+	}
+	draft.Revision = reviewed.Revision + 1
+	if _, err := database.ReplaceDraft(ctx, principal, organization, postmortem.StatusReviewed, draft, nil); !errors.Is(err, postmortem.ErrDraftGeneration) {
+		t.Fatalf("a draft referencing pruned evidence returned %v", err)
+	}
+	saved, err := database.Postmortem(ctx, organization, incident)
+	if err != nil || saved.Revision != reviewed.Revision || saved.Status != postmortem.StatusReviewed {
+		t.Fatalf("the reviewed report was lost after prune: %+v, %v", saved, err)
 	}
 
 	if _, err := pool.Exec(ctx, `

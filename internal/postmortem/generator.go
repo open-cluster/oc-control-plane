@@ -11,7 +11,9 @@ import (
 func DraftFrom(input GenerationInput) Postmortem {
 	successful := make(map[uuid.UUID]bool)
 	draft := Postmortem{
-		IncidentID: input.IncidentID, Status: StatusDraft, Revision: 1,
+		IncidentID:       input.IncidentID,
+		Status:           StatusDraft,
+		Revision:         1,
 		Title:            valueOr(input.Title, NeedsHumanInput),
 		ExecutiveSummary: NeedsHumanInput,
 		Impact:           valueOr(input.Human.Impact, NeedsHumanInput),
@@ -21,39 +23,28 @@ func DraftFrom(input GenerationInput) Postmortem {
 		WhatWentWrong:    stringsOrHuman(input.Human.WhatWentWrong),
 		DetectionGaps:    stringsOrHuman(input.Human.DetectionGaps),
 		OpenQuestions:    []string{},
+		manualFields:     make(map[string]bool),
 	}
 	if len(input.AlertEvents) > 0 {
 		draft.Detection = "Detected by alert event: " + input.AlertEvents[0].Title
 	}
 	for _, alert := range input.AlertEvents {
 		draft.Timeline = append(draft.Timeline, TimelineEntry{
-			At: alert.At, Description: "Alert event: " + alert.Title,
+			At:          alert.At,
+			Description: "Alert event: " + alert.Title,
 		})
 	}
 	for _, evidence := range input.Runs {
 		run := evidence.Run
-		description := run.Purpose
-		if description == "" {
-			description = run.Summary
-		}
 		if run.Outcome == investigation.RunSucceeded && run.ID != uuid.Nil {
 			successful[run.ID] = true
-		}
-		if description != "" {
-			entry := TimelineEntry{
-				At: run.FinishedAt, Description: description,
-				InvestigationID: evidence.InvestigationID.String(),
-			}
-			if run.ID != uuid.Nil {
-				entry.EvidenceRefs = []investigation.EvidenceRef{{ToolRunID: run.ID}}
-			}
-			draft.Timeline = append(draft.Timeline, entry)
 		}
 	}
 	draft.Timeline = append(draft.Timeline, input.InvestigationTimeline...)
 	if !input.ResolvedAt.IsZero() {
 		draft.Timeline = append(draft.Timeline, TimelineEntry{
-			At: input.ResolvedAt, Description: "Incident alerts resolved",
+			At:          input.ResolvedAt,
+			Description: "Incident alerts resolved",
 		})
 	}
 	var summary string
@@ -152,12 +143,21 @@ func DraftFrom(input GenerationInput) Postmortem {
 		draft.ContributingFactors = []CitedStatement{{Statement: NeedsHumanInput}}
 	}
 	if len(draft.ActionItems) == 0 {
-		draft.ActionItems = []ActionItem{{Title: NeedsHumanInput, Owner: NeedsHumanInput,
-			Deadline: NeedsHumanInput, Verification: NeedsHumanInput}}
+		draft.ActionItems = []ActionItem{
+			{
+				Title:        NeedsHumanInput,
+				Owner:        NeedsHumanInput,
+				Deadline:     NeedsHumanInput,
+				Verification: NeedsHumanInput,
+			},
+		}
 	}
 	if len(draft.OpenQuestions) == 0 {
 		draft.OpenQuestions = []string{NeedsHumanInput}
 	}
+	slices.SortStableFunc(draft.Timeline, func(a, b TimelineEntry) int {
+		return a.At.Compare(b.At)
+	})
 	return draft
 }
 

@@ -30,6 +30,7 @@ type Handlers struct {
 	Catalog                 integrations.Catalog
 	WebhookTypes            map[integrations.Provider]bool
 	AgentAvailable          bool
+	PostmortemDraft         postmortem.DraftGenerator
 	StreamContext           context.Context
 	InvestigationWindowLead time.Duration
 	Sealer                  seal.Sealer
@@ -110,8 +111,11 @@ func (h Handlers) Routes() []authz.Route {
 		Logger: h.Logger,
 	}.Routes()...)
 	routes = append(routes, postmortem.Handlers{
-		Service: postmortem.Service{Store: h.Database},
-		Logger:  h.Logger,
+		Service: postmortem.Service{
+			Store: h.Database,
+			Draft: h.PostmortemDraft,
+		},
+		Logger: h.Logger,
 	}.Routes()...)
 	routes = append(routes, investigation.Handlers{
 		Resolve:        h.Identity.Resolve,
