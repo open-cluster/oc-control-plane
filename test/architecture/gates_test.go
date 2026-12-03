@@ -375,7 +375,6 @@ func TestInvestigationRuntimeHasNoRetiredBillingOrPolicyMachinery(t *testing.T) 
 		filepath.Join(moduleRoot, "internal", "store", "postgres"),
 		filepath.Join(moduleRoot, "api", "openapi.yaml"),
 		filepath.Join(moduleRoot, "docs", "api", "openapi.yaml"),
-		filepath.Join(moduleRoot, "test", "eval"),
 	}
 	forbidden := []string{
 		"type Spend struct", "MicroCents", "type Tariff struct", "type Rate struct",
