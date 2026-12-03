@@ -371,7 +371,7 @@ func TestInvestigationRuntimeHasNoRetiredBillingOrPolicyMachinery(t *testing.T) 
 	paths := []string{
 		filepath.Join(moduleRoot, "internal", "investigation"),
 		filepath.Join(moduleRoot, "internal", "app"),
-		filepath.Join(moduleRoot, "internal", "ai"),
+		filepath.Join(moduleRoot, "internal", "agent"),
 		filepath.Join(moduleRoot, "internal", "store", "postgres"),
 		filepath.Join(moduleRoot, "api", "openapi.yaml"),
 		filepath.Join(moduleRoot, "docs", "api", "openapi.yaml"),
