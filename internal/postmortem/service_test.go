@@ -88,8 +88,8 @@ func TestPostmortemManualFieldProvenanceIsPrivateAndSurvivesRegeneration(t *test
 	impact := "Operator-confirmed impact."
 	summary := "Reviewed timeline of the event."
 	current := ApplyCorrections(Postmortem{
-		IncidentID: uuid.New(),
-		Impact: NeedsHumanInput,
+		IncidentID:       uuid.New(),
+		Impact:           NeedsHumanInput,
 		ExecutiveSummary: NeedsHumanInput,
 	}, Corrections{Impact: &impact, ExecutiveSummary: &summary})
 	stored, err := MarshalStored(current)
@@ -111,8 +111,8 @@ func TestPostmortemManualFieldProvenanceIsPrivateAndSurvivesRegeneration(t *test
 		t.Fatal("private editor provenance leaked to public JSON")
 	}
 	generated := Postmortem{
-		IncidentID: current.IncidentID,
-		Impact: "New unverified impact.",
+		IncidentID:       current.IncidentID,
+		Impact:           "New unverified impact.",
 		ExecutiveSummary: "New unverified summary.",
 	}
 	regenerated := PreserveManualFields(restored, generated)
