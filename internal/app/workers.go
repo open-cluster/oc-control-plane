@@ -7,7 +7,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/open-cluster/oc-control-plane/internal/ai"
+	"github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/changes"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
@@ -17,7 +17,7 @@ const auditPruneInterval = time.Hour
 
 func startWorkers(ctx context.Context, group *errgroup.Group, process assembled) {
 	if process.prepareExecution != nil {
-		workers := ai.Workers{
+		workers := agent.Workers{
 			Database:    process.database,
 			Prepare:     process.prepareExecution,
 			Model:       process.chatModel,
