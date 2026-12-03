@@ -28,6 +28,9 @@ make test-short # unit tests only, no Docker
 Run `make verify` before calling any change done. The integration suite starts real Postgres containers and real
 listeners; nothing mocks the database.
 
+Model-quality evaluation scenarios, scoring and comparative AgentScope benchmark runs belong in the separate
+benchmark repository. Keep control-plane correctness tests and ordinary Go performance benchmarks here.
+
 ## Boundaries the build enforces
 
 - `internal/store/postgres` owns runtime database queries. Every tenant-owned query keeps Organization explicit and

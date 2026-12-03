@@ -23,6 +23,7 @@ func DraftFrom(input GenerationInput) Postmortem {
 		WhatWentWrong:    stringsOrHuman(input.Human.WhatWentWrong),
 		DetectionGaps:    stringsOrHuman(input.Human.DetectionGaps),
 		OpenQuestions:    []string{},
+		manualFields:     make(map[string]bool),
 	}
 	if len(input.AlertEvents) > 0 {
 		draft.Detection = "Detected by alert event: " + input.AlertEvents[0].Title
@@ -35,23 +36,8 @@ func DraftFrom(input GenerationInput) Postmortem {
 	}
 	for _, evidence := range input.Runs {
 		run := evidence.Run
-		description := run.Purpose
-		if description == "" {
-			description = run.Summary
-		}
 		if run.Outcome == investigation.RunSucceeded && run.ID != uuid.Nil {
 			successful[run.ID] = true
-		}
-		if description != "" {
-			entry := TimelineEntry{
-				At:              run.FinishedAt,
-				Description:     description,
-				InvestigationID: evidence.InvestigationID.String(),
-			}
-			if run.ID != uuid.Nil {
-				entry.EvidenceRefs = []investigation.EvidenceRef{{ToolRunID: run.ID}}
-			}
-			draft.Timeline = append(draft.Timeline, entry)
 		}
 	}
 	draft.Timeline = append(draft.Timeline, input.InvestigationTimeline...)
@@ -169,6 +155,9 @@ func DraftFrom(input GenerationInput) Postmortem {
 	if len(draft.OpenQuestions) == 0 {
 		draft.OpenQuestions = []string{NeedsHumanInput}
 	}
+	slices.SortStableFunc(draft.Timeline, func(a, b TimelineEntry) int {
+		return a.At.Compare(b.At)
+	})
 	return draft
 }
 

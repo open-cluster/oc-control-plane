@@ -110,17 +110,22 @@ func (s Service) Regenerate(
 	if err != nil {
 		return Postmortem{}, err
 	}
+	if current.manualFields == nil {
+		return Postmortem{}, ErrLegacyDocument
+	}
 	input, err := s.Store.GenerationInput(ctx, organization, incident)
 	if err != nil {
 		return Postmortem{}, err
 	}
 	input.IncidentID = incident
 	input.Human = human
+	input.OperatorCorrections = current.operatorCorrections()
 	draft, err := s.generateDraft(ctx, input, who.DisplayName())
 	if err != nil {
 		return Postmortem{}, err
 	}
-	draft = PreserveManualFields(current, draft)
+	draft.manualFields = current.manualFields
+	draft = ApplyCorrections(draft, input.OperatorCorrections)
 	draft = MarkHumanInput(draft, human)
 	draft.Revision = current.Revision + 1
 	return s.Store.ReplaceDraft(ctx, who, organization, current.Status, draft, testimonySources(input))

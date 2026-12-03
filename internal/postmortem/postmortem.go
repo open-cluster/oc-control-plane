@@ -28,6 +28,7 @@ var (
 	ErrAlreadyReviewed     = errors.New("postmortem is already reviewed")
 	ErrDraftGeneration     = errors.New("postmortem draft generation failed")
 	ErrSnapshotTooLarge    = errors.New("postmortem incident snapshot is too large")
+	ErrLegacyDocument      = errors.New("postmortem predates edit tracking and requires direct corrections")
 	ErrRevisionChanged     = errors.New("postmortem changed during generation")
 	ErrSourceChanged       = errors.New("postmortem testimony source changed during generation")
 	ErrUnavailableEvidence = errors.New("postmortem correction cites unavailable evidence")
@@ -93,7 +94,7 @@ func (document Postmortem) MarshalJSON() ([]byte, error) {
 // exposing it through the public Postmortem API.
 func MarshalStored(document Postmortem) ([]byte, error) {
 	encoded, err := json.Marshal(document)
-	if err != nil || len(document.manualFields) == 0 {
+	if err != nil || document.manualFields == nil {
 		return encoded, err
 	}
 	var fields map[string]json.RawMessage
@@ -162,6 +163,7 @@ type GenerationInput struct {
 	Results               []InvestigationResult
 	Messages              []Message
 	Human                 HumanInput
+	OperatorCorrections   Corrections
 }
 
 type RunEvidence struct {
@@ -175,52 +177,61 @@ type InvestigationResult struct {
 }
 
 func (document *Postmortem) markManual(field string) {
-	if document.manualFields == nil {
-		document.manualFields = make(map[string]bool)
+	if document.manualFields != nil {
+		document.manualFields[field] = true
 	}
-	document.manualFields[field] = true
 }
 
-// PreserveManualFields protects explicitly corrected values when a new
-// Incident snapshot is used to regenerate the rest of the document.
-func PreserveManualFields(current, draft Postmortem) Postmortem {
-	for field := range current.manualFields {
-		switch field {
-		case "title":
-			draft.Title = current.Title
-		case "executiveSummary":
-			draft.ExecutiveSummary = current.ExecutiveSummary
-		case "impact":
-			draft.Impact = current.Impact
-		case "detection":
-			draft.Detection = current.Detection
-		case "timeline":
-			draft.Timeline = append([]TimelineEntry{}, current.Timeline...)
-		case "rootCauses":
-			draft.RootCauses = append([]CitedStatement{}, current.RootCauses...)
-		case "contributingFactors":
-			draft.ContributingFactors = append([]CitedStatement{}, current.ContributingFactors...)
-		case "resolution":
-			draft.Resolution = current.Resolution
-		case "whatWentWell":
-			draft.WhatWentWell = append([]string{}, current.WhatWentWell...)
-		case "whatWentWrong":
-			draft.WhatWentWrong = append([]string{}, current.WhatWentWrong...)
-		case "detectionGaps":
-			draft.DetectionGaps = append([]string{}, current.DetectionGaps...)
-		case "actionItems":
-			draft.ActionItems = append([]ActionItem{}, current.ActionItems...)
-		case "openQuestions":
-			draft.OpenQuestions = append([]string{}, current.OpenQuestions...)
-		}
+func (document Postmortem) operatorCorrections() Corrections {
+	var corrections Corrections
+	if document.manualFields["title"] {
+		corrections.Title = &document.Title
 	}
-	draft.manualFields = maps.Clone(current.manualFields)
-	return draft
+	if document.manualFields["executiveSummary"] {
+		corrections.ExecutiveSummary = &document.ExecutiveSummary
+	}
+	if document.manualFields["impact"] {
+		corrections.Impact = &document.Impact
+	}
+	if document.manualFields["detection"] {
+		corrections.Detection = &document.Detection
+	}
+	if document.manualFields["timeline"] {
+		corrections.Timeline = &document.Timeline
+	}
+	if document.manualFields["rootCauses"] {
+		corrections.RootCauses = &document.RootCauses
+	}
+	if document.manualFields["contributingFactors"] {
+		corrections.ContributingFactors = &document.ContributingFactors
+	}
+	if document.manualFields["resolution"] {
+		corrections.Resolution = &document.Resolution
+	}
+	if document.manualFields["whatWentWell"] {
+		corrections.WhatWentWell = &document.WhatWentWell
+	}
+	if document.manualFields["whatWentWrong"] {
+		corrections.WhatWentWrong = &document.WhatWentWrong
+	}
+	if document.manualFields["detectionGaps"] {
+		corrections.DetectionGaps = &document.DetectionGaps
+	}
+	if document.manualFields["actionItems"] {
+		corrections.ActionItems = &document.ActionItems
+	}
+	if document.manualFields["openQuestions"] {
+		corrections.OpenQuestions = &document.OpenQuestions
+	}
+	return corrections
 }
 
 // MarkHumanInput treats supplied operator fields as authoritative across
 // later regeneration requests.
 func MarkHumanInput(draft Postmortem, human HumanInput) Postmortem {
+	if draft.manualFields == nil {
+		draft.manualFields = make(map[string]bool)
+	}
 	if strings.TrimSpace(human.Impact) != "" {
 		draft.Impact = human.Impact
 		draft.markManual("impact")

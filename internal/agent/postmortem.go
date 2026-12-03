@@ -26,17 +26,18 @@ const (
 )
 
 type postmortemSnapshot struct {
-	IncidentID     uuid.UUID
-	Title          string
-	FirstSeenAt    time.Time
-	ResolvedAt     time.Time
-	Alerts         []postmortem.AlertEvent
-	Timeline       []postmortem.TimelineEntry
-	Conclusions    []postmortem.InvestigationResult
-	Observations   []postmortemObservation
-	Testimony      []postmortem.Message
-	HumanInput     postmortem.HumanInput
-	HumanInputFrom string
+	IncidentID          uuid.UUID
+	Title               string
+	FirstSeenAt         time.Time
+	ResolvedAt          time.Time
+	Alerts              []postmortem.AlertEvent
+	Timeline            []postmortem.TimelineEntry
+	Conclusions         []postmortem.InvestigationResult
+	Observations        []postmortemObservation
+	Testimony           []postmortem.Message
+	HumanInput          postmortem.HumanInput
+	HumanInputFrom      string
+	OperatorCorrections postmortem.Corrections
 }
 
 type postmortemObservation struct {
@@ -45,8 +46,6 @@ type postmortemObservation struct {
 	Purpose         string
 	Summary         string
 	Outcome         string
-	StartedAt       time.Time
-	FinishedAt      time.Time
 }
 
 type postmortemReport struct {
@@ -108,16 +107,17 @@ func PostmortemDraft(chat model.ChatModel, modelSecret string) postmortem.DraftG
 
 func newPostmortemSnapshot(input postmortem.GenerationInput, author string) postmortemSnapshot {
 	snapshot := postmortemSnapshot{
-		IncidentID:     input.IncidentID,
-		Title:          input.Title,
-		FirstSeenAt:    input.FirstSeenAt,
-		ResolvedAt:     input.ResolvedAt,
-		Alerts:         input.AlertEvents,
-		Timeline:       input.InvestigationTimeline,
-		Conclusions:    input.Results,
-		Testimony:      input.Messages,
-		HumanInput:     input.Human,
-		HumanInputFrom: author,
+		IncidentID:          input.IncidentID,
+		Title:               input.Title,
+		FirstSeenAt:         input.FirstSeenAt,
+		ResolvedAt:          input.ResolvedAt,
+		Alerts:              input.AlertEvents,
+		Timeline:            input.InvestigationTimeline,
+		Conclusions:         input.Results,
+		Testimony:           input.Messages,
+		HumanInput:          input.Human,
+		HumanInputFrom:      author,
+		OperatorCorrections: input.OperatorCorrections,
 	}
 	for _, evidence := range input.Runs {
 		run := evidence.Run
@@ -131,8 +131,6 @@ func newPostmortemSnapshot(input postmortem.GenerationInput, author string) post
 			Purpose:         run.Purpose,
 			Summary:         run.Summary,
 			Outcome:         outcome,
-			StartedAt:       run.StartedAt,
-			FinishedAt:      run.FinishedAt,
 		})
 	}
 	return snapshot
@@ -207,7 +205,7 @@ func parsePostmortemReport(snapshot postmortemSnapshot, raw []byte) (postmortem.
 	for _, action := range report.ActionItems {
 		if !validPostmortemText(action.Title) || len(action.Title) > 1024 ||
 			!validPostmortemText(action.Verification) ||
-			!successfulPostmortemRefs(snapshot, action.EvidenceRefs) ||
+			!successfulPostmortemRefs(snapshot, action.InvestigationID, action.EvidenceRefs) ||
 			!knownPostmortemInvestigation(snapshot, action.InvestigationID) {
 			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 		}
@@ -227,11 +225,10 @@ func validPostmortemText(text string) bool {
 	return strings.TrimSpace(text) != "" && len(text) <= 4096
 }
 
-// Causal statements may paraphrase a retained Finding, but cannot invent
-// a new evidence set or promote a contributing factor into a root cause.
+// Causal statements keep the assessed claim and its successful evidence together.
 func validCausalStatement(snapshot postmortemSnapshot, statement postmortem.CitedStatement, kind investigation.FindingKind) bool {
 	if !validPostmortemText(statement.Statement) || len(statement.EvidenceRefs) == 0 ||
-		!successfulPostmortemRefs(snapshot, statement.EvidenceRefs) {
+		!successfulPostmortemRefs(snapshot, statement.InvestigationID, statement.EvidenceRefs) {
 		return false
 	}
 	for _, result := range snapshot.Conclusions {
@@ -248,7 +245,8 @@ func validCausalStatement(snapshot postmortemSnapshot, statement postmortem.Cite
 			return false
 		}
 		for _, finding := range result.Conclusion.Findings {
-			if finding.Kind != kind || len(finding.EvidenceRefs) != len(statement.EvidenceRefs) {
+			if finding.Kind != kind || finding.Statement != statement.Statement ||
+				len(finding.EvidenceRefs) != len(statement.EvidenceRefs) {
 				continue
 			}
 			matches := true
@@ -266,7 +264,7 @@ func validCausalStatement(snapshot postmortemSnapshot, statement postmortem.Cite
 	return false
 }
 
-func successfulPostmortemRefs(snapshot postmortemSnapshot, refs []investigation.EvidenceRef) bool {
+func successfulPostmortemRefs(snapshot postmortemSnapshot, investigationID string, refs []investigation.EvidenceRef) bool {
 	seen := make(map[uuid.UUID]bool, len(refs))
 	for _, ref := range refs {
 		if ref.ToolRunID == uuid.Nil || seen[ref.ToolRunID] {
@@ -274,7 +272,8 @@ func successfulPostmortemRefs(snapshot postmortemSnapshot, refs []investigation.
 		}
 		seen[ref.ToolRunID] = true
 		if !slices.ContainsFunc(snapshot.Observations, func(observation postmortemObservation) bool {
-			return observation.ToolRunID == ref.ToolRunID && observation.Outcome == "succeeded"
+			return observation.ToolRunID == ref.ToolRunID && observation.Outcome == "succeeded" &&
+				(investigationID == "" || observation.InvestigationID.String() == investigationID)
 		}) {
 			return false
 		}
@@ -292,22 +291,14 @@ func knownPostmortemEvent(snapshot postmortemSnapshot, entry postmortem.Timeline
 	if entry.At.IsZero() {
 		return false
 	}
-	if len(entry.EvidenceRefs) > 0 {
-		for _, ref := range entry.EvidenceRefs {
-			if ref.ToolRunID == uuid.Nil || !slices.ContainsFunc(snapshot.Observations, func(observation postmortemObservation) bool {
-				return observation.ToolRunID == ref.ToolRunID &&
-					observation.InvestigationID.String() == entry.InvestigationID &&
-					(entry.At.Equal(observation.StartedAt) || entry.At.Equal(observation.FinishedAt))
-			}) {
-				return false
-			}
-		}
-		return true
-	}
 	if entry.InvestigationID != "" {
-		return slices.ContainsFunc(snapshot.Timeline, func(event postmortem.TimelineEntry) bool {
-			return event.InvestigationID == entry.InvestigationID && event.At.Equal(entry.At)
-		})
+		return successfulPostmortemRefs(snapshot, entry.InvestigationID, entry.EvidenceRefs) &&
+			slices.ContainsFunc(snapshot.Timeline, func(event postmortem.TimelineEntry) bool {
+				return event.InvestigationID == entry.InvestigationID && event.At.Equal(entry.At)
+			})
+	}
+	if len(entry.EvidenceRefs) > 0 {
+		return false
 	}
 	return entry.At.Equal(snapshot.FirstSeenAt) || entry.At.Equal(snapshot.ResolvedAt) ||
 		slices.ContainsFunc(snapshot.Alerts, func(alert postmortem.AlertEvent) bool {

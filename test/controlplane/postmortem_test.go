@@ -190,7 +190,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 				"evidenceRefs":    []any{},
 			}},
 			"rootCauses": []map[string]any{{
-				"statement":       "Connection pool exhaustion prevented checkout from obtaining database connections.",
+				"statement":       "The pool exhausted its connections.",
 				"investigationId": assessment,
 				"evidenceRefs":    []map[string]any{{"toolRunId": citation}},
 			}},
@@ -251,6 +251,27 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	default:
 		t.Fatal("the configured native model was not used")
 	}
+	const correctedImpact = "Only checkout in Europe failed for seven minutes."
+	if status, body = plane.call(t, http.MethodPatch, url, map[string]string{"impact": correctedImpact}); status != http.StatusOK {
+		t.Fatalf("correct impact = %d: %s", status, body)
+	}
+	agent.results <- report("Seven minutes of checkout failures in Europe.", successfulRead, firstSeenAt)
+	status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil)
+	decodeInto(t, body, &draft)
+	if status != http.StatusOK || draft.Impact != correctedImpact || draft.Resolution != "Rolled back the deployment." {
+		t.Fatalf("regenerate = %d: %s", status, body)
+	}
+	select {
+	case captured := <-agent.requests:
+		snapshot := *captured[1].GetTextContent("")
+		for _, value := range []string{correctedImpact, "Rolled back the deployment."} {
+			if !strings.Contains(snapshot, value) {
+				t.Errorf("regeneration snapshot omitted operator input %q", value)
+			}
+		}
+	default:
+		t.Fatal("the model did not receive the regeneration snapshot")
+	}
 	if status, body = plane.call(t, http.MethodPost, url+"/review", nil); status != http.StatusOK {
 		t.Fatalf("review = %d: %s", status, body)
 	}
@@ -261,6 +282,8 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		report("", successfulRead, firstSeenAt),
 		report("Unverified finding.", failedRead, firstSeenAt),
 		report("Unverified finding.", uuid.New(), firstSeenAt),
+		strings.Replace(report("Invented mechanism.", successfulRead, firstSeenAt),
+			"The pool exhausted its connections.", "A DNS failure stopped checkout.", 1),
 		report("Invalid event time.", successfulRead, firstSeenAt.Add(100*time.Hour)),
 	} {
 		agent.results <- result
