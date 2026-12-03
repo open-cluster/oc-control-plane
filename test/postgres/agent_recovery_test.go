@@ -598,8 +598,8 @@ func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
 		    PERFORM pg_advisory_xact_lock(23201);
 		    RETURN NEW;
 		END $$;
-		CREATE TRIGGER pause_conclusion BEFORE UPDATE ON investigation
-		  FOR EACH ROW WHEN (NEW.status = 2) EXECUTE FUNCTION fixture_conclusion_barrier();
+		CREATE TRIGGER pause_conclusion BEFORE UPDATE OF conclusion ON investigation
+		  FOR EACH ROW WHEN (OLD.conclusion = '{}'::jsonb AND NEW.conclusion <> '{}'::jsonb) EXECUTE FUNCTION fixture_conclusion_barrier();
 		SELECT pg_advisory_lock(23201)`); err != nil {
 		t.Fatal(err)
 	}
@@ -1135,23 +1135,26 @@ func TestAgentCoordinatorFinishesAndCancelsInvestigationThroughProductStorage(t 
 	})
 	for {
 		var status execution.Status
-		var result investigation.Status
 		var summary string
 		var usage investigation.Usage
-		err := pool.QueryRow(ctx, `SELECT e.status, i.status, coalesce(i.conclusion->>'summary', ''), i.spend_input_tokens, i.spend_output_tokens
+		err := pool.QueryRow(ctx, `SELECT e.status, coalesce(i.conclusion->>'summary', ''), i.spend_input_tokens, i.spend_output_tokens
 		    FROM agent_execution e JOIN investigation i USING (org_id, investigation_id)
-		   WHERE e.org_id = $1 AND e.execution_id = $2`, org, work).Scan(&status, &result, &summary, &usage.InputTokens, &usage.OutputTokens)
+		   WHERE e.org_id = $1 AND e.execution_id = $2`, org, work).Scan(&status, &summary, &usage.InputTokens, &usage.OutputTokens)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if status == execution.Completed {
-			if result != investigation.StatusConcluded || summary != answer || usage != (investigation.Usage{InputTokens: 17, OutputTokens: 3}) {
-				t.Fatalf("expected an atomic Investigation conclusion, got %s, %q and usage %+v", result, summary, usage)
+			if summary != answer || usage != (investigation.Usage{InputTokens: 17, OutputTokens: 3}) {
+				t.Fatalf("expected an atomic Investigation conclusion, got %q and usage %+v", summary, usage)
+			}
+			result, err := database.Investigation(ctx, org, entity.ID)
+			if err != nil || result.Status != investigation.StatusConcluded {
+				t.Fatalf("completed Investigation projection = %s: %v", result.Status, err)
 			}
 			break
 		}
-		if result != investigation.StatusRunning || status == execution.Failed || summary != "" {
-			t.Fatalf("unexpected intermediate result: %s, %s, %q", status, result, summary)
+		if (status != execution.Queued && status != execution.Running) || summary != "" {
+			t.Fatalf("unexpected intermediate result: %s, %q", status, summary)
 		}
 		select {
 		case <-ctx.Done():

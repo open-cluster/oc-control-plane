@@ -180,9 +180,13 @@ A local deployment requires PostgreSQL, an encryption key, and a supported model
 Run one migration command at a time per database before starting the control plane for a
 new installation or release. Repeating the command skips applied migrations. The control
 plane checks schema compatibility at startup using a read-only transaction.
-v0.1 initializes a fresh database with one initial migration. Databases from earlier
+The initial v0.1 migration remains the schema baseline. Databases from earlier
 development builds are not upgraded in place. Back up retained data and provision an
 empty application database for v0.1. The migration command never resets an existing database.
+
+For the Investigation lifecycle migration, stop older control-plane processes before applying
+the migration and start the upgraded release afterward. Existing Investigations with executions
+use the execution lifecycle. Retained Investigations without executions keep their historical status.
 
 Follow [Docker Compose setup](https://docs.open-cluster.io/self-hosting/docker-compose) for installation and private initial signup.
 With a compatible frontend, open `/setup` over a trusted private connection to create

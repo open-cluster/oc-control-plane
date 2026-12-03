@@ -140,8 +140,8 @@ func (h *harness) assertInFlightGuarantees(t *testing.T) {
 		now := time.Now().UTC()
 		if _, err := h.truth.pool.Exec(context.Background(), `
 			INSERT INTO investigation
-			    (investigation_id, org_id, subject, window_from, window_until)
-			VALUES ($1, $2, $3, $4, $4)`,
+			    (investigation_id, org_id, subject, window_from, window_until, status)
+			VALUES ($1, $2, $3, $4, $4, 1)`,
 			id, organization,
 			"cancel an actively executing Relay read", now); err != nil {
 			t.Fatalf("creating the active investigation: %v", err)

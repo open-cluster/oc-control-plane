@@ -56,13 +56,14 @@ type Integration struct {
 }
 
 type Investigation struct {
-	InvestigationID   uuid.UUID
-	OrgID             uuid.UUID
-	IncidentID        pgtype.UUID
-	Subject           string
-	WindowFrom        time.Time
-	WindowUntil       time.Time
-	Status            int16
+	InvestigationID uuid.UUID
+	OrgID           uuid.UUID
+	IncidentID      pgtype.UUID
+	Subject         string
+	WindowFrom      time.Time
+	WindowUntil     time.Time
+	// Retained lifecycle for Investigations without an agent_execution row.
+	Status            pgtype.Int2
 	Conclusion        []byte
 	Error             string
 	SpendInputTokens  int64

@@ -84,11 +84,10 @@ func enqueueVerifiedJob(ctx context.Context, db executor, organization, executio
 		   AND integration.verified_at IS NOT NULL
 		   AND $5 = ANY(integration.verification_grants)
 		   AND ($8::uuid IS NULL OR EXISTS (
-		       SELECT 1 FROM investigation
-		        WHERE investigation.org_id = $2
-		          AND investigation.investigation_id = $8
-		          AND investigation.status = $9
-		          FOR NO KEY UPDATE))
+		       SELECT 1 FROM investigation i`+investigationExecutionJoin+`
+		        WHERE i.org_id = $2 AND i.investigation_id = $8
+		          AND i.concluded_at IS NULL AND `+investigationLifecycleStatus+` = $9
+		          FOR NO KEY UPDATE OF i))
 		   AND ($10::uuid IS NULL OR EXISTS (
 		       SELECT 1 FROM investigation_tool_run run
 		        WHERE run.org_id = $2 AND run.tool_run_id = $10 AND run.execution_id = $11
