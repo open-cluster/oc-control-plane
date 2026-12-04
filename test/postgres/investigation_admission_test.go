@@ -167,32 +167,38 @@ func TestManualInvestigationCreationAuditUsesPrincipalAndInvestigationTarget(t *
 	t.Fatal("creating an Investigation produced no atomic audit event")
 }
 
-func TestInvestigationCancellationDurablyStopsPendingAndExecutingRelayJobs(t *testing.T) {
+func TestRetainedInvestigationCancellationStopsPendingAndExecutingRelayJobs(t *testing.T) {
 	t.Parallel()
 
 	database, organization := migratedDatabase(t)
 	registration := enrolledRelay(t, database, organization)
 	integration := kubernetesIntegration(t, database, organization, registration)
-	conversation := openConversation(t, database, organization, "cancel cluster work")
-	say(t, database, organization, conversation.ID, "stop the active reads")
-	turn, opened, err := openTurnForTest(database, context.Background(), organization,
-		conversation.ID, turnWindowLead)
-	if err != nil || !opened {
-		t.Fatalf("opening the investigation: opened=%v error=%v", opened, err)
+	pool, err := poolForTest(database, organization)
+	if err != nil {
+		t.Fatal(err)
 	}
-
+	investigationID := uuid.New()
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO investigation (org_id, investigation_id, subject, window_from, window_until, status)
+		VALUES ($1, $2, 'cancel retained cluster work', now() - interval '1 hour', now(), $3)`,
+		organization, investigationID, int16(investigation.StatusRunning)); err != nil {
+		t.Fatalf("seeding an Investigation without an execution: %v", err)
+	}
+	retained, err := database.Investigation(t.Context(), organization, investigationID)
+	if err != nil || retained.ExecutionID != uuid.Nil || retained.Status != investigation.StatusRunning {
+		t.Fatalf("retained Investigation must be running without an execution: %+v, %v", retained, err)
+	}
 	newJob := func() uuid.UUID {
 		t.Helper()
-		job := storage.RelayJob{
-			ID: uuid.New(), InvestigationID: turn.ID,
-			IntegrationID: integration, RegistrationID: registration,
-			CapabilityID: "kubernetes.workload.runtime", CapabilityVersion: 1,
-			Arguments: []byte("bounded"),
+		id := uuid.New()
+		if _, err := pool.Exec(t.Context(), `
+			INSERT INTO relay_job (org_id, job_id, investigation_id, integration_id, registration_id,
+			                      capability_id, capability_version, arguments)
+			VALUES ($1, $2, $3, $4, $5, 'kubernetes.workload.runtime', 1, $6)`,
+			organization, id, investigationID, integration, registration, []byte("bounded")); err != nil {
+			t.Fatalf("seeding retained Investigation-owned Relay work: %v", err)
 		}
-		if err := database.EnqueueVerifiedJob(context.Background(), organization, job); err != nil {
-			t.Fatalf("enqueueing investigation-owned Relay work: %v", err)
-		}
-		return job.ID
+		return id
 	}
 	running := newJob()
 	session := uuid.New()
@@ -200,12 +206,8 @@ func TestInvestigationCancellationDurablyStopsPendingAndExecutingRelayJobs(t *te
 	pending := newJob()
 
 	if _, err = database.CancelInvestigation(context.Background(), ownerOf(t, organization),
-		organization, turn.ID); err != nil {
+		organization, investigationID); err != nil {
 		t.Fatalf("cancelling investigation-owned Relay work: %v", err)
-	}
-	pool, err := poolForTest(database, organization)
-	if err != nil {
-		t.Fatal(err)
 	}
 	for _, scenario := range []struct {
 		name string
@@ -275,13 +277,26 @@ func TestInvestigationCancellationCannotRacePastAConcurrentRelayJob(t *testing.T
 					_, _ = barrier.Exec(context.Background(), `SELECT pg_advisory_unlock(82734019)`)
 				}
 			}()
-			job := storage.RelayJob{ID: uuid.New(), InvestigationID: turn.ID,
-				IntegrationID: integration, RegistrationID: registration,
-				CapabilityID: "kubernetes.workload.runtime", CapabilityVersion: 1,
-				Arguments: []byte("bounded")}
+			execution, err := database.ClaimAgentExecution(t.Context(), organization, turn.ExecutionID, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := storage.RelayJob{
+				ID:                uuid.New(),
+				ToolRunID:         beginRelayToolRun(t, database, organization, execution, integration),
+				IntegrationID:     integration,
+				RegistrationID:    registration,
+				CapabilityID:      "kubernetes.workload.runtime",
+				CapabilityVersion: 1,
+				Arguments:         []byte("bounded"),
+			}
+			var secondRun uuid.UUID
+			if operation == "disconnect integration" {
+				secondRun = beginRelayToolRun(t, database, organization, execution, integration)
+			}
 			enqueued := make(chan error, 1)
 			go func() {
-				enqueueError := database.EnqueueVerifiedJob(context.Background(), organization, job)
+				enqueueError := database.EnqueueAgentToolJob(context.Background(), organization, execution.ID, execution.LeaseToken, job)
 				enqueued <- enqueueError
 			}()
 			deadline := time.After(10 * time.Second)
@@ -317,7 +332,7 @@ func TestInvestigationCancellationCannotRacePastAConcurrentRelayJob(t *testing.T
 			select {
 			case err = <-cancelled:
 				cancelCompleted = true
-				t.Errorf("cancellation raced past an investigation-owned insert: %v", err)
+				t.Errorf("cancellation raced past an execution-owned insert: %v", err)
 			case <-time.After(150 * time.Millisecond):
 			}
 			if _, err = barrier.Exec(context.Background(), `SELECT pg_advisory_unlock(82734019)`); err != nil {
@@ -344,7 +359,8 @@ func TestInvestigationCancellationCannotRacePastAConcurrentRelayJob(t *testing.T
 			}
 			if operation == "disconnect integration" {
 				job.ID = uuid.New()
-				if err := database.EnqueueVerifiedJob(context.Background(), organization, job); !errors.Is(err, storage.ErrJobRefused) {
+				job.ToolRunID = secondRun
+				if err := database.EnqueueAgentToolJob(context.Background(), organization, execution.ID, execution.LeaseToken, job); !errors.Is(err, storage.ErrJobRefused) {
 					t.Fatalf("disconnected job admitted: %v", err)
 				}
 				otherJob := enqueue(t, database, organization, registration)

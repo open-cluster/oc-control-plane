@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/integrations/kubernetes"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
@@ -325,15 +326,24 @@ func enqueueJob(
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	integration := kubernetesIntegration(t, database, organization, registration)
+	tool := kubernetes.Definition().Tools[0]
+	now := time.Now()
+	claim, request := beginRelayRead(t, ctx, database, organization, tool, integrations.ToolRequest{
+		Integration: integrations.Integration{ID: integration},
+		WindowFrom:  now.Add(-time.Hour),
+		WindowUntil: now,
+	})
 	job := storage.RelayJob{
 		ID:                uuid.New(),
-		IntegrationID:     kubernetesIntegration(t, database, organization, registration),
+		ToolRunID:         request.ToolRunID,
+		IntegrationID:     integration,
 		RegistrationID:    registration,
 		CapabilityID:      capabilityUnderTest,
 		CapabilityVersion: capabilityVersionUnderTest,
 		Arguments:         arguments,
 	}
-	err := database.EnqueueVerifiedJob(ctx, organization, job)
+	err := database.EnqueueAgentToolJob(ctx, organization, claim.ID, claim.LeaseToken, job)
 	if err != nil {
 		t.Fatalf("enqueueing a verified job: %v", err)
 	}
