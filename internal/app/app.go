@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"strings"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
@@ -39,7 +38,6 @@ const (
 )
 
 type Options struct {
-	Version           string
 	OnListen          func(net.Addr)
 	PrepareExecution  agent.PrepareExecution
 	ExecutionWake     <-chan struct{}
@@ -56,16 +54,11 @@ func Run(
 	logOutput io.Writer,
 	options Options,
 ) error {
-	version := strings.TrimSpace(options.Version)
-	if version == "" {
-		version = "dev"
-	}
 	telemetry, err := observability.Start(ctx, observability.Options{
-		ServiceName:    defaultServiceName,
-		ServiceVersion: version,
-		OTLPEndpoint:   cfg.OTLPEndpoint,
-		LogOutput:      logOutput,
-		LogLevel:       cfg.LogLevel,
+		ServiceName:  defaultServiceName,
+		OTLPEndpoint: cfg.OTLPEndpoint,
+		LogOutput:    logOutput,
+		LogLevel:     cfg.LogLevel,
 	})
 	if err != nil {
 		return err
@@ -80,7 +73,6 @@ func Run(
 	// AgentScope's default stderr logger can include provider payloads.
 	logrus.SetOutput(io.Discard)
 	logger.Info("OpenCluster starting",
-		slog.String("version", version),
 		slog.String("service", defaultServiceName))
 
 	database, err := storage.OpenDatabase(ctx, cfg.DatabaseDSN)
