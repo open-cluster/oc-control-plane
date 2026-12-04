@@ -25,11 +25,10 @@ import (
 const shutdownTimeout = 5 * time.Second
 
 type Options struct {
-	ServiceName    string
-	ServiceVersion string
-	OTLPEndpoint   string
-	LogOutput      io.Writer
-	LogLevel       slog.Level
+	ServiceName  string
+	OTLPEndpoint string
+	LogOutput    io.Writer
+	LogLevel     slog.Level
 }
 
 type Telemetry struct {
@@ -55,7 +54,6 @@ func Start(ctx context.Context, options Options) (*Telemetry, error) {
 	attributes, err := resource.Merge(resource.Default(), resource.NewWithAttributes(
 		semconv.SchemaURL,
 		semconv.ServiceName(options.ServiceName),
-		semconv.ServiceVersion(options.ServiceVersion),
 	))
 	if err != nil {
 		return nil, fmt.Errorf("observability: building the resource: %w", err)
