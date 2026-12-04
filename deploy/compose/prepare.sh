@@ -59,10 +59,11 @@ else
             fail "$recovery See the Compose upgrade instructions."
         fi
     done
-    volumes=$(docker volume ls --filter "label=com.docker.compose.project=$project" \
-        --filter label=com.docker.compose.volume=postgres_data --format '{{.Name}}') ||
+    volumes=$(docker volume ls --format '{{.Name}}') ||
         fail "Could not check Docker for an existing PostgreSQL volume."
-    [ -z "$volumes" ] || fail "$recovery An existing PostgreSQL volume was found."
+    if printf '%s\n' "$volumes" | grep -Fqx "${project}_postgres_data"; then
+        fail "$recovery An existing PostgreSQL volume was found."
+    fi
 
     stage=$(mktemp -d "$secrets/.bundled.XXXXXX")
     password=$(openssl rand -hex 32)

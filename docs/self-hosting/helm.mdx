@@ -124,6 +124,11 @@ connection and pin the control-plane public key.
 
 ## Resources and upgrades
 
+Before upgrading from a chart that selected a model by default, set both
+`model.provider` and `model.name` to the running deployment's values to keep
+model generation available. Reuse the provider credential and encryption key
+from the existing Secret.
+
 The chart intentionally ships no generic CPU or memory requests. Set requests and
 limits based on measured workloads before production use.
 

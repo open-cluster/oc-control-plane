@@ -24,12 +24,15 @@ func TestComposePreparationPreservesAndRequiresDeploymentSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	docker := "#!/bin/sh\n[ \"$1 $2\" = 'volume ls' ] || exit 2\nprintf '%s' \"${OC_TEST_DATABASE_VOLUME:-}\"\n"
+	docker := "#!/bin/sh\n[ \"$1 $2\" = 'volume ls' ] || exit 2\n" +
+		"case \"$*\" in *label=*) [ \"${OC_TEST_WITHOUT_LABELS:-}\" != 1 ] || exit 0;; esac\n" +
+		"printf '%s' \"${OC_TEST_DATABASE_VOLUME:-}\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("COMPOSE_PROJECT_NAME", "opencluster-test")
+	t.Setenv("OC_TEST_WITHOUT_LABELS", "")
 	t.Setenv("OPENCLUSTER_POSTGRES_PASSWORD_FILE", "")
 	t.Setenv("OPENCLUSTER_DATABASE_DSN_FILE", "")
 	t.Setenv("OPENCLUSTER_ENCRYPTION_KEY_FILE", "")
@@ -92,6 +95,7 @@ func TestComposePreparationPreservesAndRequiresDeploymentSecrets(t *testing.T) {
 	}
 
 	t.Setenv("OC_TEST_DATABASE_VOLUME", "opencluster-test_postgres_data")
+	t.Setenv("OC_TEST_WITHOUT_LABELS", "1")
 	root, prepare = newInstall()
 	if output, err := prepare(); err == nil || !strings.Contains(string(output), "original") {
 		t.Fatal("an existing PostgreSQL volume must prevent first-install key generation")
