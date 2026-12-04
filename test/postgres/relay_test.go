@@ -5,15 +5,39 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
 const testOrganization = "11111111-1111-4111-8111-111111111111"
+
+func TestJob_RejectsACapabilityVersionOutsidePostgreSQLRange(t *testing.T) {
+	t.Parallel()
+	database, organization := migratedDatabase(t)
+	registration := enrolledRelay(t, database, organization)
+	integration := kubernetesIntegration(t, database, organization, registration)
+	execution, job := relayJobForChat(t, database, organization, registration, integration)
+	ctx := t.Context()
+	job.CapabilityVersion = math.MaxInt32 + 1
+	if err := database.EnqueueAgentToolJob(ctx, organization, execution.ID, execution.LeaseToken, job); !errors.Is(err, storage.ErrJobRefused) {
+		t.Fatalf("enqueueing a capability version outside the storage range returned %v", err)
+	}
+	job.CapabilityVersion = 1
+	if err := database.EnqueueAgentToolJob(ctx, organization, execution.ID, execution.LeaseToken, job); err != nil {
+		t.Fatalf("enqueueing a valid capability after the refusal: %v", err)
+	}
+	if jobs := claim(t, database, organization, registration, uuid.New()); len(jobs) != 1 || jobs[0].CapabilityVersion != 1 {
+		t.Fatalf("expected only the valid capability version, got %+v", jobs)
+	}
+}
 
 func TestJob_ClaimingLeasesTheWorkAndFencesIt(t *testing.T) {
 	t.Parallel()
@@ -439,27 +463,63 @@ func enqueue(
 		kubernetesIntegration(t, database, organization, registration))
 }
 
-func enqueueThrough(
-	t *testing.T, database *storage.Database,
+func enqueueThrough(t *testing.T, database *storage.Database,
 	organization uuid.UUID, registration, integration uuid.UUID,
 ) uuid.UUID {
 	t.Helper()
 
+	claim, job := relayJobForChat(t, database, organization, registration, integration)
+	if err := database.EnqueueAgentToolJob(t.Context(), organization, claim.ID, claim.LeaseToken, job); err != nil {
+		t.Fatalf("enqueueing execution-owned Relay work: %v", err)
+	}
+	return job.ID
+}
+
+func relayJobForChat(
+	t *testing.T, database *storage.Database, organization, registration, integration uuid.UUID,
+) (storage.AgentExecution, storage.RelayJob) {
+	t.Helper()
+
+	ctx := t.Context()
+	chat := openConversation(t, database, organization, "read a Relay-backed workload")
+	queued, err := database.AdmitAgentChat(ctx, ownerOf(t, organization), organization, chat.ID, uuid.New(),
+		conversation.NewMessage{Text: "Read the checkout Deployment."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := database.ClaimAgentExecution(ctx, organization, queued.ID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
 	job := storage.RelayJob{
 		ID:                uuid.New(),
+		ToolRunID:         beginRelayToolRun(t, database, organization, claim, integration),
 		IntegrationID:     integration,
 		RegistrationID:    registration,
 		CapabilityID:      "kubernetes.workload.runtime",
 		CapabilityVersion: 1,
 		Arguments:         []byte("arguments"),
 	}
-	err := database.EnqueueVerifiedJob(context.Background(), organization, job)
-	if err != nil {
-		t.Fatalf("enqueueing verified work: %v", err)
-	}
-	return job.ID
+	return claim, job
 }
 
+func beginRelayToolRun(
+	t *testing.T, database *storage.Database, organization uuid.UUID, claim storage.AgentExecution, integration uuid.UUID,
+) uuid.UUID {
+	t.Helper()
+	now := time.Now()
+	run, err := database.BeginAgentToolRun(t.Context(), organization, claim, investigation.ToolRun{
+		IntegrationID: integration,
+		Tool:          "kubernetes_workload_runtime",
+		WindowFrom:    now.Add(-time.Hour),
+		WindowUntil:   now,
+		StartedAt:     now,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
 func enrolledRelay(
 	t *testing.T, database *storage.Database, organization uuid.UUID,
 ) uuid.UUID {
