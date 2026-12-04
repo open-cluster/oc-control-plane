@@ -42,12 +42,10 @@ type Options struct {
 	Version           string
 	OnListen          func(net.Addr)
 	PrepareExecution  agent.PrepareExecution
-	ExecutionWake     <-chan struct{}
 	Model             model.ChatModel
 	ModelBaseURL      string
 	InventoryInterval time.Duration
 	SlackAPIURL       string
-	GitHubAPIURL      string
 }
 
 func Run(
@@ -93,7 +91,7 @@ func Run(
 		return fmt.Errorf("checking database schema: %w", err)
 	}
 
-	gitHubClient := github.NewClient(options.GitHubAPIURL)
+	gitHubClient := github.NewClient("")
 	var gitHubApp *github.App
 	if len(cfg.GitHubAppPrivateKey) > 0 {
 		gitHubApp, err = github.NewApp(cfg.GitHubAppID, cfg.GitHubAppPrivateKey, gitHubClient)
@@ -156,8 +154,7 @@ func Run(
 		sealer:            sealer,
 		prepareExecution:  prepare,
 		chatModel:         chatModel,
-		executionWake:     options.ExecutionWake,
-		slackWake:         make(chan struct{}, 1),
+		executionWake:     make(chan struct{}, 1),
 		onListen:          options.OnListen,
 		inventoryInterval: inventoryInterval(options.InventoryInterval),
 		slackClient:       slackClient,
@@ -181,13 +178,8 @@ type assembled struct {
 	sealer            seal.Sealer
 	prepareExecution  agent.PrepareExecution
 	chatModel         model.ChatModel
-	executionWake     <-chan struct{}
-	slackWake         chan struct{}
+	executionWake     chan struct{}
 	onListen          func(net.Addr)
 	inventoryInterval time.Duration
 	slackClient       *slack.Client
-}
-
-func (p assembled) agentAvailable() bool {
-	return p.prepareExecution != nil
 }

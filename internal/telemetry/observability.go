@@ -34,7 +34,6 @@ type Options struct {
 
 type Telemetry struct {
 	Logger         *slog.Logger
-	Tracer         trace.Tracer
 	MetricsHandler http.Handler
 
 	shutdowns    []func(context.Context) error
@@ -68,7 +67,6 @@ func Start(ctx context.Context, options Options) (*Telemetry, error) {
 		return nil, err
 	}
 	otel.SetTracerProvider(tracerProvider)
-	telemetry.Tracer = tracerProvider.Tracer(options.ServiceName)
 	telemetry.shutdowns = append(telemetry.shutdowns, tracerProvider.Shutdown)
 
 	registry := prometheus.NewRegistry()

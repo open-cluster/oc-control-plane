@@ -19,7 +19,6 @@ type Workers struct {
 	Logger      *slog.Logger
 	Count       int
 	Wake        <-chan struct{}
-	SlackWake   <-chan struct{}
 	ModelSecret string
 }
 
@@ -52,7 +51,7 @@ func (w Workers) Run(ctx context.Context) {
 	var running sync.WaitGroup
 	for range max(1, w.Count) {
 		running.Go(func() {
-			runExecutionWorker(ctx, w.Database, w.Wake, w.SlackWake, w.Prepare, w.Logger, suggestTitle, w.ModelSecret)
+			runExecutionWorker(ctx, w.Database, w.Wake, w.Prepare, w.Logger, suggestTitle, w.ModelSecret)
 		})
 	}
 	running.Wait()
