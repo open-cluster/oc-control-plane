@@ -31,6 +31,9 @@ func (e RelayExecutor) Execute(ctx context.Context, request integrations.ToolReq
 	if request.Integration.RelayID == uuid.Nil {
 		return integrations.ToolResult{}, errors.New("the Integration has no Relay binding")
 	}
+	if request.ExecutionID == uuid.Nil || request.ExecutionLeaseToken == uuid.Nil || request.ToolRunID == uuid.Nil {
+		return integrations.ToolResult{}, storage.ErrJobRefused
+	}
 	encoded, err := proto.Marshal(arguments)
 	if err != nil {
 		return integrations.ToolResult{}, fmt.Errorf("encoding Relay Capability arguments: %w", err)
@@ -40,17 +43,12 @@ func (e RelayExecutor) Execute(ctx context.Context, request integrations.ToolReq
 	}
 	jobID := uuid.New()
 	job := storage.RelayJob{
-		ID: jobID, InvestigationID: request.InvestigationID,
+		ID:            jobID,
 		ToolRunID:     request.ToolRunID,
 		IntegrationID: request.Integration.ID, RegistrationID: request.Integration.RelayID,
 		CapabilityID: id, CapabilityVersion: capability.SchemaVersion1, Arguments: encoded,
 	}
-	if request.ExecutionID != uuid.Nil || request.ToolRunID != uuid.Nil || request.ExecutionLeaseToken != uuid.Nil {
-		err = e.Database.EnqueueAgentToolJob(ctx, organization, request.ExecutionID, request.ExecutionLeaseToken, job)
-	} else {
-		err = e.Database.EnqueueVerifiedJob(ctx, organization, job)
-	}
-	if err != nil {
+	if err = e.Database.EnqueueAgentToolJob(ctx, organization, request.ExecutionID, request.ExecutionLeaseToken, job); err != nil {
 		return integrations.ToolResult{}, err
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)

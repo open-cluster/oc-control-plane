@@ -62,38 +62,14 @@ func TestKubernetesWorkloadToolRunsAcrossTheComposedRelayAndDatabase(t *testing.
 	principal := ownerOf(t, organization)
 	chatRead := func() (storage.AgentExecution, integrations.ToolRequest) {
 		t.Helper()
-		chat, createErr := database.OpenConversation(ctx, principal, organization, conversation.NewConversation{
-			Source: conversation.SourceWeb, Title: "checkout",
-		})
-		if createErr != nil {
-			t.Fatal(createErr)
-		}
-		accepted, admitErr := database.AdmitAgentChat(ctx, principal, organization, chat.ID, uuid.New(),
-			conversation.NewMessage{Text: "Read the checkout workload."})
-		if admitErr != nil {
-			t.Fatal(admitErr)
-		}
-		claim, claimErr := database.ClaimAgentExecution(ctx, organization, accepted.ID, time.Minute)
-		if claimErr != nil {
-			t.Fatal(claimErr)
-		}
-		request := integrations.ToolRequest{
+		return beginRelayRead(t, ctx, database, organization, tool, integrations.ToolRequest{
 			Integration: integration,
 			Arguments: map[string]any{
 				"namespace": "shop", "workloadKind": "Deployment", "workloadName": "checkout",
 				"maxPods": float64(3),
 			},
 			WindowFrom: time.Now().Add(-time.Hour), WindowUntil: time.Now(),
-			ExecutionID: claim.ID, ExecutionLeaseToken: claim.LeaseToken,
-		}
-		request.ToolRunID, admitErr = database.BeginAgentToolRun(ctx, organization, claim, investigation.ToolRun{
-			IntegrationID: integration.ID, Tool: tool.Name, Arguments: request.Arguments,
-			WindowFrom: request.WindowFrom, WindowUntil: request.WindowUntil, StartedAt: time.Now(),
-		}, nil)
-		if admitErr != nil {
-			t.Fatal(admitErr)
-		}
-		return claim, request
+		})
 	}
 	type answer struct {
 		result integrations.ToolResult
@@ -254,18 +230,13 @@ func TestKubernetesWorkloadToolRunsAcrossTheComposedRelayAndDatabase(t *testing.
 	case <-ctx.Done():
 		t.Fatalf("the second Tool did not return: %v", ctx.Err())
 	}
+	_, revokedRequest := chatRead()
 	if _, err = pool.Exec(context.Background(), `
 		UPDATE integration SET verification_grants = '{}'
 		 WHERE org_id = $1 AND integration_id = $2`, organization.String(), integration.ID); err != nil {
 		t.Fatalf("revoking the Integration's verified read: %v", err)
 	}
-	_, err = kubernetes.Definition(kubernetes.RelayExecutor{Database: database}).
-		Tools[0].Run(ctx, integrations.ToolRequest{
-		Integration: integration,
-		Arguments: map[string]any{
-			"namespace": "shop", "workloadKind": "Deployment", "workloadName": "checkout",
-		},
-	})
+	_, err = tool.Run(ctx, revokedRequest)
 	if !errors.Is(err, storage.ErrJobRefused) {
 		t.Fatalf("a stale Tool offer executed after its verified grant was revoked: %v", err)
 	}
@@ -363,12 +334,13 @@ func TestKubernetesEventAndLogToolsRunAcrossTheComposedRelayAndDatabase(t *testi
 				err    error
 			}
 			completed := make(chan completedRead, 1)
+			tool := kubernetes.Definition(kubernetes.RelayExecutor{Database: database}).Tools[testCase.index]
+			_, request := beginRelayRead(t, ctx, database, organization, tool, integrations.ToolRequest{
+				Integration: integration, Arguments: testCase.arguments,
+				WindowFrom: until.Add(-time.Hour), WindowUntil: until,
+			})
 			go func() {
-				result, readErr := kubernetes.Definition(kubernetes.RelayExecutor{Database: database}).
-					Tools[testCase.index].Run(ctx, integrations.ToolRequest{
-					Integration: integration, Arguments: testCase.arguments,
-					WindowFrom: until.Add(-time.Hour), WindowUntil: until,
-				})
+				result, readErr := tool.Run(ctx, request)
 				completed <- completedRead{result: result, err: readErr}
 			}()
 			select {
@@ -400,4 +372,40 @@ func TestKubernetesEventAndLogToolsRunAcrossTheComposedRelayAndDatabase(t *testi
 			}
 		})
 	}
+}
+
+func beginRelayRead(t *testing.T, ctx context.Context, database *storage.Database, organization uuid.UUID,
+	tool integrations.Tool, request integrations.ToolRequest,
+) (storage.AgentExecution, integrations.ToolRequest) {
+	t.Helper()
+	principal := ownerOf(t, organization)
+	chat, err := database.OpenConversation(ctx, principal, organization, conversation.NewConversation{
+		Source: conversation.SourceWeb, Title: "checkout",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := database.AdmitAgentChat(ctx, principal, organization, chat.ID, uuid.New(),
+		conversation.NewMessage{Text: "Read the checkout workload."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := database.ClaimAgentExecution(ctx, organization, accepted.ID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ExecutionID = claim.ID
+	request.ExecutionLeaseToken = claim.LeaseToken
+	request.ToolRunID, err = database.BeginAgentToolRun(ctx, organization, claim, investigation.ToolRun{
+		IntegrationID: request.Integration.ID,
+		Tool:          tool.Name,
+		Arguments:     request.Arguments,
+		WindowFrom:    request.WindowFrom,
+		WindowUntil:   request.WindowUntil,
+		StartedAt:     time.Now(),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return claim, request
 }

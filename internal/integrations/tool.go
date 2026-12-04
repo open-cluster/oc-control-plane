@@ -32,7 +32,6 @@ type ToolRequest struct {
 	ExecutionID         uuid.UUID
 	ExecutionLeaseToken uuid.UUID `json:"-"`
 	ToolRunID           uuid.UUID
-	InvestigationID     uuid.UUID
 	Integration         Integration
 	Credential          string
 	Arguments           map[string]any
