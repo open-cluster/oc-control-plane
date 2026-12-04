@@ -23,8 +23,8 @@ server:
   publicURL: ""
 
 model:
-  provider: anthropic
-  name: claude-sonnet-5
+  provider: ""
+  name: ""
   maxOutputTokens:
 
 service:

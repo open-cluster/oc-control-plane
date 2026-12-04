@@ -11,11 +11,14 @@ description: "Deploy the control plane on Kubernetes with existing Secrets, prob
 
 ## Prerequisites
 
-You need Kubernetes, Helm 3, a reachable PostgreSQL database, outbound HTTPS access to
-the selected model provider, and two Secrets:
+You need Kubernetes, Helm 3, a reachable PostgreSQL database, and two Secrets.
 
-- `opencluster-database` with key `postgres-dsn`.
-- `opencluster-credentials` with keys `sealing-key` and `model-key`.
+- `opencluster-database` holds `postgres-dsn`.
+- `opencluster-credentials` holds `sealing-key`.
+
+To enable model generation, set both `model.provider` and `model.name`, add the
+credential as `model-key` in `opencluster-credentials`, and allow outbound HTTPS to
+the selected provider.
 
 The encryption key must be exactly 32 bytes. Do not put credentials in Helm values or
 command history. Initial signup uses private deployment access rather than an administrator
@@ -39,7 +42,7 @@ image:
 server:
   publicURL: http://localhost:8081
 model:
-  provider: anthropic
+  provider: PROVIDER
   name: MODEL_ID
 database:
   existingSecret: opencluster-database

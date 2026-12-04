@@ -112,8 +112,31 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 	if !strings.Contains(string(output), "httpGet:") {
 		t.Fatal("Helm must retain HTTP readiness and liveness probes")
 	}
+	if strings.Contains(string(output), "OC_AI_PROVIDER") || strings.Contains(string(output), "OC_AI_MODEL") ||
+		strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
+		t.Fatal("Helm must leave model generation disabled until an operator configures an exact provider and model")
+	}
 	if strings.Contains(string(output), "kind: Job") {
 		t.Fatal("a normal Helm deployment must not run migrations")
+	}
+
+	modelArgs := []string{"template", "opencluster", "deploy/helm/opencluster",
+		"--set", "server.publicURL=https://console.example.com",
+		"--set", "image.repository=registry.example.com/opencluster", "--set", "image.tag=v0.1.0",
+		"--set", "model.provider=openrouter"}
+	command = exec.Command("helm", modelArgs...)
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "model.name") {
+		t.Fatalf("Helm must require an exact model when a provider is set: %v: %s", err, output)
+	}
+
+	command = exec.Command("helm", append(modelArgs, "--set", "model.name=vendor/model")...)
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "vendor/model") ||
+		!strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
+		t.Fatalf("explicit model settings must configure generation: %v: %s", err, output)
 	}
 
 	command = exec.Command("helm", "template", "opencluster", "deploy/helm/opencluster",

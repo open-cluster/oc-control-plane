@@ -17,8 +17,8 @@ Set `OC_*` environment variables to override the built-in defaults.
 export OC_DATABASE_DSN_FILE=/run/secrets/postgres_dsn
 export OC_ENCRYPTION_KEY_FILE=/run/secrets/sealing_key
 export OC_PUBLIC_URL=http://localhost:8081
-export OC_AI_PROVIDER=anthropic
-export OC_AI_MODEL=claude-sonnet-5
+export OC_AI_PROVIDER='<anthropic-or-openrouter>'
+export OC_AI_MODEL='<MODEL_ID>'
 export OC_AI_API_KEY_FILE=/run/secrets/model_key
 controlplane
 ```

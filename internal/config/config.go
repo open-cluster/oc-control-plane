@@ -282,8 +282,7 @@ func modelConfiguration(lookup func(string) (string, bool), cfg *Config) error {
 		return nil
 	}
 	if cfg.ModelName == "" {
-		return fmt.Errorf("%s is required when %s is set: a constructed model identifier "+
-			"is a 404 at best", EnvModelName, EnvModelProvider)
+		return fmt.Errorf("%s must be set to an exact model identifier when %s is set", EnvModelName, EnvModelProvider)
 	}
 	if key == "" && cfg.ModelProvider != "ollama" {
 		return fmt.Errorf("%s or %s is required when %s is set",
