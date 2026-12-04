@@ -282,7 +282,7 @@ func startAlertAdmissionIntakeWithOptions(
 	plane := startControlPlaneRunning(t, func(cfg *config.Config) {
 		cfg.MaxPendingInvestigations = maximum
 		if options.Model != nil {
-			cfg.InvestigationWorkers = 1
+			cfg.ExecutionWorkers = 1
 		}
 		dsn = cfg.DatabaseDSN
 	}, options)

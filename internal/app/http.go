@@ -66,19 +66,19 @@ func apiRouter(process assembled) (http.Handler, error) {
 		PublicURL:        cfg.PublicURL,
 	}
 	protected, err := api.Handlers{
-		Database:                process.database,
-		Logger:                  process.logger,
-		Identity:                identities,
-		Origin:                  cfg.PublicURL,
-		Catalog:                 process.catalog,
-		WebhookTypes:            webhookTypes(webhookAdapters()),
-		Sealer:                  process.sealer,
-		AgentAvailable:          process.agentAvailable(),
-		PostmortemDraft:         agent.PostmortemDraft(process.chatModel, cfg.ModelAPIKey),
-		StreamContext:           process.streamContext,
-		InvestigationWindowLead: defaultInvestigationWindowLead,
-		MaxWaitingTurns:         cfg.MaxPendingInvestigations,
-		PublicURL:               cfg.PublicURL,
+		Database:                 process.database,
+		Logger:                   process.logger,
+		Identity:                 identities,
+		Origin:                   cfg.PublicURL,
+		Catalog:                  process.catalog,
+		WebhookTypes:             webhookTypes(webhookAdapters()),
+		Sealer:                   process.sealer,
+		AgentAvailable:           process.agentAvailable(),
+		PostmortemDraft:          agent.PostmortemDraft(process.chatModel, cfg.ModelAPIKey),
+		StreamContext:            process.streamContext,
+		InvestigationWindowLead:  defaultInvestigationWindowLead,
+		MaxPendingInvestigations: cfg.MaxPendingInvestigations,
+		PublicURL:                cfg.PublicURL,
 	}.Router()
 	if err != nil {
 		return nil, fmt.Errorf("assembling the API surface: %w", err)

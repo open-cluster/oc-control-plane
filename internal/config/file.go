@@ -116,11 +116,6 @@ func (document fileConfiguration) environment(directory string) map[string]strin
 		}
 		values[key] = path
 	}
-	integer := func(key string, value *int) {
-		if value != nil {
-			values[key] = strconv.Itoa(*value)
-		}
-	}
 
 	set(EnvHTTPAddress, document.Server.Address)
 	set(EnvPublicURL, document.Server.PublicURL)
@@ -135,9 +130,6 @@ func (document fileConfiguration) environment(directory string) map[string]strin
 	if document.AI.MaxOutputTokens != nil {
 		values[EnvModelMaxOutputTokens] = strconv.FormatInt(*document.AI.MaxOutputTokens, 10)
 	}
-	integer(EnvInvestigationWorkers, document.Investigations.Workers)
-	integer(EnvInvestigationMaxPendingPerOrganization,
-		document.Investigations.MaxPendingPerOrganization)
 	set(EnvGitHubClientID, document.GitHub.ClientID)
 	secretFile(EnvGitHubClientSecretFile, document.GitHub.ClientSecretFile)
 	set(EnvGitHubAppID, document.GitHub.AppID)

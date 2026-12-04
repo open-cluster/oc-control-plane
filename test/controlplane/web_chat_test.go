@@ -544,7 +544,7 @@ func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *te
 			address = freeAddress(t)
 			restarted := startControlPlaneRunning(t, func(cfg *config.Config) {
 				cfg.DatabaseDSN = dsn
-				cfg.InvestigationWorkers = 1
+				cfg.ExecutionWorkers = 1
 				cfg.HTTPListenAddress = address
 			}, app.Options{Model: model})
 			restarted.sessionCookie = initial.sessionCookie
@@ -699,7 +699,7 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 		listen := freeAddress(t)
 		process := startControlPlaneRunning(t, func(cfg *config.Config) {
 			cfg.DatabaseDSN, cfg.HTTPListenAddress = plane.dsn, listen
-			cfg.InvestigationWorkers = 1
+			cfg.ExecutionWorkers = 1
 		}, options)
 		process.sessionCookie = plane.sessionCookie
 		return &integrationPlane{controlPlane: process, api: listen, dsn: plane.dsn}

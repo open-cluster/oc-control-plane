@@ -27,11 +27,6 @@ model:
   name: claude-sonnet-5
   maxOutputTokens:
 
-investigation:
-  workers: 8
-  maxPendingPerOrganization: 100
-
-
 service:
   type: ClusterIP
   httpPort: 8081

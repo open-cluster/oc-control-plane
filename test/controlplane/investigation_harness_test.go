@@ -87,7 +87,7 @@ func agentPlane(t *testing.T, agent model.ChatModel) (*integrationPlane, *vendor
 	plane := startControlPlaneRunning(t, func(cfg *config.Config) {
 		dsn = cfg.DatabaseDSN
 		cfg.HTTPListenAddress = apiAddress
-		cfg.InvestigationWorkers = 1
+		cfg.ExecutionWorkers = 1
 		cfg.MaxPendingInvestigations = 1
 	}, app.Options{Model: agent, SlackAPIURL: vendor.URL})
 	return &integrationPlane{controlPlane: plane, api: apiAddress, intake: apiAddress, dsn: dsn}, vendor
