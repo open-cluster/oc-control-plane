@@ -20,7 +20,6 @@ var SupportedEnvironmentKeys = []string{
 	EnvDatabaseDSN,
 	EnvDatabaseDSNFile,
 
-	EnvConfigFile,
 	EnvHTTPAddress,
 	EnvPublicURL,
 	EnvLogLevel,
@@ -63,7 +62,6 @@ const (
 	EnvGitHubClientSecretFile = "OC_GITHUB_CLIENT_SECRET_FILE"
 	EnvDatabaseDSN            = "OC_DATABASE_DSN"
 	EnvDatabaseDSNFile        = "OC_DATABASE_DSN_FILE"
-	EnvConfigFile             = "OC_CONFIG_FILE"
 	EnvHTTPAddress            = "OC_SERVER_ADDRESS"
 	EnvPublicURL              = "OC_PUBLIC_URL"
 	EnvLogLevel               = "OC_LOG_LEVEL"
@@ -130,11 +128,6 @@ type Config struct {
 }
 
 func Load(lookup func(string) (string, bool)) (Config, error) {
-	effective, err := effectiveLookup(lookup)
-	if err != nil {
-		return Config{}, err
-	}
-	lookup = effective
 	cfg := Config{
 		HTTPListenAddress:        ":8081",
 		ExecutionWorkers:         defaultExecutionWorkers,
@@ -149,10 +142,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if raw, ok := lookup(EnvHTTPAddress); ok && strings.TrimSpace(raw) != "" {
 		cfg.HTTPListenAddress = strings.TrimSpace(raw)
 	}
-	if err = validateHostPort(cfg.HTTPListenAddress); err != nil {
+	if err := validateHostPort(cfg.HTTPListenAddress); err != nil {
 		return Config{}, fmt.Errorf("%s must be a host:port listen address: %w", EnvHTTPAddress, err)
 	}
-	if cfg.DatabaseDSN, err = databaseDSN(lookup); err != nil {
+	var err error
+	if cfg.DatabaseDSN, err = LoadDatabase(lookup); err != nil {
 		return Config{}, err
 	}
 	if cfg.OTLPEndpoint, err = optionalHostPort(lookup, EnvOTLPEndpoint); err != nil {

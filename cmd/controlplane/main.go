@@ -34,7 +34,7 @@ func start() error {
 		return recoverLocalPassword(ctx, os.Args[2:], os.Stdin, os.Stderr, os.LookupEnv)
 	}
 	if len(os.Args) > 1 {
-		return errors.New("startup accepts no service arguments; use OC_CONFIG_FILE or OC_* environment variables")
+		return errors.New("startup accepts no service arguments; use OC_* environment variables")
 	}
 
 	cfg, err := config.Load(os.LookupEnv)
