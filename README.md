@@ -37,6 +37,7 @@ Editors and Admins can inspect retained bounded observations for Investigations 
 web Conversations. Tool Run metadata is available separately in execution snapshots.
 
 > OpenCluster is pre-release software. APIs and storage may change before the first stable release.
+> Live model qualification for OSS v0.1 is tracked in [#230](https://github.com/open-cluster/oc-control-plane/issues/230).
 
 ## How it works
 

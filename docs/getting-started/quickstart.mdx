@@ -9,7 +9,7 @@ The open-source control plane provides an API but does not include a browser con
 
 ## 1. Start the control plane
 
-Deploy OpenCluster using [Docker Compose](/self-hosting/docker-compose) or [Helm](/self-hosting/helm). Configure PostgreSQL, the encryption key, and the public browser origin. Configure an AI model provider before sending Chat messages or starting Investigations.
+Deploy OpenCluster using [Docker Compose](/self-hosting/docker-compose) or [Helm](/self-hosting/helm). Compose can provision bundled PostgreSQL credentials and an encryption key. Helm uses Secrets you provide. Set the public browser origin before exposing the deployment, and configure an AI model provider before sending Chat messages or starting Investigations.
 
 Keep a new deployment **private until the first Admin account has been created**. Anyone who can reach the initialization endpoint while the database is empty can claim that account.
 
