@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
@@ -439,27 +442,55 @@ func enqueue(
 		kubernetesIntegration(t, database, organization, registration))
 }
 
-func enqueueThrough(
-	t *testing.T, database *storage.Database,
+func enqueueThrough(t *testing.T, database *storage.Database,
 	organization uuid.UUID, registration, integration uuid.UUID,
 ) uuid.UUID {
 	t.Helper()
 
+	ctx := t.Context()
+	chat := openConversation(t, database, organization, "read a Relay-backed workload")
+	queued, err := database.AdmitAgentChat(ctx, ownerOf(t, organization), organization, chat.ID, uuid.New(),
+		conversation.NewMessage{Text: "Read the checkout Deployment."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := database.ClaimAgentExecution(ctx, organization, queued.ID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
 	job := storage.RelayJob{
 		ID:                uuid.New(),
+		ToolRunID:         beginRelayToolRun(t, database, organization, claim, integration),
 		IntegrationID:     integration,
 		RegistrationID:    registration,
 		CapabilityID:      "kubernetes.workload.runtime",
 		CapabilityVersion: 1,
 		Arguments:         []byte("arguments"),
 	}
-	err := database.EnqueueVerifiedJob(context.Background(), organization, job)
+	err = database.EnqueueAgentToolJob(ctx, organization, claim.ID, claim.LeaseToken, job)
 	if err != nil {
-		t.Fatalf("enqueueing verified work: %v", err)
+		t.Fatalf("enqueueing execution-owned Relay work: %v", err)
 	}
 	return job.ID
 }
 
+func beginRelayToolRun(
+	t *testing.T, database *storage.Database, organization uuid.UUID, claim storage.AgentExecution, integration uuid.UUID,
+) uuid.UUID {
+	t.Helper()
+	now := time.Now()
+	run, err := database.BeginAgentToolRun(t.Context(), organization, claim, investigation.ToolRun{
+		IntegrationID: integration,
+		Tool:          "kubernetes_workload_runtime",
+		WindowFrom:    now.Add(-time.Hour),
+		WindowUntil:   now,
+		StartedAt:     now,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
 func enrolledRelay(
 	t *testing.T, database *storage.Database, organization uuid.UUID,
 ) uuid.UUID {
