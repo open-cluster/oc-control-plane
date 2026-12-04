@@ -47,7 +47,7 @@ jobs:
 
           key_checksum=$(sha256sum .secrets/bundled/encryption-key)
           compose restart control-plane
-          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 "$origin/readyz" >/dev/null
+          curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 "$origin/readyz" >/dev/null
           printf '{"email":"compose@example.test","password":"%s"}' "$password" > .secrets/sign-in.json
           curl --fail --silent --show-error -H "Origin: $origin" -H 'Content-Type: application/json' \
             --data-binary @.secrets/sign-in.json -o /dev/null "$origin/api/v1/auth/local/sign-in"
