@@ -49,6 +49,9 @@ sessions and requires sign-in again. An Admin cannot replace another User's
 password through the Membership API. OIDC Users manage credentials through
 their identity provider.
 
+Before upgrading an OIDC deployment, check its issuer's signing keys. RSA keys
+must be 4096 bits or fewer for OpenCluster to verify the sign-in token.
+
 Deployment operators can recover an existing enabled local account using its User UUID:
 
 ```sh
