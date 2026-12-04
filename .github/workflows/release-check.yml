@@ -9,6 +9,61 @@ permissions:
   contents: read
 
 jobs:
+  compose-install-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the documented Compose install and restart
+        shell: bash
+        run: |
+          set -eu
+          export COMPOSE_PROJECT_NAME="ocverify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          umask 077
+          mkdir .secrets
+          openssl rand -hex 32 > .secrets/model-key
+          sh deploy/compose/prepare.sh anthropic fixture-unused
+
+          compose() { docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml "$@"; }
+          trap 'compose down --volumes --remove-orphans >/dev/null' EXIT
+          compose run --build --rm migration
+          compose up -d --no-build --wait --wait-timeout 120
+          origin=http://localhost:8081
+          curl --fail --silent --show-error "$origin/readyz" >/dev/null
+
+          id=$(compose ps -q control-plane)
+          expected_user="$(id -u):$(id -g)"
+          test "$(docker inspect -f '{{.Config.User}}' "$id")" = "$expected_user"
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" = true
+          test "$(id -u)" -ne 0
+
+          password=$(openssl rand -hex 24)
+          printf '{"organizationName":"Compose fixture","email":"compose@example.test","password":"%s"}' "$password" > .secrets/setup.json
+          curl --fail --silent --show-error -H "Origin: $origin" -H 'Content-Type: application/json' \
+            --data-binary @.secrets/setup.json -D .secrets/headers -o /dev/null "$origin/api/v1/auth/local/bootstrap"
+          grep -qi '^Set-Cookie: __Host-OC-SESSIONID=.*Secure.*HttpOnly\|^Set-Cookie: __Host-OC-SESSIONID=.*HttpOnly.*Secure' .secrets/headers
+          echo 'Official Compose recipe initialized PostgreSQL, started the non-root read-only API, and created the private Admin.'
+
+          key_checksum=$(sha256sum .secrets/bundled/encryption-key)
+          compose restart control-plane
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 "$origin/readyz" >/dev/null
+          printf '{"email":"compose@example.test","password":"%s"}' "$password" > .secrets/sign-in.json
+          curl --fail --silent --show-error -H "Origin: $origin" -H 'Content-Type: application/json' \
+            --data-binary @.secrets/sign-in.json -o /dev/null "$origin/api/v1/auth/local/sign-in"
+          test "$(sha256sum .secrets/bundled/encryption-key)" = "$key_checksum"
+          mv .secrets/bundled .secrets/original-bundle
+          if sh deploy/compose/prepare.sh anthropic fixture-unused > .secrets/recovery 2>&1; then
+            echo 'Expected preparation to refuse an existing database with a missing bundle.'
+            exit 1
+          fi
+          grep -q 'existing PostgreSQL volume' .secrets/recovery
+          test ! -e .secrets/bundled
+          mv .secrets/original-bundle .secrets/bundled
+          sh deploy/compose/prepare.sh anthropic fixture-unused
+          test "$(sha256sum .secrets/bundled/encryption-key)" = "$key_checksum"
+          echo 'Restart retained authentication and the original key. Preparation rejected a missing bundle on the existing Docker volume.'
+
   verify:
     runs-on: ubuntu-latest
     steps:
