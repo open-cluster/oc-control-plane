@@ -173,17 +173,20 @@ func TestRetainedInvestigationCancellationStopsPendingAndExecutingRelayJobs(t *t
 	database, organization := migratedDatabase(t)
 	registration := enrolledRelay(t, database, organization)
 	integration := kubernetesIntegration(t, database, organization, registration)
-	conversation := openConversation(t, database, organization, "cancel cluster work")
-	say(t, database, organization, conversation.ID, "stop the active reads")
-	turn, opened, err := openTurnForTest(database, context.Background(), organization,
-		conversation.ID, turnWindowLead)
-	if err != nil || !opened {
-		t.Fatalf("opening the investigation: opened=%v error=%v", opened, err)
-	}
-
 	pool, err := poolForTest(database, organization)
 	if err != nil {
 		t.Fatal(err)
+	}
+	investigationID := uuid.New()
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO investigation (org_id, investigation_id, subject, window_from, window_until, status)
+		VALUES ($1, $2, 'cancel retained cluster work', now() - interval '1 hour', now(), $3)`,
+		organization, investigationID, int16(investigation.StatusRunning)); err != nil {
+		t.Fatalf("seeding an Investigation without an execution: %v", err)
+	}
+	retained, err := database.Investigation(t.Context(), organization, investigationID)
+	if err != nil || retained.ExecutionID != uuid.Nil || retained.Status != investigation.StatusRunning {
+		t.Fatalf("retained Investigation must be running without an execution: %+v, %v", retained, err)
 	}
 	newJob := func() uuid.UUID {
 		t.Helper()
@@ -192,7 +195,7 @@ func TestRetainedInvestigationCancellationStopsPendingAndExecutingRelayJobs(t *t
 			INSERT INTO relay_job (org_id, job_id, investigation_id, integration_id, registration_id,
 			                      capability_id, capability_version, arguments)
 			VALUES ($1, $2, $3, $4, $5, 'kubernetes.workload.runtime', 1, $6)`,
-			organization, id, turn.ID, integration, registration, []byte("bounded")); err != nil {
+			organization, id, investigationID, integration, registration, []byte("bounded")); err != nil {
 			t.Fatalf("seeding retained Investigation-owned Relay work: %v", err)
 		}
 		return id
@@ -203,7 +206,7 @@ func TestRetainedInvestigationCancellationStopsPendingAndExecutingRelayJobs(t *t
 	pending := newJob()
 
 	if _, err = database.CancelInvestigation(context.Background(), ownerOf(t, organization),
-		organization, turn.ID); err != nil {
+		organization, investigationID); err != nil {
 		t.Fatalf("cancelling investigation-owned Relay work: %v", err)
 	}
 	for _, scenario := range []struct {

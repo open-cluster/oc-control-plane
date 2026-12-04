@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -44,7 +45,7 @@ var ErrJobRefused = errors.New("job refused")
 func (p *Database) EnqueueAgentToolJob(
 	ctx context.Context, org, executionID, leaseToken uuid.UUID, job RelayJob,
 ) error {
-	if job.ToolRunID == uuid.Nil {
+	if job.ToolRunID == uuid.Nil || job.CapabilityVersion > math.MaxInt32 {
 		return ErrJobRefused
 	}
 	pool, err := p.poolAfterOrganizationValidation(org)

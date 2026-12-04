@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -17,6 +18,26 @@ import (
 )
 
 const testOrganization = "11111111-1111-4111-8111-111111111111"
+
+func TestJob_RejectsACapabilityVersionOutsidePostgreSQLRange(t *testing.T) {
+	t.Parallel()
+	database, organization := migratedDatabase(t)
+	registration := enrolledRelay(t, database, organization)
+	integration := kubernetesIntegration(t, database, organization, registration)
+	execution, job := relayJobForChat(t, database, organization, registration, integration)
+	ctx := t.Context()
+	job.CapabilityVersion = math.MaxInt32 + 1
+	if err := database.EnqueueAgentToolJob(ctx, organization, execution.ID, execution.LeaseToken, job); !errors.Is(err, storage.ErrJobRefused) {
+		t.Fatalf("enqueueing a capability version outside the storage range returned %v", err)
+	}
+	job.CapabilityVersion = 1
+	if err := database.EnqueueAgentToolJob(ctx, organization, execution.ID, execution.LeaseToken, job); err != nil {
+		t.Fatalf("enqueueing a valid capability after the refusal: %v", err)
+	}
+	if jobs := claim(t, database, organization, registration, uuid.New()); len(jobs) != 1 || jobs[0].CapabilityVersion != 1 {
+		t.Fatalf("expected only the valid capability version, got %+v", jobs)
+	}
+}
 
 func TestJob_ClaimingLeasesTheWorkAndFencesIt(t *testing.T) {
 	t.Parallel()
@@ -447,6 +468,18 @@ func enqueueThrough(t *testing.T, database *storage.Database,
 ) uuid.UUID {
 	t.Helper()
 
+	claim, job := relayJobForChat(t, database, organization, registration, integration)
+	if err := database.EnqueueAgentToolJob(t.Context(), organization, claim.ID, claim.LeaseToken, job); err != nil {
+		t.Fatalf("enqueueing execution-owned Relay work: %v", err)
+	}
+	return job.ID
+}
+
+func relayJobForChat(
+	t *testing.T, database *storage.Database, organization, registration, integration uuid.UUID,
+) (storage.AgentExecution, storage.RelayJob) {
+	t.Helper()
+
 	ctx := t.Context()
 	chat := openConversation(t, database, organization, "read a Relay-backed workload")
 	queued, err := database.AdmitAgentChat(ctx, ownerOf(t, organization), organization, chat.ID, uuid.New(),
@@ -467,11 +500,7 @@ func enqueueThrough(t *testing.T, database *storage.Database,
 		CapabilityVersion: 1,
 		Arguments:         []byte("arguments"),
 	}
-	err = database.EnqueueAgentToolJob(ctx, organization, claim.ID, claim.LeaseToken, job)
-	if err != nil {
-		t.Fatalf("enqueueing execution-owned Relay work: %v", err)
-	}
-	return job.ID
+	return claim, job
 }
 
 func beginRelayToolRun(
