@@ -43,10 +43,13 @@ func (e RelayExecutor) Execute(ctx context.Context, request integrations.ToolReq
 	}
 	jobID := uuid.New()
 	job := storage.RelayJob{
-		ID:            jobID,
-		ToolRunID:     request.ToolRunID,
-		IntegrationID: request.Integration.ID, RegistrationID: request.Integration.RelayID,
-		CapabilityID: id, CapabilityVersion: capability.SchemaVersion1, Arguments: encoded,
+		ID:                jobID,
+		ToolRunID:         request.ToolRunID,
+		IntegrationID:     request.Integration.ID,
+		RegistrationID:    request.Integration.RelayID,
+		CapabilityID:      id,
+		CapabilityVersion: capability.SchemaVersion1,
+		Arguments:         encoded,
 	}
 	if err = e.Database.EnqueueAgentToolJob(ctx, organization, request.ExecutionID, request.ExecutionLeaseToken, job); err != nil {
 		return integrations.ToolResult{}, err
