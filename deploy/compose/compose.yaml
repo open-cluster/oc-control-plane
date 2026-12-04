@@ -22,19 +22,17 @@ services:
       context: ../..
       dockerfile: deploy/compose/Dockerfile
     environment:
-      OC_SERVER_ADDRESS: ":8081"
       OC_DATABASE_DSN_FILE: /run/secrets/postgres_dsn
       OC_ENCRYPTION_KEY_FILE: /run/secrets/sealing_key
       OC_AI_API_KEY_FILE: /run/secrets/model_key
-      OC_LOG_LEVEL: ${OPENCLUSTER_LOG_LEVEL:-info}
-      OC_PUBLIC_URL: ${OPENCLUSTER_PUBLIC_URL:-http://localhost:8081}
-      OC_AI_PROVIDER: ${OPENCLUSTER_AI_PROVIDER:-anthropic}
-      OC_AI_MODEL: ${OPENCLUSTER_AI_MODEL:?set the configured model identifier}
-      OC_AI_MAX_OUTPUT_SIZE: ${OPENCLUSTER_AI_MAX_OUTPUT_SIZE:-}
-      OC_INVESTIGATION_WORKERS: ${OPENCLUSTER_INVESTIGATION_WORKERS:-8}
-      OC_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION: ${OPENCLUSTER_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION:-100}
-      OC_RELAY_ADDRESS: ${OPENCLUSTER_RELAY_ADDRESS:-}
-      OC_RELAY_SPKI_PINS: ${OPENCLUSTER_RELAY_SPKI_PINS:-}
+      OC_LOG_LEVEL: ${OC_LOG_LEVEL:-}
+      OC_OTLP_ENDPOINT: ${OC_OTLP_ENDPOINT:-}
+      OC_PUBLIC_URL: ${OC_PUBLIC_URL:-http://localhost:8081}
+      OC_AI_PROVIDER: ${OC_AI_PROVIDER:?set the configured model provider}
+      OC_AI_MODEL: ${OC_AI_MODEL:?set the configured model identifier}
+      OC_AI_MAX_OUTPUT_SIZE: ${OC_AI_MAX_OUTPUT_SIZE:-}
+      OC_RELAY_ADDRESS: ${OC_RELAY_ADDRESS:-}
+      OC_RELAY_SPKI_PINS: ${OC_RELAY_SPKI_PINS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,13 +91,13 @@ services:
 
 secrets:
   postgres_password:
-    file: ${OPENCLUSTER_POSTGRES_PASSWORD_FILE:?set the PostgreSQL password file path}
+    file: ${OPENCLUSTER_POSTGRES_PASSWORD_FILE:-../../.secrets/bundled/postgres-password}
   postgres_dsn:
-    file: ${OPENCLUSTER_DATABASE_DSN_FILE:?set the PostgreSQL DSN file path}
+    file: ${OPENCLUSTER_DATABASE_DSN_FILE:-../../.secrets/bundled/postgres-dsn}
   sealing_key:
-    file: ${OPENCLUSTER_ENCRYPTION_KEY_FILE:?set the 32-byte encryption key file path}
+    file: ${OPENCLUSTER_ENCRYPTION_KEY_FILE:-../../.secrets/bundled/encryption-key}
   model_key:
-    file: ${OPENCLUSTER_AI_API_KEY_FILE:?set the AI API credential file path}
+    file: ${OPENCLUSTER_AI_API_KEY_FILE:-../../.secrets/model-key}
   relay_tls_certificate:
     file: ${OPENCLUSTER_RELAY_TLS_CERT_FILE:-./relay-cert.pem}
   relay_tls_key:

@@ -70,9 +70,9 @@ func TestLoadUsesSafeDefaultsAndTheEssentialOSSSurface(t *testing.T) {
 	if cfg.PublicURL != "http://localhost:8081" {
 		t.Fatalf("public URL default = %q", cfg.PublicURL)
 	}
-	if cfg.InvestigationWorkers != 8 || cfg.MaxPendingInvestigations != 100 {
+	if cfg.ExecutionWorkers != 8 || cfg.MaxPendingInvestigations != 100 {
 		t.Fatalf("investigation defaults = workers %d pending %d",
-			cfg.InvestigationWorkers, cfg.MaxPendingInvestigations)
+			cfg.ExecutionWorkers, cfg.MaxPendingInvestigations)
 	}
 	if cfg.ModelMaxOutputTokens != 0 {
 		t.Fatalf("model output limit override = %d", cfg.ModelMaxOutputTokens)
@@ -120,33 +120,31 @@ func TestLoadPublicBrowserOrigins(t *testing.T) {
 	}
 }
 
-func TestLoadEnvironmentOverridesYAMLAndKeepsPublicOriginIndependent(t *testing.T) {
+func TestRetiredConfigurationFileRequiresExplicitMigration(t *testing.T) {
 	values := essentialEnvironment(t)
-	values[EnvConfigFile] = secretFile(t, "server:\n  address: '127.0.0.1:9091'\n  publicURL: 'https://console.example.com'\nai:\n  apiKeyFile: 'missing-key'\n")
-	delete(values, EnvModelKeyFile)
-	values[EnvModelKey] = "environment-key"
-	cfg, err := Load(lookup(values))
-	if err != nil || cfg.HTTPListenAddress != "127.0.0.1:9091" || cfg.PublicURL != "https://console.example.com" || cfg.ModelAPIKey != "environment-key" {
-		t.Fatalf("YAML fallback or direct-secret override failed: %v", err)
-	}
-	values[EnvHTTPAddress] = "127.0.0.1:9092"
-	cfg, err = Load(lookup(values))
-	if err != nil || cfg.HTTPListenAddress != "127.0.0.1:9092" || cfg.PublicURL != "https://console.example.com" {
-		t.Fatalf("listener override changed the public origin: %v", err)
+	values["OC_CONFIG_FILE"] = secretFile(t, "server:\n  publicURL: https://console.example.com\n")
+
+	_, serviceErr := Load(lookup(values))
+	_, databaseErr := LoadDatabase(lookup(values))
+	for command, err := range map[string]error{"service": serviceErr, "database commands": databaseErr} {
+		if err == nil || !strings.Contains(err.Error(), "OC_CONFIG_FILE") ||
+			!strings.Contains(err.Error(), "environment") {
+			t.Errorf("%s must identify the YAML-to-environment migration: %v", command, err)
+		}
 	}
 }
 
-func TestLoadInvestigationLimitsFromEnvironment(t *testing.T) {
+func TestLoadUsesInternalExecutionLimits(t *testing.T) {
 	values := essentialEnvironment(t)
-	values[EnvInvestigationWorkers] = "3"
-	values[EnvInvestigationMaxPendingPerOrganization] = "40"
+	values["OC_INVESTIGATION_WORKERS"] = "3"
+	values["OC_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION"] = "40"
 	cfg, err := Load(lookup(values))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.InvestigationWorkers != 3 || cfg.MaxPendingInvestigations != 40 {
-		t.Fatalf("investigation limits = workers %d pending %d",
-			cfg.InvestigationWorkers, cfg.MaxPendingInvestigations)
+	if cfg.ExecutionWorkers != 8 || cfg.MaxPendingInvestigations != 100 {
+		t.Fatalf("unexpected worker and Investigation admission limits: %d, %d",
+			cfg.ExecutionWorkers, cfg.MaxPendingInvestigations)
 	}
 }
 
@@ -159,18 +157,6 @@ func TestLoadModelOutputLimitFromEnvironment(t *testing.T) {
 	}
 	if cfg.ModelMaxOutputTokens != 64_000 {
 		t.Fatalf("model output limit = %d", cfg.ModelMaxOutputTokens)
-	}
-}
-
-func TestLoadRejectsNonPositiveInvestigationLimits(t *testing.T) {
-	for _, key := range []string{EnvInvestigationWorkers, EnvInvestigationMaxPendingPerOrganization} {
-		t.Run(key, func(t *testing.T) {
-			values := essentialEnvironment(t)
-			values[key] = "0"
-			if _, err := Load(lookup(values)); err == nil || !strings.Contains(err.Error(), key) {
-				t.Fatalf("error = %v", err)
-			}
-		})
 	}
 }
 

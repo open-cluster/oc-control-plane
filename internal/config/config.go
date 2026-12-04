@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	defaultInvestigationWorkers                   = 8
+	defaultExecutionWorkers                       = 8
 	defaultInvestigationMaxPendingPerOrganization = 100
 )
 
@@ -20,7 +20,6 @@ var SupportedEnvironmentKeys = []string{
 	EnvDatabaseDSN,
 	EnvDatabaseDSNFile,
 
-	EnvConfigFile,
 	EnvHTTPAddress,
 	EnvPublicURL,
 	EnvLogLevel,
@@ -41,8 +40,6 @@ var SupportedEnvironmentKeys = []string{
 	EnvModelKey,
 	EnvModelKeyFile,
 	EnvModelMaxOutputTokens,
-	EnvInvestigationWorkers,
-	EnvInvestigationMaxPendingPerOrganization,
 
 	EnvSlackClientID,
 	EnvSlackClientSecret,
@@ -60,40 +57,37 @@ var SupportedEnvironmentKeys = []string{
 }
 
 const (
-	EnvGitHubClientID                         = "OC_GITHUB_CLIENT_ID"
-	EnvGitHubClientSecret                     = "OC_GITHUB_CLIENT_SECRET"
-	EnvGitHubClientSecretFile                 = "OC_GITHUB_CLIENT_SECRET_FILE"
-	EnvDatabaseDSN                            = "OC_DATABASE_DSN"
-	EnvDatabaseDSNFile                        = "OC_DATABASE_DSN_FILE"
-	EnvConfigFile                             = "OC_CONFIG_FILE"
-	EnvHTTPAddress                            = "OC_SERVER_ADDRESS"
-	EnvPublicURL                              = "OC_PUBLIC_URL"
-	EnvLogLevel                               = "OC_LOG_LEVEL"
-	EnvOTLPEndpoint                           = "OC_OTLP_ENDPOINT"
-	EnvSealingKey                             = "OC_ENCRYPTION_KEY"
-	EnvSealingKeyFile                         = "OC_ENCRYPTION_KEY_FILE"
-	EnvOIDCIssuer                             = "OC_OIDC_ISSUER"
-	EnvOIDCClientID                           = "OC_OIDC_CLIENT_ID"
-	EnvOIDCClientSecret                       = "OC_OIDC_CLIENT_SECRET"
-	EnvOIDCClientSecretFile                   = "OC_OIDC_CLIENT_SECRET_FILE"
-	EnvRelayAddress                           = "OC_RELAY_ADDRESS"
-	EnvRelaySPKIPins                          = "OC_RELAY_SPKI_PINS"
-	EnvModelProvider                          = "OC_AI_PROVIDER"
-	EnvModelName                              = "OC_AI_MODEL"
-	EnvModelKey                               = "OC_AI_API_KEY"
-	EnvModelKeyFile                           = "OC_AI_API_KEY_FILE"
-	EnvModelMaxOutputTokens                   = "OC_AI_MAX_OUTPUT_SIZE"
-	EnvInvestigationWorkers                   = "OC_INVESTIGATION_WORKERS"
-	EnvInvestigationMaxPendingPerOrganization = "OC_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION"
-	EnvSlackClientID                          = "OC_SLACK_CLIENT_ID"
-	EnvSlackClientSecret                      = "OC_SLACK_CLIENT_SECRET"
-	EnvSlackClientSecretFile                  = "OC_SLACK_CLIENT_SECRET_FILE"
-	EnvSlackSigningSecret                     = "OC_SLACK_SIGNING_SECRET"
-	EnvSlackSigningSecretFile                 = "OC_SLACK_SIGNING_SECRET_FILE"
-	EnvSlackInteractivity                     = "OC_SLACK_INTERACTIVITY"
-	EnvGitHubAppID                            = "OC_GITHUB_APP_ID"
-	EnvGitHubAppKey                           = "OC_GITHUB_APP_PRIVATE_KEY"
-	EnvGitHubAppKeyFile                       = "OC_GITHUB_APP_PRIVATE_KEY_FILE"
+	EnvGitHubClientID         = "OC_GITHUB_CLIENT_ID"
+	EnvGitHubClientSecret     = "OC_GITHUB_CLIENT_SECRET"
+	EnvGitHubClientSecretFile = "OC_GITHUB_CLIENT_SECRET_FILE"
+	EnvDatabaseDSN            = "OC_DATABASE_DSN"
+	EnvDatabaseDSNFile        = "OC_DATABASE_DSN_FILE"
+	EnvHTTPAddress            = "OC_SERVER_ADDRESS"
+	EnvPublicURL              = "OC_PUBLIC_URL"
+	EnvLogLevel               = "OC_LOG_LEVEL"
+	EnvOTLPEndpoint           = "OC_OTLP_ENDPOINT"
+	EnvSealingKey             = "OC_ENCRYPTION_KEY"
+	EnvSealingKeyFile         = "OC_ENCRYPTION_KEY_FILE"
+	EnvOIDCIssuer             = "OC_OIDC_ISSUER"
+	EnvOIDCClientID           = "OC_OIDC_CLIENT_ID"
+	EnvOIDCClientSecret       = "OC_OIDC_CLIENT_SECRET"
+	EnvOIDCClientSecretFile   = "OC_OIDC_CLIENT_SECRET_FILE"
+	EnvRelayAddress           = "OC_RELAY_ADDRESS"
+	EnvRelaySPKIPins          = "OC_RELAY_SPKI_PINS"
+	EnvModelProvider          = "OC_AI_PROVIDER"
+	EnvModelName              = "OC_AI_MODEL"
+	EnvModelKey               = "OC_AI_API_KEY"
+	EnvModelKeyFile           = "OC_AI_API_KEY_FILE"
+	EnvModelMaxOutputTokens   = "OC_AI_MAX_OUTPUT_SIZE"
+	EnvSlackClientID          = "OC_SLACK_CLIENT_ID"
+	EnvSlackClientSecret      = "OC_SLACK_CLIENT_SECRET"
+	EnvSlackClientSecretFile  = "OC_SLACK_CLIENT_SECRET_FILE"
+	EnvSlackSigningSecret     = "OC_SLACK_SIGNING_SECRET"
+	EnvSlackSigningSecretFile = "OC_SLACK_SIGNING_SECRET_FILE"
+	EnvSlackInteractivity     = "OC_SLACK_INTERACTIVITY"
+	EnvGitHubAppID            = "OC_GITHUB_APP_ID"
+	EnvGitHubAppKey           = "OC_GITHUB_APP_PRIVATE_KEY"
+	EnvGitHubAppKeyFile       = "OC_GITHUB_APP_PRIVATE_KEY_FILE"
 )
 
 type Config struct {
@@ -129,19 +123,14 @@ type Config struct {
 	ModelAPIKey          string
 	ModelMaxOutputTokens int64
 
-	InvestigationWorkers     int
+	ExecutionWorkers         int
 	MaxPendingInvestigations int
 }
 
 func Load(lookup func(string) (string, bool)) (Config, error) {
-	effective, err := effectiveLookup(lookup)
-	if err != nil {
-		return Config{}, err
-	}
-	lookup = effective
 	cfg := Config{
 		HTTPListenAddress:        ":8081",
-		InvestigationWorkers:     defaultInvestigationWorkers,
+		ExecutionWorkers:         defaultExecutionWorkers,
 		MaxPendingInvestigations: defaultInvestigationMaxPendingPerOrganization,
 	}
 
@@ -153,10 +142,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if raw, ok := lookup(EnvHTTPAddress); ok && strings.TrimSpace(raw) != "" {
 		cfg.HTTPListenAddress = strings.TrimSpace(raw)
 	}
-	if err = validateHostPort(cfg.HTTPListenAddress); err != nil {
+	if err := validateHostPort(cfg.HTTPListenAddress); err != nil {
 		return Config{}, fmt.Errorf("%s must be a host:port listen address: %w", EnvHTTPAddress, err)
 	}
-	if cfg.DatabaseDSN, err = databaseDSN(lookup); err != nil {
+	var err error
+	if cfg.DatabaseDSN, err = LoadDatabase(lookup); err != nil {
 		return Config{}, err
 	}
 	if cfg.OTLPEndpoint, err = optionalHostPort(lookup, EnvOTLPEndpoint); err != nil {
@@ -206,16 +196,6 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, outputErr
 	}
 	cfg.ModelMaxOutputTokens = int64(modelOutput)
-	if cfg.InvestigationWorkers, err = positiveInteger(lookup,
-		EnvInvestigationWorkers,
-		defaultInvestigationWorkers); err != nil {
-		return Config{}, err
-	}
-	if cfg.MaxPendingInvestigations, err = positiveInteger(lookup,
-		EnvInvestigationMaxPendingPerOrganization,
-		defaultInvestigationMaxPendingPerOrganization); err != nil {
-		return Config{}, err
-	}
 
 	return cfg, nil
 }
@@ -302,8 +282,7 @@ func modelConfiguration(lookup func(string) (string, bool), cfg *Config) error {
 		return nil
 	}
 	if cfg.ModelName == "" {
-		return fmt.Errorf("%s is required when %s is set: a constructed model identifier "+
-			"is a 404 at best", EnvModelName, EnvModelProvider)
+		return fmt.Errorf("%s must be set to an exact model identifier when %s is set", EnvModelName, EnvModelProvider)
 	}
 	if key == "" && cfg.ModelProvider != "ollama" {
 		return fmt.Errorf("%s or %s is required when %s is set",

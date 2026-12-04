@@ -421,7 +421,7 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 	}
 	cfg := config.Config{
 		DatabaseDSN: fixture.DSN, HTTPListenAddress: "127.0.0.1:0", PublicURL: "http://127.0.0.1:8081",
-		SealingKey: bytes.Repeat([]byte{7}, 32), InvestigationWorkers: 1,
+		SealingKey: bytes.Repeat([]byte{7}, 32), ExecutionWorkers: 1,
 	}
 	if err := app.Run(t.Context(), cfg, os.Stderr, app.Options{PrepareExecution: prepare}); err != nil {
 		t.Fatal(err)

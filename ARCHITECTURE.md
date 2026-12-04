@@ -89,6 +89,16 @@ availability, and outcome in the completion transaction. These checks establish 
 provenance and report consistency. The operator reviews whether the evidence supports the
 explanation.
 
+AgentScope persists whether a reply is active. Its inactive checkpoint can represent a
+successful reply, an error, or another terminal outcome. OpenCluster records
+`opencluster.completed_reply` with the reply ID only after the successful exit transition.
+Recovery checks it before promoting a Chat reply or drafting an Investigation Conclusion.
+This prevents a terminal error or a partial reply from becoming durable completed work.
+
+The pinned SDK's default Logrus output can include provider errors with raw payloads.
+OpenCluster keeps that output suppressed and uses host-owned structured logs, committed
+execution outcomes and PostgreSQL audit records for diagnosis.
+
 ## Trust boundaries
 
 - Authentication resolves a Principal; authorization checks its membership and compiled

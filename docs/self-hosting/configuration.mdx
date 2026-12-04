@@ -9,14 +9,7 @@ shutdown. A normal installation supplies database and encryption credentials plu
 public URL. Add AI credentials to enable Investigations. Keep uninitialized deployments
 private until the first administrator has been created.
 
-OpenCluster resolves configuration in this order:
-
-1. Built-in defaults.
-2. The optional YAML file named by `OC_CONFIG_FILE`.
-3. `OC_*` environment variables.
-
-Environment variables override only the corresponding file values. Unknown YAML fields,
-invalid values, and additional YAML documents stop startup instead of being ignored.
+Set `OC_*` environment variables to override the built-in defaults.
 
 ## Minimal configuration
 
@@ -24,8 +17,8 @@ invalid values, and additional YAML documents stop startup instead of being igno
 export OC_DATABASE_DSN_FILE=/run/secrets/postgres_dsn
 export OC_ENCRYPTION_KEY_FILE=/run/secrets/sealing_key
 export OC_PUBLIC_URL=http://localhost:8081
-export OC_AI_PROVIDER=anthropic
-export OC_AI_MODEL=claude-sonnet-5
+export OC_AI_PROVIDER='<anthropic-or-openrouter>'
+export OC_AI_MODEL='<MODEL_ID>'
 export OC_AI_API_KEY_FILE=/run/secrets/model_key
 controlplane
 ```
@@ -45,9 +38,8 @@ go run ./cmd/migration &&
 go run ./cmd/controlplane
 ```
 
-Compose consumes `OPENCLUSTER_*` deployment inputs and supplies `OC_*` variables inside
-the container. Use the [Compose exports](/self-hosting/docker-compose#1-create-local-secret-files)
-for Compose rather than the standalone `.env.example`.
+Compose uses the same `OC_*` names for runtime options and mounts its local credentials
+as files. See [Compose preparation](/self-hosting/docker-compose#1-prepare-the-deployment).
 
 | Requirement | When needed |
 | --- | --- |
@@ -57,7 +49,7 @@ for Compose rather than the standalone `.env.example`.
 | GitHub App credentials | Optional. The App ID and private key allow reads from existing Integrations. Connect also needs the OAuth client ID and secret. |
 | Slack App client ID and secret | Together, for Slack installation. Signed inbound events also require the signing secret. |
 | Relay listener and SPKI pins | When enabling Relay. Use the deployment's separate Relay TLS settings. |
-| Logs, telemetry, worker and model limits | Optional overrides with existing defaults. |
+| Logs, telemetry, and model output allowance | Optional overrides. |
 
 ## GitHub App setup
 
@@ -67,13 +59,13 @@ Configure a GitHub App with the [permissions for the GitHub Integration](/integr
 
 To enable GitHub Connect, also supply the App's OAuth client ID and client secret. In GitHub, enable **Request user authorization (OAuth) during installation**. Set the first callback URL to your OpenCluster public HTTPS origin followed by `/api/v1/integrations/connect/callback`. Leave the Setup URL empty. The App does not need a webhook.
 
-- **Docker Compose.** Set `OPENCLUSTER_GITHUB_APP_ID` and `OPENCLUSTER_GITHUB_APP_PRIVATE_KEY_FILE` to the App ID and absolute path to its private key. Add the optional override to your Compose command:
+- **Docker Compose.** Set `OC_GITHUB_APP_ID` and `OPENCLUSTER_GITHUB_APP_PRIVATE_KEY_FILE` to the App ID and absolute path to its private key. Add the optional override to your Compose command:
 
   ```sh
-  docker compose -f deploy/compose/compose.yaml -f deploy/compose/github.yaml up -d
+  docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml -f deploy/compose/github.yaml up -d
   ```
 
-  For Connect, also supply `OPENCLUSTER_GITHUB_CLIENT_ID` and `OPENCLUSTER_GITHUB_CLIENT_SECRET` in your Compose environment.
+  For Connect, also supply `OC_GITHUB_CLIENT_ID` and `OC_GITHUB_CLIENT_SECRET` in your Compose environment.
 - **Helm.** Set `github.appID` and put the private key in the existing credentials Secret under `github.privateKeyKey`. For Connect, also set `github.clientID` and put the OAuth secret in the same Secret under `github.clientSecretKey`. These key settings name entries in the Secret.
 - **Standalone.** Use the GitHub variables in the [environment reference](#environment-reference). Prefer the `_FILE` inputs for credentials.
 
@@ -85,7 +77,7 @@ To receive mentions, set `OC_SLACK_SIGNING_SECRET_FILE` or `OC_SLACK_SIGNING_SEC
 
 To receive follow-ups without a mention in existing Chat threads, also subscribe to the `message.channels` bot event for public channels or `message.groups` for private channels. The app must have the corresponding channel history scope and belong to the channel.
 
-To let a workspace-installed app ask for more information, enable **Interactivity & Shortcuts** in Slack. Set its Request URL to the same public `/webhooks/v1/slack/events` endpoint, then set `OC_SLACK_INTERACTIVITY=true` or `slack.interactivity: true` in your configuration file. The app needs `chat:write` and Slack must identify the workspace in the callback.
+To let a workspace-installed app ask for more information, enable **Interactivity & Shortcuts** in Slack. Set its Request URL to the same public `/webhooks/v1/slack/events` endpoint, then set `OC_SLACK_INTERACTIVITY=true`. The app needs `chat:write` and Slack must identify the workspace in the callback.
 
 See the [Slack guide](/integrations/collaboration/slack) for scopes, connection options, and channel access.
 
@@ -119,66 +111,35 @@ administrator bootstrap token protects this endpoint. Keep the API inaccessible 
 untrusted callers, including reverse proxies and other workloads, until signup completes.
 Existing Organization or User records prevent another initial signup.
 
-When upgrading, remove retired administrator bootstrap-token inputs and
-`security.bootstrapTokenFile` from old configuration. Environment token inputs are ignored,
-but the removed YAML field is rejected by strict parsing. Retain the database and encryption
-key. Existing identities and sessions remain valid.
+When upgrading, remove retired administrator bootstrap-token inputs. Retain the
+database and encryption key. Existing identities and sessions remain valid.
 
-## Configuration file
+## Upgrading from YAML configuration
 
-Set `OC_CONFIG_FILE` to load product-oriented YAML. Plaintext secrets are not accepted in
-YAML. Reference mounted files instead:
+Before upgrading a deployment that uses `OC_CONFIG_FILE`, move its settings into the
+service environment, including the environment used by migration and password recovery.
+Use absolute paths for secret files that the YAML file previously referenced through
+relative paths. Keep any environment overrides already in effect. Remove
+`OC_CONFIG_FILE` after copying the settings. Startup refuses a remaining YAML path so it
+cannot silently lose configuration.
 
-```yaml
-server:
-  address: ":8081"
-  publicURL: "https://opencluster.example"
-telemetry:
-  logLevel: info
-  otlpEndpoint: "otel-collector:4317"
-database:
-  dsnFile: /run/secrets/postgres_dsn
-relay:
-  address: ":8443"
-  spkiPins:
-    - "BASE64_SHA256_PIN"
-ai:
-  provider: anthropic
-  model: claude-sonnet-5
-  apiKeyFile: /run/secrets/model_key
-investigations:
-  workers: 8
-  maxPendingPerOrganization: 100
-oidc:
-  issuer: "https://id.example.com"
-  clientID: opencluster
-  clientSecretFile: /run/secrets/oidc_secret
-slack:
-  clientID: slack-client
-  clientSecretFile: /run/secrets/slack_client_secret
-  signingSecretFile: /run/secrets/slack_signing_secret
-github:
-  appID: "12345"
-  privateKeyFile: /run/secrets/github_private_key
-  clientID: your-github-oauth-client-id
-  clientSecretFile: /run/secrets/github_client_secret
-security:
-  encryptionKeyFile: /run/secrets/encryption_key
-```
-
-Omit optional sections that the deployment does not use. Other values are strings except
-`relay.spkiPins` (an array), `ai.maxOutputTokens`,
-`investigations.workers`, and `investigations.maxPendingPerOrganization` (integers).
-
-Relative secret paths in YAML are resolved from the configuration file's directory.
-`_FILE` environment paths remain process-relative. An environment list setting such as
-`OC_RELAY_SPKI_PINS` replaces the entire YAML list.
+| Previous YAML fields | Environment settings |
+| --- | --- |
+| `server.address`, `server.publicURL` | `OC_SERVER_ADDRESS`, `OC_PUBLIC_URL` |
+| `telemetry.logLevel`, `telemetry.otlpEndpoint` | `OC_LOG_LEVEL`, `OC_OTLP_ENDPOINT` |
+| `database.dsnFile`, `security.encryptionKeyFile` | `OC_DATABASE_DSN_FILE`, `OC_ENCRYPTION_KEY_FILE` |
+| `relay.address`, `relay.spkiPins` | `OC_RELAY_ADDRESS`, `OC_RELAY_SPKI_PINS` (comma-separated) |
+| `ai.provider`, `ai.model`, `ai.apiKeyFile`, `ai.maxOutputTokens` | `OC_AI_PROVIDER`, `OC_AI_MODEL`, `OC_AI_API_KEY_FILE`, `OC_AI_MAX_OUTPUT_SIZE` |
+| `oidc.issuer`, `oidc.clientID`, `oidc.clientSecretFile` | `OC_OIDC_ISSUER`, `OC_OIDC_CLIENT_ID`, `OC_OIDC_CLIENT_SECRET_FILE` |
+| `slack.clientID`, `slack.clientSecretFile`, `slack.signingSecretFile`, `slack.interactivity` | `OC_SLACK_CLIENT_ID`, `OC_SLACK_CLIENT_SECRET_FILE`, `OC_SLACK_SIGNING_SECRET_FILE`, `OC_SLACK_INTERACTIVITY` |
+| `github.appID`, `github.privateKeyFile`, `github.clientID`, `github.clientSecretFile` | `OC_GITHUB_APP_ID`, `OC_GITHUB_APP_PRIVATE_KEY_FILE`, `OC_GITHUB_CLIENT_ID`, `OC_GITHUB_CLIENT_SECRET_FILE` |
+| `investigations.workers`, `investigations.maxPendingPerOrganization` | The application uses its internal limits. |
 
 ## Applying changes
 
 Configuration and secret files are read once at startup. A file update does not reload
 a running process. For Compose, recreate the control plane with
-`docker compose -f deploy/compose/compose.yaml up -d --force-recreate control-plane`.
+`docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml up -d --force-recreate control-plane`.
 For Helm, ordinary values change the Deployment and trigger rollout. After updating an
 existing Secret, run `kubectl rollout restart deployment/<release>-opencluster`, then
 `kubectl rollout status deployment/<release>-opencluster`. Confirm `/readyz` and a bounded
@@ -193,11 +154,9 @@ without query arguments or observations. Opaque adapter errors remain DEBUG beca
 they can include malformed queries. Recognized network errors and timeouts use WARN.
 Use `OC_OTLP_ENDPOINT` when exporting traces to a collector.
 
-Investigation execution exports one `investigation.run` span with child
-`reasoning.complete` model-call and `investigation.tool` execution spans. Existing Investigation metric names remain stable.
-The historical duration outcome `needs_input` remains a metric dimension for requests
-requiring narrower input, while the public lifecycle status is `concluded`. Tool metrics
-group by the catalog Tool name across Integrations, without resource identifiers.
+OpenTelemetry traces cover API and webhook requests, PostgreSQL queries, and Relay
+gRPC calls when Relay is enabled. Use the Investigation or Chat execution status to
+inspect model progress and outcomes.
 Local authentication is always available. OIDC is enabled when its issuer, client ID, and
 client secret are all configured. A partial OIDC configuration stops startup. Relay is
 optional and listens separately from HTTP.
@@ -267,7 +226,6 @@ and training terms before production use.
 
 | Variable | Purpose |
 | --- | --- |
-| `OC_CONFIG_FILE` | Optional strict YAML configuration file. |
 | `OC_SERVER_ADDRESS` | HTTP listen address. Default `:8081`. |
 | `OC_PUBLIC_URL` | Browser and webhook origin. Default `http://localhost:8081`. |
 | `OC_DATABASE_DSN` / `OC_DATABASE_DSN_FILE` | PostgreSQL DSN file. Direct value or file. Do not set both. |
@@ -280,8 +238,6 @@ and training terms before production use.
 | `OC_AI_MODEL` | Exact model identifier. |
 | `OC_AI_API_KEY` / `OC_AI_API_KEY_FILE` | AI provider credential file. Direct value or file. Do not set both. |
 | `OC_AI_MAX_OUTPUT_SIZE` | Optional output allowance in tokens, including reasoning. Default `32000`. |
-| `OC_INVESTIGATION_WORKERS` | Concurrent Chat and Investigation executions per replica. Default `8`. |
-| `OC_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION` | Maximum unclaimed Investigations per Organization. Default `100`. |
 | `OC_ENCRYPTION_KEY` / `OC_ENCRYPTION_KEY_FILE` | 32-byte credential-encryption key file. Direct value or file. Do not set both. |
 | `OC_LOG_LEVEL` | Log level. Default `info`. |
 | `OC_OTLP_ENDPOINT` | Optional OTLP collector host and port. |
@@ -319,13 +275,12 @@ The metrics endpoint exposes `oc.webhooks.requests` by `surface` and bounded `re
 `oc.webhooks.alert_events` for newly committed Alert Events, and
 `oc.webhooks.slack_ack_duration` for Slack acknowledgement latency.
 
-`OC_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION` separately bounds the durable pending
-Investigation queue. Its default is `100`. Automatic alert Investigations, manual
-Investigations, and Chat replies share this Organization-wide capacity across
-replicas. Claimed Investigations no longer consume pending capacity.
+Each replica runs up to eight Chat and Investigation executions concurrently. Each
+Organization can have up to 100 unclaimed Investigations across replicas. Automatic
+and manually requested Investigations share that capacity. Chat admission has its own
+queue limit.
 
 When a model provider is configured, an alert delivery that opens new Incidents must fit all their
 automatic Investigations. If the current backlog cannot fit them, the whole delivery is
-refused with `503` and `Retry-After`. A delivery needing more slots than the configured
-limit receives permanent `400`. Without a model provider, alert intake records Incident state
+refused with `503` and `Retry-After`. A delivery needing more than 100 slots receives permanent `400`. Without a model provider, alert intake records Incident state
 without reserving Investigation capacity.

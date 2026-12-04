@@ -24,19 +24,19 @@ import (
 const readTimeout = 15 * time.Second
 
 type Handlers struct {
-	Database                *storage.Database
-	Logger                  *slog.Logger
-	Identity                identity.Handlers
-	Catalog                 integrations.Catalog
-	WebhookTypes            map[integrations.Provider]bool
-	AgentAvailable          bool
-	PostmortemDraft         postmortem.DraftGenerator
-	StreamContext           context.Context
-	InvestigationWindowLead time.Duration
-	Sealer                  seal.Sealer
-	Origin                  string
-	MaxWaitingTurns         int
-	PublicURL               string
+	Database                 *storage.Database
+	Logger                   *slog.Logger
+	Identity                 identity.Handlers
+	Catalog                  integrations.Catalog
+	WebhookTypes             map[integrations.Provider]bool
+	AgentAvailable           bool
+	PostmortemDraft          postmortem.DraftGenerator
+	StreamContext            context.Context
+	InvestigationWindowLead  time.Duration
+	Sealer                   seal.Sealer
+	Origin                   string
+	MaxPendingInvestigations int
+	PublicURL                string
 }
 
 func (h Handlers) Router() (http.Handler, error) {
@@ -124,7 +124,7 @@ func (h Handlers) Routes() []authz.Route {
 		StreamContext:  h.StreamContext,
 		Logger:         h.Logger,
 		WindowLead:     h.InvestigationWindowLead,
-		MaxPending:     h.MaxWaitingTurns,
+		MaxPending:     h.MaxPendingInvestigations,
 	}.Routes()...)
 	routes = append(routes, conversation.Handlers{
 		Resolve:        h.Identity.Resolve,

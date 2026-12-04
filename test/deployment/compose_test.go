@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,13 +16,31 @@ func TestComposePublishesOnlyTheControlPlaneAPI(t *testing.T) {
 		}
 		t.Skip("Docker CLI is unavailable")
 	}
-	command := exec.Command("docker", "compose", "-f", "deploy/compose/compose.yaml", "--profile", "migration", "config", "--no-interpolate", "--format", "json")
+	emptyEnv := filepath.Join(t.TempDir(), "compose.env")
+	if err := os.WriteFile(emptyEnv, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"OPENCLUSTER_POSTGRES_PASSWORD_FILE", "OPENCLUSTER_DATABASE_DSN_FILE",
+		"OPENCLUSTER_ENCRYPTION_KEY_FILE", "OPENCLUSTER_AI_API_KEY_FILE", "OC_PUBLIC_URL",
+	} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("OPENCLUSTER_RUNTIME_UID", "65532")
+	t.Setenv("OPENCLUSTER_RUNTIME_GID", "65532")
+	t.Setenv("OC_AI_PROVIDER", "openrouter")
+	t.Setenv("OC_AI_MODEL", "vendor/model")
+	command := exec.Command("docker", "compose", "--env-file", emptyEnv, "-f", "deploy/compose/compose.yaml",
+		"--profile", "migration", "config", "--format", "json")
 	command.Dir = "../.."
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("resolving Compose: %v: %s", err, output)
 	}
 	var configuration struct {
+		Secrets map[string]struct {
+			File string `json:"file"`
+		} `json:"secrets"`
 		Services map[string]struct {
 			Ports       []json.RawMessage `json:"ports"`
 			Environment map[string]string `json:"environment"`
@@ -59,9 +78,26 @@ func TestComposePublishesOnlyTheControlPlaneAPI(t *testing.T) {
 	if port.HostIP != "127.0.0.1" || port.Target != 8081 || port.Published != "8081" {
 		t.Errorf("API port mapping = %+v, want 127.0.0.1:8081:8081", port)
 	}
-	if api.Environment["OC_SERVER_ADDRESS"] != ":8081" ||
+	if api.Environment["OC_SERVER_ADDRESS"] != "" ||
 		!strings.Contains(api.Environment["OC_PUBLIC_URL"], "http://localhost:8081") {
 		t.Fatalf("backend listener and public defaults disagree with the port mapping: %+v", api.Environment)
+	}
+	for name, source := range map[string]string{
+		"postgres_password": ".secrets/bundled/postgres-password",
+		"postgres_dsn":      ".secrets/bundled/postgres-dsn",
+		"sealing_key":       ".secrets/bundled/encryption-key",
+		"model_key":         ".secrets/model-key",
+	} {
+		expected, err := filepath.Abs(filepath.Join("../..", source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Clean(configuration.Secrets[name].File) != filepath.Clean(expected) {
+			t.Errorf("Compose secret %s resolves to %q, want %q", name, configuration.Secrets[name].File, expected)
+		}
+	}
+	if api.Environment["OC_AI_PROVIDER"] != "openrouter" || api.Environment["OC_AI_MODEL"] != "vendor/model" {
+		t.Fatal("Compose must use the explicitly configured provider and model")
 	}
 	if len(configuration.Services["postgres"].Ports) != 0 {
 		t.Error("PostgreSQL must not publish a host port")
@@ -112,8 +148,31 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 	if !strings.Contains(string(output), "httpGet:") {
 		t.Fatal("Helm must retain HTTP readiness and liveness probes")
 	}
+	if strings.Contains(string(output), "OC_AI_PROVIDER") || strings.Contains(string(output), "OC_AI_MODEL") ||
+		strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
+		t.Fatal("Helm must leave model generation disabled until an operator configures an exact provider and model")
+	}
 	if strings.Contains(string(output), "kind: Job") {
 		t.Fatal("a normal Helm deployment must not run migrations")
+	}
+
+	modelArgs := []string{"template", "opencluster", "deploy/helm/opencluster",
+		"--set", "server.publicURL=https://console.example.com",
+		"--set", "image.repository=registry.example.com/opencluster", "--set", "image.tag=v0.1.0",
+		"--set", "model.provider=openrouter"}
+	command = exec.Command("helm", modelArgs...)
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "model.name") {
+		t.Fatalf("Helm must require an exact model when a provider is set: %v: %s", err, output)
+	}
+
+	command = exec.Command("helm", append(modelArgs, "--set", "model.name=vendor/model")...)
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "vendor/model") ||
+		!strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
+		t.Fatalf("explicit model settings must configure generation: %v: %s", err, output)
 	}
 
 	command = exec.Command("helm", "template", "opencluster", "deploy/helm/opencluster",

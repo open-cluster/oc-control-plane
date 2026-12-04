@@ -38,20 +38,18 @@ spec:
               value: "/run/opencluster/secrets/{{ .Values.database.dsnKey }}"
             - name: OC_ENCRYPTION_KEY_FILE
               value: "/run/opencluster/credentials/{{ .Values.credentials.sealingKey }}"
+            {{- if or .Values.model.provider .Values.model.name }}
             - name: OC_AI_API_KEY_FILE
               value: "/run/opencluster/credentials/{{ .Values.credentials.modelKey }}"
             - name: OC_AI_PROVIDER
-              value: {{ .Values.model.provider | quote }}
+              value: {{ required "model.provider is required when model.name is set" .Values.model.provider | quote }}
             - name: OC_AI_MODEL
-              value: {{ .Values.model.name | quote }}
+              value: {{ required "model.name is required when model.provider is set" .Values.model.name | quote }}
             {{- with .Values.model.maxOutputTokens }}
             - name: OC_AI_MAX_OUTPUT_SIZE
               value: {{ . | quote }}
             {{- end }}
-            - name: OC_INVESTIGATION_WORKERS
-              value: {{ .Values.investigation.workers | quote }}
-            - name: OC_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION
-              value: {{ .Values.investigation.maxPendingPerOrganization | quote }}
+            {{- end }}
             - name: OC_LOG_LEVEL
               value: {{ .Values.logLevel | default "info" | quote }}
             {{- if or .Values.github.appID .Values.github.clientID }}

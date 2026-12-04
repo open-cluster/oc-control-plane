@@ -22,9 +22,8 @@ func startWorkers(ctx context.Context, group *errgroup.Group, process assembled)
 			Prepare:     process.prepareExecution,
 			Model:       process.chatModel,
 			Logger:      process.logger,
-			Count:       process.config.InvestigationWorkers,
+			Count:       process.config.ExecutionWorkers,
 			Wake:        process.executionWake,
-			SlackWake:   process.slackWake,
 			ModelSecret: process.config.ModelAPIKey,
 		}
 		group.Go(func() error {

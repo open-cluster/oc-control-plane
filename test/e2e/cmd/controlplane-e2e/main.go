@@ -19,7 +19,7 @@ func main() {
 func run() int {
 	if len(os.Args) > 1 {
 		_, _ = fmt.Fprintln(os.Stderr,
-			"control plane e2e exiting: startup accepts no service arguments; use OC_CONFIG_FILE or OC_* environment variables")
+			"control plane e2e exiting: startup accepts no service arguments; use OC_* environment variables")
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

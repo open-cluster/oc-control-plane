@@ -42,7 +42,7 @@ type ExecutionProfile struct {
 
 type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (ExecutionProfile, error)
 
-func runExecutionWorker(ctx context.Context, db *storage.Database, wake, slackWake <-chan struct{}, prepare PrepareExecution,
+func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare PrepareExecution,
 	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
 ) {
 	for ctx.Err() == nil {
@@ -61,7 +61,6 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake, slackWa
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
-		case <-slackWake:
 		case _, open := <-wake:
 			if !open {
 				wake = nil

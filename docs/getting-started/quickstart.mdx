@@ -46,7 +46,8 @@ In web Chat, [create a Conversation](/api-reference/conversations/open-conversat
 
 Try “Is the checkout Deployment healthy in the payments namespace?” or “What errors appeared in checkout logs in the last 15 minutes?”
 
-Web Chat can use authorized read Tools and continue across follow-up messages. It does **not** create an Investigation for every question. Native incremental Chat streaming is still being implemented.
+Web Chat streams partial replies as they arrive and retains the completed reply in the
+Conversation. It can use authorized read Tools across follow-up messages.
 
 ## 6. Start an Investigation when you need a report
 

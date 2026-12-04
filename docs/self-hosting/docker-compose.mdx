@@ -17,52 +17,39 @@ During initial signup,
 keep the backend private from other hosts, untrusted containers, and public proxies.
 A fresh or reset database allows its first caller to claim the administrator account.
 
-## 1. Create local secret files
+## 1. Prepare the deployment
 
-From a checkout of the release you intend to deploy, create private files outside version control for the PostgreSQL
-password, PostgreSQL DSN, 32-byte encryption key, and model
-provider credential. The four `*_FILE` variables below name credential files. The remaining variables
-select the provider, model, and container user.
-
-On Linux or macOS, create the files and export the Compose inputs. Replace the obvious
-placeholders. The password in the DSN must be URL-encoded and equal the PostgreSQL
-password file.
+Choose a provider and its exact Tool-calling model. From the release checkout, save
+the provider credential in `.secrets/model-key` and run preparation as your normal
+user. This Bash example reads the key without echoing it or putting it in shell
+history.
 
 ```bash
-install -d -m 700 .secrets
-printf '%s' '<POSTGRES_PASSWORD>' > .secrets/postgres-password
-printf '%s' 'postgresql://opencluster:<URL_ENCODED_PASSWORD>@postgres:5432/opencluster?sslmode=disable' > .secrets/postgres-dsn
-openssl rand -out .secrets/encryption-key 32
-printf '%s' '<MODEL_API_KEY>' > .secrets/model-key
-chmod 600 .secrets/*
-
-export OPENCLUSTER_POSTGRES_PASSWORD_FILE="$PWD/.secrets/postgres-password"
-export OPENCLUSTER_DATABASE_DSN_FILE="$PWD/.secrets/postgres-dsn"
-export OPENCLUSTER_ENCRYPTION_KEY_FILE="$PWD/.secrets/encryption-key"
-export OPENCLUSTER_AI_API_KEY_FILE="$PWD/.secrets/model-key"
-export OPENCLUSTER_AI_PROVIDER=anthropic
-export OPENCLUSTER_AI_MODEL='<MODEL_ID>'
-export OPENCLUSTER_RUNTIME_UID="$(id -u)"
-export OPENCLUSTER_RUNTIME_GID="$(id -g)"
+umask 077
+mkdir -p .secrets
+read -r -s -p 'Model API key: ' model_key
+printf '\n'
+printf '%s' "$model_key" > .secrets/model-key
+unset model_key
+sh deploy/compose/prepare.sh '<anthropic-or-openrouter>' '<MODEL_ID>'
 ```
 
-OpenRouter users set `OPENCLUSTER_AI_PROVIDER=openrouter` and an exact model identifier
-such as `z-ai/glm-4.7`. The model must support Tool calling and have an endpoint that
-satisfies OpenCluster's zero-retention policy. See [model configuration](/self-hosting/configuration#model-provider).
-Docker Desktop users without `id` can set both runtime values to an available numeric
-non-root ID such as `1000`.
+Preparation creates the PostgreSQL password and its matching DSN and generates an
+independent encryption key. It keeps the credentials under `.secrets/bundled` and
+writes the Compose settings to `.secrets/compose.env`. Repeating preparation with
+the same project reuses the credentials.
 
 ## 2. Start OpenCluster privately
 
 The control-plane API is published at `127.0.0.1:8081`. Keep this listener and any
 frontend proxy inaccessible to untrusted callers until the first Admin exists. For
-the API-only procedure below, use the default `OPENCLUSTER_PUBLIC_URL=http://localhost:8081`.
+the API-only procedure below, use the default `OC_PUBLIC_URL=http://localhost:8081`.
 Apply the database schema, then start the control plane:
 
 ```bash
-docker compose -f deploy/compose/compose.yaml run --build --rm migration &&
-docker compose -f deploy/compose/compose.yaml up -d
-docker compose -f deploy/compose/compose.yaml ps
+docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml run --build --rm migration &&
+docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml up -d
+docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml ps
 curl --fail http://localhost:8081/healthz
 curl --fail http://localhost:8081/readyz
 ```
@@ -85,7 +72,7 @@ issues a session cookie to the browser. The initialization endpoint is unavailab
 after an Organization or User exists. **Do not expose an empty database to untrusted
 callers**, even if the frontend has not displayed the setup page.
 
-Set `OPENCLUSTER_PUBLIC_URL` to the frontend's browser-facing origin when using
+Set `OC_PUBLIC_URL` to the frontend's browser-facing origin when using
 its same-origin API proxy. An API-only deployment may initialize directly through
 the private control-plane listener:
 
@@ -110,7 +97,7 @@ their password after sign-in.
 ## 4. Public deployment
 
 Do not expose an empty database to the internet or other untrusted workloads. Once the
-Admin is created, configure `OPENCLUSTER_PUBLIC_URL` for the final HTTPS browser origin,
+Admin is created, configure `OC_PUBLIC_URL` for the final HTTPS browser origin,
 recreate the backend with the same Compose file, and enable a trusted reverse proxy.
 Keep the host API port loopback-bound and preserve Origin and cookie attributes.
 
@@ -124,12 +111,32 @@ PostgreSQL stores durable product state in the named `postgres_data` volume. A n
 restart or this shutdown command retains it:
 
 ```bash
-docker compose -f deploy/compose/compose.yaml down
+docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml down
 ```
 
-Adding `--volumes` deletes that local database. Back up PostgreSQL and retain custody of
-the encryption key before moving or rebuilding a production deployment. Without the
-same key, sealed integration credentials cannot be opened.
+Back up PostgreSQL and `.secrets/bundled` separately. Restore the original encryption
+key with the corresponding database backup before starting the service. Every replica
+must read the same key. A missing key requires recovery from backup to reopen stored
+Integration credentials. Protect the backup files with the same access controls as the
+originals.
+
+## Upgrade an existing Compose installation
+
+Keep the existing Compose project name, database volume, and credential files. Existing
+host-file overrides continue to work through `OPENCLUSTER_POSTGRES_PASSWORD_FILE`,
+`OPENCLUSTER_DATABASE_DSN_FILE`, `OPENCLUSTER_ENCRYPTION_KEY_FILE`, and
+`OPENCLUSTER_AI_API_KEY_FILE`. To adopt the standard bundled layout, copy the original
+database password, DSN, and key into `.secrets/bundled` using the names
+`postgres-password`, `postgres-dsn`, and `encryption-key` with file mode `600`.
+Preparation refuses to create replacement credentials when it finds an existing
+database volume, an incomplete bundle, or an explicit database or key path.
+
+In your deployment environment, rename the old `OPENCLUSTER_` prefixes to `OC_` for
+`AI_PROVIDER`, `AI_MODEL`, `AI_MAX_OUTPUT_SIZE`, `PUBLIC_URL`, `LOG_LEVEL`,
+`RELAY_ADDRESS`, and `RELAY_SPKI_PINS`. The GitHub override uses `OC_GITHUB_APP_ID`,
+`OC_GITHUB_CLIENT_ID`, and `OC_GITHUB_CLIENT_SECRET`. Remove the retired worker and
+Investigation queue overrides. Helm and standalone deployments can use an [external
+PostgreSQL database](/self-hosting/helm).
 
 ## Pre-release database compatibility
 
@@ -153,7 +160,7 @@ application versions against one database.
 - If PostgreSQL stays unhealthy, verify that the password file and DSN agree and that
   the DSN uses host `postgres`.
 - If the control plane exits, inspect
-  `docker compose -f deploy/compose/compose.yaml logs control-plane` for a missing file,
+  `docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml logs control-plane` for a missing file,
   invalid key length, or provider configuration error.
 - If `/healthz` works but `/readyz` fails, inspect PostgreSQL connectivity and service
   logs before accepting traffic.
