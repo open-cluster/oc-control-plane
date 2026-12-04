@@ -27,7 +27,7 @@ func run() int {
 	cfg, err := config.Load(os.LookupEnv)
 	if err == nil {
 		err = app.Run(ctx, cfg, os.Stderr, app.Options{
-			Version: "e2e", ModelBaseURL: os.Getenv("OC_E2E_MODEL_BASE_URL"),
+			ModelBaseURL:      os.Getenv("OC_E2E_MODEL_BASE_URL"),
 			InventoryInterval: time.Second,
 		})
 	}

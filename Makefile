@@ -9,8 +9,6 @@ SQLC_OUTPUT := internal/store/postgres/dbgen
 
 HARNESS_MODULE := test/e2e
 TEST_TIMEOUT ?= 30m
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -X main.version=$(VERSION)
 LICENSE_FLAGS := --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC,MPL-2.0 \
 	--ignore github.com/open-cluster/oc-control-plane
 
@@ -48,7 +46,7 @@ sqlc-check: sqlc-generate
 	test -z "$$(git ls-files --others --exclude-standard -- $(SQLC_OUTPUT))"
 
 build:
-	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" ./...
+	CGO_ENABLED=0 go build -trimpath ./...
 	cd $(HARNESS_MODULE) && CGO_ENABLED=0 go build -trimpath -buildvcs=false ./...
 
 # Keep one package from reaping another package's shared-session containers.

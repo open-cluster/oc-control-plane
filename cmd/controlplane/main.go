@@ -18,8 +18,6 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-var version = "dev"
-
 func main() {
 	if err := start(); err != nil {
 		fmt.Fprintf(os.Stderr, "control plane exiting: %v\n", err)
@@ -41,7 +39,7 @@ func start() error {
 	if err != nil {
 		return err
 	}
-	return app.Run(ctx, cfg, os.Stderr, app.Options{Version: version})
+	return app.Run(ctx, cfg, os.Stderr, app.Options{})
 }
 
 func recoverLocalPassword(
