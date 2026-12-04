@@ -13,6 +13,10 @@ model=$2
 case "$provider" in ''|*[!a-z0-9-]*) fail "Provide the model provider name." ;; esac
 case "$model" in ''|*[!A-Za-z0-9._:/@+-]*) fail "Provide the exact model identifier." ;; esac
 
+if [ -n "${OPENCLUSTER_POSTGRES_PASSWORD_FILE:-}${OPENCLUSTER_DATABASE_DSN_FILE:-}${OPENCLUSTER_ENCRYPTION_KEY_FILE:-}" ]; then
+    fail "Use the original credentials with the existing deployment. Bundled preparation requires the default secret paths."
+fi
+
 uid=$(id -u)
 gid=$(id -g)
 [ "$uid" -ne 0 ] || fail "Run preparation as the non-root user who will manage OpenCluster."

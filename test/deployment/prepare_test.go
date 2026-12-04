@@ -30,6 +30,9 @@ func TestComposePreparationPreservesAndRequiresDeploymentSecrets(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("COMPOSE_PROJECT_NAME", "opencluster-test")
+	t.Setenv("OPENCLUSTER_POSTGRES_PASSWORD_FILE", "")
+	t.Setenv("OPENCLUSTER_DATABASE_DSN_FILE", "")
+	t.Setenv("OPENCLUSTER_ENCRYPTION_KEY_FILE", "")
 	t.Setenv("OC_TEST_DATABASE_VOLUME", "")
 
 	newInstall := func() (string, func() ([]byte, error)) {
@@ -95,6 +98,16 @@ func TestComposePreparationPreservesAndRequiresDeploymentSecrets(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".secrets", "bundled")); !os.IsNotExist(err) {
 		t.Fatalf("unexpected bundled secret directory: %v", err)
+	}
+
+	t.Setenv("OC_TEST_DATABASE_VOLUME", "")
+	t.Setenv("OPENCLUSTER_DATABASE_DSN_FILE", "/external/database-dsn")
+	root, prepare = newInstall()
+	if output, err := prepare(); err == nil || !strings.Contains(string(output), "original") {
+		t.Fatal("an externally configured database must prevent bundled secret generation")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".secrets", "bundled")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected bundled secret directory for external database: %v", err)
 	}
 }
 

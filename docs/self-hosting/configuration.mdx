@@ -38,9 +38,8 @@ go run ./cmd/migration &&
 go run ./cmd/controlplane
 ```
 
-Compose consumes `OPENCLUSTER_*` deployment inputs and supplies `OC_*` variables inside
-the container. Use the [Compose exports](/self-hosting/docker-compose#1-create-local-secret-files)
-for Compose rather than the standalone `.env.example`.
+Compose uses the same `OC_*` names for runtime options and mounts its local credentials
+as files. See [Compose preparation](/self-hosting/docker-compose#1-prepare-the-deployment).
 
 | Requirement | When needed |
 | --- | --- |
@@ -60,13 +59,13 @@ Configure a GitHub App with the [permissions for the GitHub Integration](/integr
 
 To enable GitHub Connect, also supply the App's OAuth client ID and client secret. In GitHub, enable **Request user authorization (OAuth) during installation**. Set the first callback URL to your OpenCluster public HTTPS origin followed by `/api/v1/integrations/connect/callback`. Leave the Setup URL empty. The App does not need a webhook.
 
-- **Docker Compose.** Set `OPENCLUSTER_GITHUB_APP_ID` and `OPENCLUSTER_GITHUB_APP_PRIVATE_KEY_FILE` to the App ID and absolute path to its private key. Add the optional override to your Compose command:
+- **Docker Compose.** Set `OC_GITHUB_APP_ID` and `OPENCLUSTER_GITHUB_APP_PRIVATE_KEY_FILE` to the App ID and absolute path to its private key. Add the optional override to your Compose command:
 
   ```sh
-  docker compose -f deploy/compose/compose.yaml -f deploy/compose/github.yaml up -d
+  docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml -f deploy/compose/github.yaml up -d
   ```
 
-  For Connect, also supply `OPENCLUSTER_GITHUB_CLIENT_ID` and `OPENCLUSTER_GITHUB_CLIENT_SECRET` in your Compose environment.
+  For Connect, also supply `OC_GITHUB_CLIENT_ID` and `OC_GITHUB_CLIENT_SECRET` in your Compose environment.
 - **Helm.** Set `github.appID` and put the private key in the existing credentials Secret under `github.privateKeyKey`. For Connect, also set `github.clientID` and put the OAuth secret in the same Secret under `github.clientSecretKey`. These key settings name entries in the Secret.
 - **Standalone.** Use the GitHub variables in the [environment reference](#environment-reference). Prefer the `_FILE` inputs for credentials.
 
@@ -140,7 +139,7 @@ cannot silently lose configuration.
 
 Configuration and secret files are read once at startup. A file update does not reload
 a running process. For Compose, recreate the control plane with
-`docker compose -f deploy/compose/compose.yaml up -d --force-recreate control-plane`.
+`docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml up -d --force-recreate control-plane`.
 For Helm, ordinary values change the Deployment and trigger rollout. After updating an
 existing Secret, run `kubectl rollout restart deployment/<release>-opencluster`, then
 `kubectl rollout status deployment/<release>-opencluster`. Confirm `/readyz` and a bounded
@@ -155,11 +154,9 @@ without query arguments or observations. Opaque adapter errors remain DEBUG beca
 they can include malformed queries. Recognized network errors and timeouts use WARN.
 Use `OC_OTLP_ENDPOINT` when exporting traces to a collector.
 
-Investigation execution exports one `investigation.run` span with child
-`reasoning.complete` model-call and `investigation.tool` execution spans. Existing Investigation metric names remain stable.
-The historical duration outcome `needs_input` remains a metric dimension for requests
-requiring narrower input, while the public lifecycle status is `concluded`. Tool metrics
-group by the catalog Tool name across Integrations, without resource identifiers.
+OpenTelemetry traces cover API and webhook requests, PostgreSQL queries, and Relay
+gRPC calls when Relay is enabled. Use the Investigation or Chat execution status to
+inspect model progress and outcomes.
 Local authentication is always available. OIDC is enabled when its issuer, client ID, and
 client secret are all configured. A partial OIDC configuration stops startup. Relay is
 optional and listens separately from HTTP.

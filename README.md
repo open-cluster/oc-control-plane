@@ -172,14 +172,15 @@ See [SECURITY.md](./SECURITY.md) and the
 
 ## Quick start
 
-The fastest way to run OpenCluster locally is with Docker Compose:
+For a local installation, choose a provider and exact model and save its credential
+as `.secrets/model-key`. Preparation generates the bundled PostgreSQL credentials
+and a persistent encryption key. Keep the key with your recovery materials.
 
 ```bash
-docker compose -f deploy/compose/compose.yaml run --build --rm migration &&
-docker compose -f deploy/compose/compose.yaml up
+sh deploy/compose/prepare.sh '<anthropic-or-openrouter>' '<MODEL_ID>'
+docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml run --build --rm migration &&
+docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml up -d
 ```
-
-A local deployment requires PostgreSQL, an encryption key, and a supported model provider.
 Run one migration command at a time per database before starting the control plane for a
 new installation or release. Repeating the command skips applied migrations. The control
 plane checks schema compatibility at startup using a read-only transaction.
