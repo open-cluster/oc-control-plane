@@ -494,7 +494,9 @@ func (r *executionReply) SaveState(ctx context.Context, session string, state *a
 	if state.MiddlewareState == nil && (r.modelIdentity != "" || completed) {
 		state.MiddlewareState = make(map[string]any)
 	}
-	if r.modelIdentity != "" {
+	if r.modelIdentity == "" {
+		delete(state.MiddlewareState, checkpointModel)
+	} else {
 		state.MiddlewareState[checkpointModel] = r.modelIdentity
 	}
 	if completed {
