@@ -30,7 +30,9 @@ Use direct values for local development and mounted files for production when pr
 Never set both forms of one secret. Standard packaged deployments mount the provisioned
 credential-encryption key at `/run/opencluster/credentials/sealing-key`; no key variable
 is needed. For a standalone process or a custom deployment, point the encryption-key
-file setting at the original provisioned key if it is stored elsewhere.
+file setting at the original provisioned key if it is stored elsewhere. The control plane
+requires a key and refuses to start if it cannot decrypt an existing Integration
+credential. Restore the original key from its independent backup.
 
 The standalone process does not automatically load `.env`. If using `.env.example`,
 copy it to `.env`, fill in the file paths, and export its values before starting:

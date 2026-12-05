@@ -115,11 +115,12 @@ func TestExportedStorageFunctionsTakeAnOrganization(t *testing.T) {
 	t.Parallel()
 
 	databaseWide := map[string]string{
-		"BootstrapLocalUser": "deployment bootstrap atomically creates the first Organization, User, Membership, password, and session",
-		"OpenDatabase":       "constructs the deployment pool; performs no tenant read",
-		"CheckSchema":        "checks the deployment migration ledger without reading tenant rows or changing the schema",
-		"Ping":               "reports deployment database reachability; reads no tenant data",
-		"Close":              "releases the deployment pool",
+		"BootstrapLocalUser":            "deployment bootstrap atomically creates the first Organization, User, Membership, password, and session",
+		"OpenDatabase":                  "constructs the deployment pool; performs no tenant read",
+		"CheckSchema":                   "checks the deployment migration ledger without reading tenant rows or changing the schema",
+		"CheckIntegrationCredentialKey": "checks the deployment key against stored Integration ciphertext before any listener starts; returns only an error",
+		"Ping":                          "reports deployment database reachability; reads no tenant data",
+		"Close":                         "releases the deployment pool",
 		"IntegrationByID": "resolves a tenant FROM an opaque integration identifier; " +
 			"the row found is the authority, and no caller-supplied value selects it",
 		"IntegrationByInstallation": "resolves a tenant FROM a deployment-unique vendor " +

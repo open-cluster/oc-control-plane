@@ -17,6 +17,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
@@ -31,6 +32,28 @@ const integrationColumns = `integration_id, provider, name, configuration,
 	          FROM integration_installation installed
 	         WHERE installed.integration_id = integration.integration_id
 	           AND installed.org_id = integration.org_id)`
+
+// CheckIntegrationCredentialKey authenticates stored credentials at startup without returning them.
+func (p *Database) CheckIntegrationCredentialKey(ctx context.Context, sealer seal.Sealer) error {
+	rows, err := p.pool.Query(ctx, `SELECT i.integration_id, i.credential_sealed
+		FROM organization o JOIN integration i ON i.org_id = o.org_id
+		WHERE octet_length(i.credential_sealed) > 0`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var integrationID uuid.UUID
+		var ciphertext []byte
+		if err := rows.Scan(&integrationID, &ciphertext); err != nil {
+			return err
+		}
+		if _, err := sealer.Open(ciphertext, integrations.CredentialBinding(integrationID)); err != nil {
+			return errors.New("the configured key cannot decrypt stored credentials; restore the original deployment key")
+		}
+	}
+	return rows.Err()
+}
 
 func (p *Database) CreateIntegration(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,

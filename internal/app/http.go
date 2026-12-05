@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"net/http"
-	"strings"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
@@ -48,12 +47,6 @@ func webhookSurface(process assembled) http.Handler {
 
 func apiRouter(process assembled) (http.Handler, error) {
 	cfg := process.config
-	if bearing := process.catalog.CredentialBearing(); len(bearing) > 0 &&
-		!process.sealer.Configured() {
-		return nil, fmt.Errorf("credential encryption key is required for %s; provision or restore the deployment key",
-			strings.Join(bearing, ", "))
-	}
-
 	identities := identity.Handlers{
 		Database:         process.database,
 		Logger:           process.logger,
