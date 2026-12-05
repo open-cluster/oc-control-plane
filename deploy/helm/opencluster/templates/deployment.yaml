@@ -36,8 +36,10 @@ spec:
               value: {{ required "server.publicURL must be set to the public origin" .Values.server.publicURL | quote }}
             - name: OC_DATABASE_DSN_FILE
               value: "/run/opencluster/secrets/{{ .Values.database.dsnKey }}"
+            {{- if ne .Values.credentials.sealingKey "sealing-key" }}
             - name: OC_ENCRYPTION_KEY_FILE
               value: "/run/opencluster/credentials/{{ .Values.credentials.sealingKey }}"
+            {{- end }}
             {{- if or .Values.model.provider .Values.model.name }}
             - name: OC_AI_API_KEY_FILE
               value: "/run/opencluster/credentials/{{ .Values.credentials.modelKey }}"
@@ -45,10 +47,6 @@ spec:
               value: {{ required "model.provider is required when model.name is set" .Values.model.provider | quote }}
             - name: OC_AI_MODEL
               value: {{ required "model.name is required when model.provider is set" .Values.model.name | quote }}
-            {{- with .Values.model.maxOutputTokens }}
-            - name: OC_AI_MAX_OUTPUT_SIZE
-              value: {{ . | quote }}
-            {{- end }}
             {{- end }}
             - name: OC_LOG_LEVEL
               value: {{ .Values.logLevel | default "info" | quote }}

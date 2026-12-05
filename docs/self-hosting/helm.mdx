@@ -20,7 +20,10 @@ To enable model generation, set both `model.provider` and `model.name`, add the
 credential as `model-key` in `opencluster-credentials`, and allow outbound HTTPS to
 the selected provider.
 
-Supply the original 32-byte encryption key in raw or base64 form. Back it up separately from PostgreSQL and reuse its Secret across upgrades, restores, and replicas. Do not put credentials in Helm values or
+The chart mounts the key from the existing credentials Secret automatically, so the
+control plane does not require a key environment variable. For a new empty database,
+provision a random 32-byte encryption key through your normal Secret setup. For an
+existing database, supply the original key in raw or base64 form. Back it up separately from PostgreSQL and reuse its Secret across upgrades, restores, and replicas. Do not put credentials in Helm values or
 command history. Initial signup uses private deployment access rather than an administrator
 token. The first caller to reach an empty installation can claim its Admin account.
 

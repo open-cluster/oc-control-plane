@@ -10,7 +10,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/api"
 	"github.com/open-cluster/oc-control-plane/internal/auth/identity"
-	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
 	"github.com/open-cluster/oc-control-plane/internal/health"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
@@ -51,9 +50,8 @@ func apiRouter(process assembled) (http.Handler, error) {
 	cfg := process.config
 	if bearing := process.catalog.CredentialBearing(); len(bearing) > 0 &&
 		!process.sealer.Configured() {
-		return nil, fmt.Errorf("%s is required: the catalog serves %s, which take a "+
-			"credential, and this deployment has no key to seal one under",
-			config.EnvSealingKeyFile, strings.Join(bearing, ", "))
+		return nil, fmt.Errorf("credential encryption key is required for %s; provision or restore the deployment key",
+			strings.Join(bearing, ", "))
 	}
 
 	identities := identity.Handlers{

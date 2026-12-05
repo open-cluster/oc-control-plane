@@ -200,8 +200,7 @@ until the first Admin is created. A fresh or reset database allows the first cal
 The standalone backend uses port `8081`. Its default local public origin is
 `http://localhost:8081`. A separately deployed frontend must provide its own verified routing.
 Helm requires `server.publicURL` to be set to the deployment's actual public origin.
-Model requests use provider context-limit responses for bounded recovery. The output allowance
-remains configurable through `OC_AI_MAX_OUTPUT_SIZE`.
+Model requests use provider context-limit responses for bounded recovery. Output limits are handled internally.
 
 ## Development
 

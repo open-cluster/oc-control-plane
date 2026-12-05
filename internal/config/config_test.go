@@ -74,9 +74,6 @@ func TestLoadUsesSafeDefaultsAndTheEssentialOSSSurface(t *testing.T) {
 		t.Fatalf("investigation defaults = workers %d pending %d",
 			cfg.ExecutionWorkers, cfg.MaxPendingInvestigations)
 	}
-	if cfg.ModelMaxOutputTokens != 0 {
-		t.Fatalf("model output limit override = %d", cfg.ModelMaxOutputTokens)
-	}
 }
 
 func TestLoadPublicBrowserOrigins(t *testing.T) {
@@ -148,29 +145,38 @@ func TestLoadUsesInternalExecutionLimits(t *testing.T) {
 	}
 }
 
-func TestLoadModelOutputLimitFromEnvironment(t *testing.T) {
+func TestRetiredModelOutputLimitRequiresExplicitRemoval(t *testing.T) {
 	values := essentialEnvironment(t)
-	values[EnvModelMaxOutputTokens] = "64000"
-	cfg, err := Load(lookup(values))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ModelMaxOutputTokens != 64_000 {
-		t.Fatalf("model output limit = %d", cfg.ModelMaxOutputTokens)
+	values["OC_AI_MAX_OUTPUT_SIZE"] = "1024"
+	if _, err := Load(lookup(values)); err == nil || !strings.Contains(err.Error(), "OC_AI_MAX_OUTPUT_SIZE") {
+		t.Fatalf("retired output limit must not be silently ignored: %v", err)
 	}
 }
 
-func TestLoadRejectsInvalidModelLimits(t *testing.T) {
-	for _, key := range []string{EnvModelMaxOutputTokens} {
-		for _, value := range []string{"0", "-1", "not-a-number"} {
-			t.Run(key+"/"+value, func(t *testing.T) {
-				values := essentialEnvironment(t)
-				values[key] = value
-				if _, err := Load(lookup(values)); err == nil || !strings.Contains(err.Error(), key) {
-					t.Fatalf("error = %v", err)
-				}
-			})
-		}
+func TestMountedSealingKeyAndExplicitOverride(t *testing.T) {
+	mounted := secretFile(t, strings.Repeat("k", 32))
+	key, err := sealingKey(lookup(nil), mounted)
+	if err != nil || string(key) != strings.Repeat("k", 32) {
+		t.Fatalf("mounted deployment key was not loaded: %v", err)
+	}
+
+	override := secretFile(t, strings.Repeat("o", 32))
+	key, err = sealingKey(lookup(map[string]string{EnvSealingKeyFile: override}), mounted)
+	if err != nil || string(key) != strings.Repeat("o", 32) {
+		t.Fatalf("explicit existing key must take precedence: %v", err)
+	}
+	if _, err := sealingKey(lookup(map[string]string{EnvSealingKeyFile: "missing-key"}), mounted); err == nil {
+		t.Fatal("a missing explicit key must not fall back to the mounted key")
+	}
+	if err := os.Remove(mounted); err != nil {
+		t.Fatal(err)
+	}
+	key, err = sealingKey(lookup(nil), mounted)
+	if err != nil || key != nil {
+		t.Fatalf("missing deployment key must not generate a replacement: %v", err)
+	}
+	if _, err := os.Stat(mounted); !os.IsNotExist(err) {
+		t.Fatal("reading configuration created a replacement key")
 	}
 }
 

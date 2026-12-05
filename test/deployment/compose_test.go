@@ -46,6 +46,10 @@ func TestComposePublishesOnlyTheControlPlaneAPI(t *testing.T) {
 			Environment map[string]string `json:"environment"`
 			Entrypoint  []string          `json:"entrypoint"`
 			Profiles    []string          `json:"profiles"`
+			Secrets     []struct {
+				Source string `json:"source"`
+				Target string `json:"target"`
+			} `json:"secrets"`
 		} `json:"services"`
 	}
 	if err := json.Unmarshal(output, &configuration); err != nil {
@@ -95,6 +99,21 @@ func TestComposePublishesOnlyTheControlPlaneAPI(t *testing.T) {
 		if filepath.Clean(configuration.Secrets[name].File) != filepath.Clean(expected) {
 			t.Errorf("Compose secret %s resolves to %q, want %q", name, configuration.Secrets[name].File, expected)
 		}
+	}
+	if _, ok := api.Environment["OC_ENCRYPTION_KEY_FILE"]; ok {
+		t.Fatal("bundled deployment must not need a key environment setting")
+	}
+	if _, ok := api.Environment["OC_AI_MAX_OUTPUT_SIZE"]; ok {
+		t.Fatal("bundled deployment must not expose a model output override")
+	}
+	var mounted bool
+	for _, secret := range api.Secrets {
+		if secret.Source == "sealing_key" && secret.Target == "/run/opencluster/credentials/sealing-key" {
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Fatal("bundled deployment must mount its provisioned key at the standard path")
 	}
 	if api.Environment["OC_AI_PROVIDER"] != "openrouter" || api.Environment["OC_AI_MODEL"] != "vendor/model" {
 		t.Fatal("Compose must use the explicitly configured provider and model")
@@ -151,6 +170,9 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 	if strings.Contains(string(output), "OC_AI_PROVIDER") || strings.Contains(string(output), "OC_AI_MODEL") ||
 		strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
 		t.Fatal("Helm must leave model generation disabled until an operator configures an exact provider and model")
+	}
+	if strings.Contains(string(output), "OC_ENCRYPTION_KEY_FILE") || strings.Contains(string(output), "OC_AI_MAX_OUTPUT_SIZE") {
+		t.Fatal("standard Helm deployment must not set key path or model output overrides")
 	}
 	if strings.Contains(string(output), "kind: Job") {
 		t.Fatal("a normal Helm deployment must not run migrations")
