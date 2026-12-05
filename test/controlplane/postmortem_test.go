@@ -137,7 +137,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = connection.Close(t.Context()) }()
-	if _, err := connection.Exec(t.Context(), `
+	seeded, err := connection.Exec(t.Context(), `
 		WITH sources AS (
 		    INSERT INTO conversation (org_id, conversation_id, incident_id, source, title)
 		    SELECT $1, gen_random_uuid(), $2, source, source
@@ -157,8 +157,9 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		UNION ALL
 		SELECT org_id, conversation_id, 2, 1, 'author', 'On call',
 		       'Web testimony linked to a private Investigation.', now()-interval '1 hour', now(), investigation_id
-		  FROM sources CROSS JOIN private_investigation WHERE source = 'web'`, surfaceOrg, incident); err != nil {
-		t.Fatal(err)
+		  FROM sources CROSS JOIN private_investigation WHERE source = 'web'`, surfaceOrg, incident)
+	if err != nil || seeded.RowsAffected() != 3 {
+		t.Fatalf("seeding Web and Slack testimony: %d rows, %v", seeded.RowsAffected(), err)
 	}
 	assessment, successfulRead, failedRead := uuid.New(), uuid.New(), uuid.New()
 	if _, err := connection.Exec(t.Context(), `
