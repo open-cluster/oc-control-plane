@@ -48,8 +48,8 @@ The following path is the primary product walkthrough.
    the execution lease. Chat commits its assistant Message and Conversation checkpoint
    together.
 10. **Cited Findings** refer to successful Tool Runs. Causal Findings state a mechanism.
-    New citations use Tool Run UUIDs. Historical ordinal links continue to resolve while
-    their evidence is retained. Investigation details report unavailable evidence separately
+    Tool Run UUIDs address observations. Retained citations preserve their original
+    provenance and expose resolved UUIDs when available. Investigation details report unavailable evidence separately
     from the limitations recorded in the Conclusion.
 11. **Action Proposals** contain a title, rationale, verification step, and optional
     evidence citations. They are recommendations for the operator.

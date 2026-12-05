@@ -119,7 +119,11 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		if _, present := contract.Runs[0]["hypothesisId"]; present {
 			t.Fatalf("Investigation detail still exposes hypothesisId: %s", body)
 		}
-		observationPath := plane.base(surfaceOrg) + "/investigations/" + ref.InvestigationID.String() + "/runs/1/observation"
+		legacyPath := plane.base(surfaceOrg) + "/investigations/" + ref.InvestigationID.String() + "/runs/1/observation"
+		if status, body := plane.call(t, http.MethodGet, legacyPath, nil); status != http.StatusNotFound {
+			t.Errorf("retired ordinal endpoint returned %d: %s", status, body)
+		}
+		observationPath := plane.base(surfaceOrg) + "/tool-runs/" + source.Runs[0].ID.String() + "/observation"
 		code, retained := plane.call(t, http.MethodGet, observationPath, nil)
 		var observation struct {
 			ID              uuid.UUID
@@ -274,11 +278,9 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[1], privateChat); err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{"", "/runs/1/observation"} {
-		path := plane.base(surfaceOrg) + "/investigations/" + ids[1].String() + suffix
-		if status, body := plane.call(t, http.MethodGet, path, nil); status != http.StatusNotFound {
-			t.Fatalf("a web read found private Slack evidence: %d %s", status, body)
-		}
+	privateInvestigation := plane.base(surfaceOrg) + "/investigations/" + ids[1].String()
+	if status, body := plane.call(t, http.MethodGet, privateInvestigation, nil); status != http.StatusNotFound {
+		t.Fatalf("a web read found private Slack evidence: %d %s", status, body)
 	}
 	privateObservation := plane.base(surfaceOrg) + "/tool-runs/" + runIDs[1].String() + "/observation"
 	if status, body := plane.call(t, http.MethodGet, privateObservation, nil); status != http.StatusNotFound {
