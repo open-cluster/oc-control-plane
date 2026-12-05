@@ -18,15 +18,15 @@ and every Organization-owned query predicates on its identifier. Webhook intake
 has separate authentication and contracts even though it shares the HTTP server.
 Operational probes remain outside the product OpenAPI contract.
 
-OpenCluster currently ships observation/read tools. The capability runtime does not assume
-that all future capabilities are reads. State-changing capabilities will require explicit
-authorization, approval, idempotency and audit semantics before they are enabled.
+OpenCluster uses read-only Tools to gather evidence. AgentScope handles model
+calls, Tool scheduling, context management, and reply recovery. OpenCluster owns
+execution admission, authorization, durable checkpoints, Tool Runs, and result
+publication. Chat and Investigations share the runtime.
 
-Provider adapters or Relay execute eligible Tools, and the Investigation engine records bounded Tool Runs and cited results.
-Maintenance cleanup is conditional on those consumers. Relay conflict history is part of
-the audit record and follows each Organization's audit retention policy. Captured workload changes
-stay durable until an equivalent shipped surface replaces them or the contract is explicitly
-retired.
+The Relay executes authorized Kubernetes reads. PostgreSQL stores product state,
+execution status, and evidence. Action Proposals are recommendations for human
+review; they do not execute production changes.
+
 The public control-plane repository owns this documentation and HTTP contract. The
 Apache-licensed Relay protocol is consumed from the pinned
 `github.com/open-cluster/oc-relay/gen/go` module. Review the repository

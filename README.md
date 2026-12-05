@@ -28,13 +28,9 @@ OpenCluster reports cited findings, explicit limitations, and recommended next s
 Every material Finding is backed by the Tool Runs that support it, so operators can inspect
 how a conclusion was reached instead of treating the AI response as a black box.
 Uncertainty, missing telemetry, and unresolved assumptions remain explicit.
-Tool Runs preserve subsecond execution timing separately from source-query bounds.
-Each Tool Run has a stable evidence ID. Retained citations keep their original ordinal links.
-Investigation details indicate when a cited Tool Run is no longer available.
-Web reports, Conversation turns, and event streams enforce source access for both citation forms.
-Source limits and content clipped for the model remain distinct limitations.
-Editors and Admins can inspect retained bounded observations for Investigations and
-web Conversations. Tool Run metadata is available separately in execution snapshots.
+Citations identify the Tool Runs behind findings. Editors and Admins can inspect
+available observations from Investigations and web Conversations. Missing or
+incomplete evidence is reported explicitly.
 
 > OpenCluster is pre-release software. APIs and storage may change before the first stable release.
 > Live model qualification for OSS v0.1 is tracked in [#230](https://github.com/open-cluster/oc-control-plane/issues/230).
@@ -45,10 +41,8 @@ web Conversations. Tool Run metadata is available separately in execution snapsh
 2. Open an **Investigation** for an evidence-backed report, or use the one started by a firing alert. The report records Findings, Action Proposals, and limitations.
 3. Review the report's evidence. Resolved Incidents can produce reviewed **Postmortems**.
 
-Web Chat restores its Conversation checkpoint across replies. AgentScope compacts model context
-while visible Messages remain available. Explicit Investigations own independent checkpoints and
-keep completed reports immutable. New reports cite Tool Run UUIDs. The ordinal observation route
-serves retained records.
+Chat retains context across replies. Investigations run independently and produce
+reports with Tool Run citations.
 
 ## Integrations
 
@@ -73,13 +67,8 @@ for API setup and provider authorization.
 
 ## Capabilities
 
-OpenCluster currently ships observation and read capabilities.
-
-The capability model is not permanently limited to reads. State-changing capabilities must
-add explicit authorization, human approval, idempotency, auditability, and verification
-before they are enabled.
-
-Today, OpenCluster recommends actions but does not execute production changes.
+OpenCluster gathers evidence through read-only Tools and recommends actions for
+human review. It does not execute production changes.
 
 ## Architecture
 
@@ -185,13 +174,9 @@ docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml up
 Run one migration command at a time per database before starting the control plane for a
 new installation or release. Repeating the command skips applied migrations. The control
 plane checks schema compatibility at startup using a read-only transaction.
-The initial v0.1 migration remains the schema baseline. Databases from earlier
-development builds are not upgraded in place. Back up retained data and provision an
-empty application database for v0.1. The migration command never resets an existing database.
-
-For the Investigation lifecycle migration, stop older control-plane processes before applying
-the migration and start the upgraded release afterward. Existing Investigations with executions
-use the execution lifecycle. Retained Investigations without executions keep their historical status.
+Use a fresh database or one with a supported migration history. Back up PostgreSQL
+and its encryption key separately before upgrading. Stop the control plane before
+applying migrations for a new release.
 
 Follow [Docker Compose setup](https://docs.open-cluster.io/self-hosting/docker-compose) for installation and private initial signup.
 With a compatible frontend, open `/setup` over a trusted private connection to create
@@ -200,7 +185,6 @@ until the first Admin is created. A fresh or reset database allows the first cal
 The standalone backend uses port `8081`. Its default local public origin is
 `http://localhost:8081`. A separately deployed frontend must provide its own verified routing.
 Helm requires `server.publicURL` to be set to the deployment's actual public origin.
-Model requests use provider context-limit responses for bounded recovery. Output limits are handled internally.
 
 ## Development
 

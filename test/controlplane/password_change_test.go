@@ -120,6 +120,6 @@ func TestRecoveryCLIAfterBootstrapRetirement(t *testing.T) {
 		"organizationName": "Operations", "email": "another@example.test", "password": recoveredPassword,
 	})
 	if bootstrap.status != http.StatusConflict {
-		t.Fatalf("retired bootstrap = %d: %s", bootstrap.status, bootstrap.body)
+		t.Fatalf("bootstrap after recovery = %d: %s", bootstrap.status, bootstrap.body)
 	}
 }

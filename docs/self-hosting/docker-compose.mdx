@@ -121,42 +121,19 @@ must read the same key. A missing key requires recovery from backup to reopen st
 Integration credentials. Protect the backup files with the same access controls as the
 originals.
 
-## Upgrade an existing Compose installation
+## Upgrades
 
-Keep the existing Compose project name, database volume, and credential files. Existing
-host-file overrides continue to work through `OPENCLUSTER_POSTGRES_PASSWORD_FILE`,
-`OPENCLUSTER_DATABASE_DSN_FILE`, `OPENCLUSTER_ENCRYPTION_KEY_FILE`, and
-`OPENCLUSTER_AI_API_KEY_FILE`. To adopt the standard bundled layout, copy the original
-database password, DSN, and key into `.secrets/bundled` using the names
-`postgres-password`, `postgres-dsn`, and `encryption-key` with file mode `600`.
-Preparation refuses to create replacement credentials when it finds an existing
-database volume, an incomplete bundle, or an explicit database or key path.
+Keep the same Compose project, PostgreSQL volume, and deployment credentials.
+Back up the database and encryption key separately. Stop the control plane,
+apply the matching release's migrations once, then start the new release with
+the same credentials.
 
-In your deployment environment, rename the old `OPENCLUSTER_` prefixes to `OC_` for
-`AI_PROVIDER`, `AI_MODEL`, `PUBLIC_URL`, `LOG_LEVEL`,
-`RELAY_ADDRESS`, and `RELAY_SPKI_PINS`. The GitHub override uses `OC_GITHUB_APP_ID`,
-`OC_GITHUB_CLIENT_ID`, and `OC_GITHUB_CLIENT_SECRET`. Remove the retired worker and
-Investigation queue overrides, and remove any previous model output-limit override.
-Verify the selected model’s default output behavior and cost before upgrading.
-Helm and standalone deployments can use an [external
-PostgreSQL database](/self-hosting/helm).
+Run one migration command at a time per database. Applied migrations are skipped
+on repeat runs. The migration command rejects unsupported schema histories and
+does not reset existing data. Do not run mixed application versions against the
+same database.
 
-## Pre-release database compatibility
-
-OpenCluster v0.1 starts a supported schema history with `0001_initial`. Databases
-created by earlier development builds are **not upgraded automatically**. The migration
-command refuses unsupported schema histories without modifying their records.
-
-Before replacing a pre-release installation, back up PostgreSQL and preserve its
-encryption key. If you want to run v0.1, provision a **new, empty application database**
-and run the migration command against it. This does not transfer old accounts,
-Integrations, Investigations, or reports. Do not delete a volume or reuse an old
-database unless you have explicitly decided how to preserve its data.
-
-Future compatible releases will add new immutable migrations. Stop the old control
-plane and back up its database before applying those migrations. Run one migration
-command at a time per database. Repeating the command skips applied migrations. Do not run mixed
-application versions against one database.
+For an external PostgreSQL deployment, see [Helm](/self-hosting/helm).
 
 ## Failure states
 

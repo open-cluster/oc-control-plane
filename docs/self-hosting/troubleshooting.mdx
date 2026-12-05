@@ -3,14 +3,14 @@ title: "Troubleshooting"
 description: "Diagnose readiness, webhook, Relay, provider, and Investigation failures without exposing secrets."
 ---
 
-Start with health and readiness, then inspect structured logs using the request identifier. Never paste cookies, bootstrap tokens, webhook secrets, model keys, or raw customer payloads into an issue.
+Start with health and readiness, then inspect structured logs using the request identifier. Never paste cookies, webhook secrets, model keys, or raw customer payloads into an issue.
 
 For webhook failures, distinguish permanent `400` or `401` responses from retryable `429` and `503` responses. For Relay failures, verify outbound connectivity, certificate pins, protocol compatibility, and the closed capability list. For provider failures, check the mounted key file, model name, outbound HTTPS, quota, and timeout. OpenRouter credential rejections indicate HTTP 401. Check that the mounted key is active.
 
 An Investigation ending `concluded` may still be inconclusive or require human input.
 Review its `conclusionStatus`, limitations, and `stoppedBy` before sending a follow-up.
-An interrupted Investigation remains `running` until failure recovery records `failed`.
-It does not return to the queue.
+Interrupted work can resume from its saved checkpoint. Check the current execution
+status before starting another Investigation.
 
 Use `request_id` for HTTP logs and `trace_id` when tracing is configured. For Tool
 execution and agent warnings, including OpenRouter credential rejection, search
@@ -45,8 +45,8 @@ PostgreSQL is the durable source of truth. The deployment encryption key is also
 to recover sealed Integration credentials. Protect database backups as production data
 and keep the encryption key under separate custody.
 
-OSS v0.1 does not publish a rehearsed backup, restore, or in-place upgrade procedure. Do
-not infer one from image tags. If recovery is required, use a PostgreSQL-consistent method
-supported by your database platform, restore into an isolated deployment running the same
-OpenCluster version, and verify readiness, sign-in, Organization isolation, Integration
-verification, and one new cited Investigation before changing production traffic.
+Restore a consistent PostgreSQL backup and its original encryption key into an
+isolated deployment running the same OpenCluster version. Verify readiness,
+sign-in, Organization access, Integration credentials, and a cited Investigation
+before restoring production traffic. Validate this recovery procedure for your
+deployment before relying on it.

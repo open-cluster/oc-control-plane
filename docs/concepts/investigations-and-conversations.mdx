@@ -27,7 +27,7 @@ Check the source, timestamps, requested interval, and incomplete-result indicato
 
 ## Inspect a cited observation
 
-Editors and Admins can use the Tool Run UUID to inspect a retained observation for an Investigation or a web Conversation in their Organization. Viewers can read summaries and Tool Run metadata. In impact, findings, hypotheses, and Action Proposals, Investigation details include a UUID-only reference alongside a retained ordinal when the cited Tool Run is available to the caller. Pruned citations keep their original address. The web API excludes Slack Chat observations. [Inspect a retained Tool observation](/api-reference/investigations/inspect-one-retained-tool-observation).
+Editors and Admins can use the Tool Run UUID to inspect a retained observation for an Investigation or a web Conversation in their Organization. Viewers can read summaries and Tool Run metadata. The web API excludes Slack Chat observations. [Inspect a retained Tool observation](/api-reference/investigations/inspect-one-retained-tool-observation).
 
 Observations are bounded and may omit source content. Older observations can be unavailable. See [response details](/api-reference/investigations/inspect-one-retained-tool-observation) for fields and [Security](/security/overview) for sensitivity and retention.
 
@@ -45,4 +45,4 @@ The draft distinguishes supported findings from unresolved explanations and attr
 
 See [Run your first investigation](/getting-started/run-your-first-investigation) for the question-to-answer workflow.
 
-Postmortems saved before edit tracking can be corrected directly. If regeneration returns a conflict for one of these reports, retain its existing edits through the correction workflow.
+If regeneration returns a conflict, preserve the existing report through the correction workflow.

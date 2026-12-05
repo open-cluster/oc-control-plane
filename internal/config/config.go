@@ -3,7 +3,6 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -126,9 +125,6 @@ type Config struct {
 }
 
 func Load(lookup func(string) (string, bool)) (Config, error) {
-	if raw, _ := lookup("OC_AI_MAX_OUTPUT_SIZE"); strings.TrimSpace(raw) != "" {
-		return Config{}, errors.New("OC_AI_MAX_OUTPUT_SIZE has been retired; remove it before upgrading and verify the selected model behaves as expected with its default output policy")
-	}
 	cfg := Config{
 		HTTPListenAddress:        ":8081",
 		ExecutionWorkers:         defaultExecutionWorkers,

@@ -1,15 +1,11 @@
 ---
 title: "Configuration"
-description: "Configure startup settings, direct or file secrets, and configuration rollouts."
+description: "Configure OpenCluster, model providers, deployment secrets, and optional services."
 ---
 
-OpenCluster uses safe defaults for server addresses, local authentication, logs,
-telemetry, investigation limits, concurrency, retention, retries, request timeouts, and
-shutdown. A normal installation supplies database and encryption credentials plus its
-public URL. Add AI credentials to enable Investigations. Keep uninitialized deployments
-private until the first administrator has been created.
-
-Set `OC_*` environment variables to override the built-in defaults.
+Configure OpenCluster through environment variables. Docker Compose provisions the
+bundled database credentials and encryption key; Helm uses your existing Secrets.
+Choose a model provider, model ID, and API key to enable Chat and Investigations.
 
 ## Minimal configuration
 
@@ -118,30 +114,6 @@ administrator bootstrap token protects this endpoint. Keep the API inaccessible 
 untrusted callers, including reverse proxies and other workloads, until signup completes.
 Existing Organization or User records prevent another initial signup.
 
-When upgrading, remove retired administrator bootstrap-token inputs. Retain the
-database and encryption key. Existing identities and sessions remain valid.
-
-## Upgrading from YAML configuration
-
-Before upgrading a deployment that uses `OC_CONFIG_FILE`, move its settings into the
-service environment, including the environment used by migration and password recovery.
-Use absolute paths for secret files that the YAML file previously referenced through
-relative paths. Keep any environment overrides already in effect. Remove
-`OC_CONFIG_FILE` after copying the settings. Startup refuses a remaining YAML path so it
-cannot silently lose configuration.
-
-| Previous YAML fields | Environment settings |
-| --- | --- |
-| `server.address`, `server.publicURL` | `OC_SERVER_ADDRESS`, `OC_PUBLIC_URL` |
-| `telemetry.logLevel`, `telemetry.otlpEndpoint` | `OC_LOG_LEVEL`, `OC_OTLP_ENDPOINT` |
-| `database.dsnFile`, `security.encryptionKeyFile` | `OC_DATABASE_DSN_FILE`, `OC_ENCRYPTION_KEY_FILE` |
-| `relay.address`, `relay.spkiPins` | `OC_RELAY_ADDRESS`, `OC_RELAY_SPKI_PINS` (comma-separated) |
-| `ai.provider`, `ai.model`, `ai.apiKeyFile` | `OC_AI_PROVIDER`, `OC_AI_MODEL`, `OC_AI_API_KEY_FILE` |
-| `oidc.issuer`, `oidc.clientID`, `oidc.clientSecretFile` | `OC_OIDC_ISSUER`, `OC_OIDC_CLIENT_ID`, `OC_OIDC_CLIENT_SECRET_FILE` |
-| `slack.clientID`, `slack.clientSecretFile`, `slack.signingSecretFile`, `slack.interactivity` | `OC_SLACK_CLIENT_ID`, `OC_SLACK_CLIENT_SECRET_FILE`, `OC_SLACK_SIGNING_SECRET_FILE`, `OC_SLACK_INTERACTIVITY` |
-| `github.appID`, `github.privateKeyFile`, `github.clientID`, `github.clientSecretFile` | `OC_GITHUB_APP_ID`, `OC_GITHUB_APP_PRIVATE_KEY_FILE`, `OC_GITHUB_CLIENT_ID`, `OC_GITHUB_CLIENT_SECRET_FILE` |
-| `investigations.workers`, `investigations.maxPendingPerOrganization` | The application uses its internal limits. |
-
 ## Applying changes
 
 Configuration and secret files are read once at startup. A file update does not reload
@@ -152,91 +124,39 @@ existing Secret, run `kubectl rollout restart deployment/<release>-opencluster`,
 `kubectl rollout status deployment/<release>-opencluster`. Confirm `/readyz` and a bounded
 Investigation before considering the change complete.
 
-Set `OC_LOG_LEVEL` to `debug`, `info`, `warn`, or `error`. The default is `info`.
-Logs are flat JSON on stderr, with `time`, `level`, and `msg`. Request and Tool
-execution durations use numeric `duration_ms`. Routine requests, including successful
-health probes, are DEBUG. Readiness failures produce a safe, correlated WARN.
-Tool execution logs include the Integration, Investigation, Tool Run UUID, and outcome,
-without query arguments or observations. Opaque adapter errors remain DEBUG because
-they can include malformed queries. Recognized network errors and timeouts use WARN.
-Use `OC_OTLP_ENDPOINT` when exporting traces to a collector.
+Set `OC_LOG_LEVEL` to `debug`, `info`, `warn`, or `error` (default: `info`). Logs
+are structured JSON. Set `OC_OTLP_ENDPOINT` to export traces to an OpenTelemetry collector.
+See [Troubleshooting](/self-hosting/troubleshooting) for diagnosing failures.
 
-OpenTelemetry traces cover API and webhook requests, PostgreSQL queries, and Relay
-gRPC calls when Relay is enabled. Use the Investigation or Chat execution status to
-inspect model progress and outcomes.
-Local authentication is always available. OIDC is enabled when its issuer, client ID, and
-client secret are all configured. A partial OIDC configuration stops startup. Relay is
-optional and listens separately from HTTP.
-Customer Relays initiate outbound connections and pin the configured control-plane key.
-New Organizations retain Audit Events for 90 days. Admins can set automatic retention
-to 1–365 days or use 0 to disable automatic pruning. [Manage your Organization policy](/api-reference/policy/replace-organization-policy).
+Local authentication is always available. To enable OIDC, configure its issuer,
+client ID, and client secret together.
 
-Browser sessions have fixed idle and maximum lifetimes.
+Audit Events are retained for 90 days by default. Admins can choose 1–365 days,
+or 0 to disable automatic pruning, through the
+[Organization policy](/api-reference/policy/replace-organization-policy).
 
 ## Model provider
 
-Anthropic and OpenRouter are the deployment providers targeted for OSS v0.1.
-Live model qualification for this release is pending. Set `OC_AI_PROVIDER` to
-`anthropic` or `openrouter`, set `OC_AI_MODEL` to your exact model identifier, and set
-`OC_AI_API_KEY_FILE` to the mounted deployment credential.
+Anthropic and OpenRouter are the target providers for OSS v0.1. Live model
+qualification is pending.
 
-The control plane also implements OpenAI, Gemini, DeepSeek, DashScope, Moonshot,
-xAI, and Ollama. Those adapters are outside the OSS v0.1 deployment support scope.
-Packaged deployments offer no Ollama endpoint setting, and the Ollama adapter uses
-a fixed 32,768-token context window.
+Set `OC_AI_PROVIDER` to `anthropic` or `openrouter`, `OC_AI_MODEL` to the exact
+model identifier, and `OC_AI_API_KEY` or `OC_AI_API_KEY_FILE` to the credential.
+The model must support Tool calling and structured responses. All Organizations
+use the deployment's configured model.
 
-For OpenRouter, use the full model identifier from your provider account. Requests
-require native Tool calling and support for the supplied parameters. OpenCluster disables provider
-fallbacks, denies data collection, requires zero data retention, and sorts eligible
-endpoints by price. Account restrictions still apply. If no endpoint satisfies these
-requirements, the Investigation fails. OpenCluster never relaxes them or selects another model.
+OpenCluster manages context and output allowances automatically. Token usage
+reported by providers may be incomplete and is not a billing ledger.
 
-Anthropic retains native thinking
-continuation. OpenRouter retains the model's native reasoning continuation without adding
-unsupported reasoning controls.
+For OpenRouter, OpenCluster requires zero data retention, denies data collection,
+disables provider fallbacks, requires supported parameters, and sorts eligible
+endpoints by price. Requests fail when no eligible endpoint is available.
 
-Anthropic thinking controls follow known model compatibility. Models requiring manual
-thinking retain it during finalization. Models that reject forced Tool selection use
-automatic choice with the same structured-result validation. Unrecognized model IDs are
-sent unchanged with provider defaults for optional thinking and effort controls. A model
-that cannot satisfy the result contract fails clearly. OpenCluster does not replace it.
+After configuring a model, restart the control plane, check `/readyz`, and run an
+Investigation to verify provider access and structured results.
 
-Token usage comes from provider responses. Missing or invalid categories are unavailable,
-not measured zero. When a cache breakdown is missing or inconsistent, input can include
-unsplit prompt usage rather than a measured uncached count. Reasoning is already included
-in output usage. Stored totals sum available measurements and may be incomplete.
-
-### Model budgets
-
-OpenRouter uses the selected provider's default completion allowance unless an
-operation supplies a smaller explicit limit, such as Chat title generation.
-Anthropic requires an output allowance: OpenCluster uses an internal budget of
-32,000 tokens, constrained by the pinned SDK's model output capacity when known.
-Output allowances include reasoning where applicable and are distinct from the
-model's context capacity. Before upgrading, remove the retired
-`OC_AI_MAX_OUTPUT_SIZE` setting and any former YAML or Helm output-limit override.
-Verify the chosen model's output behavior and cost, especially when migrating
-from an explicitly configured limit.
-Requests are sent directly. The provider determines whether the context fits. After an
-actual context rejection, OpenCluster can retry once with optional context removed,
-or with only finalization available when no optional context can be removed. Current
-Messages and completed Tool exchanges remain intact. A rejected recovery fails the
-Investigation rather than claiming an answer.
-
-Provider retries share the configured request deadline, including time spent waiting.
-Anthropic retry delays are respected without shortening them. An ambiguous connection failure
-can cause repeated inference when the SDK retries. Reported usage is not a complete billing ledger.
-
-Restart the control plane, wait for `/readyz`, and run one bounded Investigation. Startup
-proves that the file is readable. Only a completed Investigation proves that the selected
-provider and model satisfy the structured result contract. For authentication, quota,
-rate-limit, or unsupported-model errors, correct the provider account or model and start
-a new Investigation.
-
-OpenCluster sends bounded Investigation context, Tool summaries, and the structured
-result contract. It does not persist or expose model chain-of-thought. Review the
-[security model](/security/overview) and the provider's retention, regional processing,
-and training terms before production use.
+Review the [security model](/security/overview) before sending production data
+to a model provider.
 
 ## Environment reference
 
@@ -264,16 +184,6 @@ and training terms before production use.
 | `OC_GITHUB_CLIENT_SECRET` / `OC_GITHUB_CLIENT_SECRET_FILE` | OAuth client secret. Use a direct value or file. Do not set both. |
 | `OC_GITHUB_APP_ID` | Deployment GitHub App ID. |
 | `OC_GITHUB_APP_PRIVATE_KEY` / `OC_GITHUB_APP_PRIVATE_KEY_FILE` | GitHub App private-key file. Direct value or file. Do not set both. |
-
-The OSS binary uses one mounted AI deployment for every Organization.
-
-Back up retained installation data before replacing a pre-release deployment. This baseline
-requires a fresh application database and does not import retained data from an older schema.
-
-The shared HTTP server allows 10 seconds for headers, 30 seconds to read a request,
-30 seconds to write a response, and 60 seconds for an idle connection. Restart after a
-change, then verify `/healthz`, `/readyz`, sign-in, Organization access, Integration
-verification, and one bounded Investigation.
 
 ## Webhook admission limits
 

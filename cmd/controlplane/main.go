@@ -79,6 +79,6 @@ func recoverLocalPassword(
 	if err = identity.RecoverLocalPassword(ctx, database, user, input); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(output, "Local password recovered; all User sessions were revoked. Bootstrap remains retired.")
+	_, err = fmt.Fprintln(output, "Local password recovered; all User sessions were revoked.")
 	return err
 }

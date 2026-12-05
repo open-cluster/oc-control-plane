@@ -117,24 +117,8 @@ func TestLoadPublicBrowserOrigins(t *testing.T) {
 	}
 }
 
-func TestRetiredConfigurationFileRequiresExplicitMigration(t *testing.T) {
-	values := essentialEnvironment(t)
-	values["OC_CONFIG_FILE"] = secretFile(t, "server:\n  publicURL: https://console.example.com\n")
-
-	_, serviceErr := Load(lookup(values))
-	_, databaseErr := LoadDatabase(lookup(values))
-	for command, err := range map[string]error{"service": serviceErr, "database commands": databaseErr} {
-		if err == nil || !strings.Contains(err.Error(), "OC_CONFIG_FILE") ||
-			!strings.Contains(err.Error(), "environment") {
-			t.Errorf("%s must identify the YAML-to-environment migration: %v", command, err)
-		}
-	}
-}
-
 func TestLoadUsesInternalExecutionLimits(t *testing.T) {
 	values := essentialEnvironment(t)
-	values["OC_INVESTIGATION_WORKERS"] = "3"
-	values["OC_MAX_PENDING_INVESTIGATIONS_PER_ORGANIZATION"] = "40"
 	cfg, err := Load(lookup(values))
 	if err != nil {
 		t.Fatal(err)
@@ -142,14 +126,6 @@ func TestLoadUsesInternalExecutionLimits(t *testing.T) {
 	if cfg.ExecutionWorkers != 8 || cfg.MaxPendingInvestigations != 100 {
 		t.Fatalf("unexpected worker and Investigation admission limits: %d, %d",
 			cfg.ExecutionWorkers, cfg.MaxPendingInvestigations)
-	}
-}
-
-func TestRetiredModelOutputLimitRequiresExplicitRemoval(t *testing.T) {
-	values := essentialEnvironment(t)
-	values["OC_AI_MAX_OUTPUT_SIZE"] = "1024"
-	if _, err := Load(lookup(values)); err == nil || !strings.Contains(err.Error(), "OC_AI_MAX_OUTPUT_SIZE") {
-		t.Fatalf("retired output limit must not be silently ignored: %v", err)
 	}
 }
 

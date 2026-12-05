@@ -49,8 +49,7 @@ sessions and requires sign-in again. An Admin cannot replace another User's
 password through the Membership API. OIDC Users manage credentials through
 their identity provider.
 
-Before upgrading an OIDC deployment, check its issuer's signing keys. RSA keys
-must be 4096 bits or fewer for OpenCluster to verify the sign-in token.
+OIDC issuers using RSA signing keys must use keys of 4096 bits or fewer.
 
 Deployment operators can recover an existing enabled local account using its User UUID:
 
@@ -77,11 +76,8 @@ restrictions and perform first signup through a trusted connection, such as an a
 loopback-bound port-forward, before enabling public ingress. An accidentally reset or
 replaced database reopens signup and must also be initialized privately.
 
-Retained Organizations and Users close signup across restarts, upgrades, Membership
-removal, disabled accounts, and ordinary account removal. Concurrent signup is serialized
-in PostgreSQL. Remove obsolete administrator token inputs and
-`security.bootstrapTokenFile` from old YAML before upgrading. No signup-specific schema
-migration is needed. Relay enrollment credentials remain separate and unchanged.
+Initial signup is unavailable while Organization or User records exist.
+Concurrent signup is serialized in PostgreSQL.
 
 Sessions belong to the User and store no Organization or Role. Each request resolves the
 User's one current Membership, so Role changes take effect immediately and Membership
