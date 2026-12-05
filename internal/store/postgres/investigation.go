@@ -132,11 +132,20 @@ func (p *Database) investigation(
 	}
 	refs, historical := resultEvidence(found)
 	missing, err := evidenceMissing(ctx, pool, organization, found.ConversationID, refs, false)
-	if err == nil && !missing && len(historical) > 0 {
-		missing, err = historicalEvidenceMissing(ctx, pool, organization, found.ConversationID, historical)
-	}
 	if err != nil {
 		return investigation.Investigation{}, fmt.Errorf("checking cited evidence: %w", err)
+	}
+	if len(historical) > 0 {
+		resolved, err := resolveHistoricalEvidence(ctx, pool, organization, found.ConversationID, historical)
+		if err != nil {
+			return investigation.Investigation{}, fmt.Errorf("checking retained evidence: %w", err)
+		}
+		for _, ref := range historical {
+			missing = missing || resolved[ref] == uuid.Nil
+		}
+		if webOnly {
+			found.Historical.AddResolvedToolRunIDs(found.ID, resolved)
+		}
 	}
 	found.EvidenceUnavailable = missing
 	return found, nil
