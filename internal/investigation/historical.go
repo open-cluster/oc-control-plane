@@ -70,7 +70,44 @@ func (f HistoricalCitationFields) hasHistoricalFields() bool {
 	return false
 }
 
-// WithHistoricalCitations restores only the retained fields that were part of the old wire contract.
+// AddResolvedToolRunIDs supplements the retained addresses in a read projection.
+func (retained HistoricalCitations) AddResolvedToolRunIDs(
+	investigationID uuid.UUID, resolved map[HistoricalEvidenceRef]uuid.UUID,
+) {
+	if len(resolved) == 0 {
+		return
+	}
+	for section, entries := range retained {
+		if section == "limitations" {
+			continue
+		}
+		for i := range entries {
+			entry := &entries[i]
+			seen := make(map[uuid.UUID]bool, len(entry.EvidenceRefs)+len(entry.RunRefs))
+			for _, ref := range entry.EvidenceRefs {
+				if ref.InvestigationID == uuid.Nil && ref.ToolRunOrdinal == 0 {
+					seen[ref.ToolRunID] = true
+				}
+			}
+			add := func(id uuid.UUID) {
+				if id != uuid.Nil && !seen[id] {
+					entry.EvidenceRefs = append(entry.EvidenceRefs, HistoricalEvidenceRef{ToolRunID: id})
+					seen[id] = true
+				}
+			}
+			for _, ref := range entry.EvidenceRefs {
+				if ref.ToolRunOrdinal > 0 {
+					add(resolved[ref])
+				}
+			}
+			for _, ordinal := range entry.RunRefs {
+				add(resolved[HistoricalEvidenceRef{InvestigationID: investigationID, ToolRunOrdinal: ordinal}])
+			}
+		}
+	}
+}
+
+// WithHistoricalCitations restores retained addresses and their read-time UUID projections.
 func WithHistoricalCitations(document []byte, retained HistoricalCitations) ([]byte, error) {
 	if len(retained) == 0 {
 		return document, nil

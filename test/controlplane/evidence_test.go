@@ -51,7 +51,12 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 	refs := []investigation.HistoricalEvidenceRef{{InvestigationID: ids[0], ToolRunOrdinal: 1}, {InvestigationID: ids[1], ToolRunOrdinal: 1}}
 	for index, id := range ids {
 		conclusion := map[string]any{"status": "answer_only", "summary": "Prior observations."}
-		if index == 2 {
+		switch index {
+		case 1:
+			conclusion["findings"] = []map[string]any{{
+				"statement": "An observation in this Investigation.", "kind": "observation", "runRefs": []int{1},
+			}}
+		case 2:
 			conclusion["findings"] = []map[string]any{{
 				"statement": "Two prior observations.", "kind": "observation", "evidenceRefs": refs,
 			}}
@@ -78,6 +83,10 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 	for _, ref := range refs {
 		status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+ref.InvestigationID.String(), nil)
 		var source struct {
+			Findings []struct {
+				RunRefs      []int
+				EvidenceRefs []investigation.EvidenceRef
+			}
 			Runs []struct {
 				ID                    uuid.UUID
 				Ordinal               int
@@ -94,6 +103,11 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 			t.Fatalf("citation resolved to the wrong run: %d %s", status, body)
 		}
 		runIDs = append(runIDs, source.Runs[0].ID)
+		if ref.InvestigationID == ids[1] &&
+			(len(source.Findings) != 1 || !slices.Equal(source.Findings[0].RunRefs, []int{1}) ||
+				!slices.Equal(source.Findings[0].EvidenceRefs, []investigation.EvidenceRef{{ToolRunID: source.Runs[0].ID}})) {
+			t.Errorf("retained local citation did not expose its UUID alongside the ordinal: %s", body)
+		}
 		if source.Runs[0].StartedAt != "2026-10-28T10:00:00.123456Z" ||
 			source.Runs[0].FinishedAt != "2026-10-28T10:00:00.123789Z" || source.Runs[0].DurationMs != 0.333 {
 			t.Fatalf("Tool execution precision or fractional duration was lost: %s", body)
@@ -151,7 +165,51 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 	if runIDs[0] == runIDs[1] {
 		t.Fatal("two Investigations' first runs shared an evidence identity")
 	}
+	foreignInvestigation, foreignRun := uuid.New(), uuid.New()
+	if _, err := database.Exec(ctx, `
+		WITH source AS (
+			INSERT INTO investigation
+				(org_id, investigation_id, subject, window_from, window_until, status, concluded_at)
+			VALUES ($1, $2, 'unrelated Investigation', now()-interval '1 hour', now(), 2, now())
+			RETURNING org_id, investigation_id
+		)
+		INSERT INTO investigation_tool_run
+			(org_id, investigation_id, tool_run_id, ordinal, tool, window_from, window_until, outcome, started_at, finished_at)
+		SELECT org_id, investigation_id, $3, 1, 'read', now()-interval '1 hour', now(), 1, now(), now() FROM source`,
+		neighbourOrg, foreignInvestigation, foreignRun); err != nil {
+		t.Fatal(err)
+	}
+	rejectedRefs := []investigation.HistoricalEvidenceRef{
+		{InvestigationID: foreignInvestigation, ToolRunOrdinal: 1},
+		{InvestigationID: ids[1], ToolRunOrdinal: 1, ToolRunID: runIDs[0]},
+	}
+	rejected, err := json.Marshal(rejectedRefs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(ctx, `UPDATE investigation
+		SET conclusion = jsonb_set(conclusion, '{findings,0,evidenceRefs}', $3::jsonb)
+		WHERE org_id = $1 AND investigation_id = $2`, surfaceOrg, ids[2], rejected); err != nil {
+		t.Fatal(err)
+	}
+	status, detail := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+ids[2].String(), nil)
+	var rejectedDetail struct {
+		Findings []struct {
+			EvidenceRefs []investigation.HistoricalEvidenceRef
+		}
+		EvidenceUnavailable bool
+	}
+	decodeInto(t, detail, &rejectedDetail)
+	if status != http.StatusOK || !rejectedDetail.EvidenceUnavailable || len(rejectedDetail.Findings) != 1 ||
+		!slices.Equal(rejectedDetail.Findings[0].EvidenceRefs, rejectedRefs) {
+		t.Fatalf("resolved foreign or mismatched evidence: %d %s", status, detail)
+	}
+
 	refs[0] = investigation.HistoricalEvidenceRef{ToolRunID: runIDs[0]}
+	refs = append(refs,
+		investigation.HistoricalEvidenceRef{InvestigationID: ids[0], ToolRunOrdinal: 1},
+		investigation.HistoricalEvidenceRef{InvestigationID: ids[0], ToolRunOrdinal: 1, ToolRunID: runIDs[0]},
+	)
 	encodedRefs, err := json.Marshal(refs)
 	if err != nil {
 		t.Fatal(err)
@@ -182,14 +240,22 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 			Limitations         []investigation.Limitation
 		}
 		decodeInto(t, body, &result)
-		if status != http.StatusOK || len(result.Findings) != 1 || !slices.Equal(result.Findings[0].EvidenceRefs, refs) {
-			t.Fatalf("lost evidence origins: %d %s", status, body)
+		expected := append(slices.Clone(refs), investigation.HistoricalEvidenceRef{ToolRunID: runIDs[1]})
+		if status != http.StatusOK || len(result.Findings) != 1 || !slices.Equal(result.Findings[0].EvidenceRefs, expected) {
+			t.Errorf("retained paired citation lost its address or did not expose its UUID: %d %s", status, body)
 		}
 		if result.EvidenceUnavailable != prune || len(result.Limitations) != 1 ||
 			result.Limitations[0].Type != historicalLimitation.Type || result.Limitations[0].Statement != historicalLimitation.Statement {
 			t.Fatalf("wrong evidence availability: %s", body)
 		}
 	}
+	var unchanged bool
+	if err := database.QueryRow(ctx, `SELECT conclusion #> '{findings,0,evidenceRefs}' = $3::jsonb
+		FROM investigation WHERE org_id = $1 AND investigation_id = $2`,
+		surfaceOrg, ids[2], encodedRefs).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatalf("reading canonical evidence changed the retained citations: %v", err)
+	}
+
 	privateChat := uuid.New()
 	if _, err := database.Exec(ctx, `INSERT INTO conversation (org_id, conversation_id, source, title)
 		VALUES ($1, $2, 'slack', 'private conversation')`, surfaceOrg, privateChat); err != nil {
