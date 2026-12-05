@@ -54,7 +54,7 @@ as files. See [Compose preparation](/self-hosting/docker-compose#1-prepare-the-d
 | GitHub App credentials | Optional. The App ID and private key allow reads from existing Integrations. Connect also needs the OAuth client ID and secret. |
 | Slack App client ID and secret | Together, for Slack installation. Signed inbound events also require the signing secret. |
 | Relay listener and SPKI pins | When enabling Relay. Use the deployment's separate Relay TLS settings. |
-| Logs, telemetry, and model output allowance | Optional overrides. |
+| Logs and telemetry | Optional overrides. |
 
 ## GitHub App setup
 
@@ -189,8 +189,6 @@ fallbacks, denies data collection, requires zero data retention, and sorts eligi
 endpoints by price. Account restrictions still apply. If no endpoint satisfies these
 requirements, the Investigation fails. OpenCluster never relaxes them or selects another model.
 
-Both providers default to an output allowance of 32,000 tokens per model request,
-including reasoning. This allowance does not describe the model's context capacity.
 Anthropic retains native thinking
 continuation. OpenRouter retains the model's native reasoning continuation without adding
 unsupported reasoning controls.
@@ -209,8 +207,8 @@ in output usage. Stored totals sum available measurements and may be incomplete.
 ### Model budgets
 
 Anthropic and OpenRouter requests use an internal output allowance of 32,000 tokens,
-including reasoning, with smaller call-specific limits where applicable. Select a
-compatible model. Before upgrading, remove the retired `OC_AI_MAX_OUTPUT_SIZE` setting
+including reasoning, with smaller call-specific limits where applicable. This is not
+the model's context capacity. Select a compatible model. Before upgrading, remove the retired `OC_AI_MAX_OUTPUT_SIZE` setting
 and any former YAML or Helm output-limit override; verify the chosen model supports
 the internal allowance.
 Requests are sent directly. The provider determines whether the context fits. After an

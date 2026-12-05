@@ -177,6 +177,11 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 	if strings.Contains(string(output), "kind: Job") {
 		t.Fatal("a normal Helm deployment must not run migrations")
 	}
+	if !strings.Contains(string(output), "path: sealing-key") ||
+		strings.Contains(string(output), "path: model-key") ||
+		strings.Contains(string(output), "path: github-client-secret") {
+		t.Fatal("Helm must mount the encryption key and only the enabled optional credentials")
+	}
 
 	modelArgs := []string{"template", "opencluster", "deploy/helm/opencluster",
 		"--set", "server.publicURL=https://console.example.com",
@@ -202,6 +207,35 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 	if err != nil || !strings.Contains(string(output), "vendor/model") ||
 		!strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
 		t.Fatalf("explicit model settings must configure generation: %v: %s", err, output)
+	}
+
+	command = exec.Command("helm", append(modelArgs,
+		"--set", "model.name=vendor/model",
+		"--set", "credentials.sealingKey=existing-encryption-key",
+		"--set", "credentials.modelKey=existing-model-key",
+		"--set", "github.appID=12345", "--set", "github.clientID=client",
+		"--set", "github.privateKeyKey=existing-app-key",
+		"--set", "github.clientSecretKey=existing-oauth-secret")...)
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("rendering existing Secret entry names: %v: %s", err, output)
+	}
+	for _, expected := range []string{
+		"key: \"existing-encryption-key\"", "path: sealing-key",
+		"key: \"existing-model-key\"", "path: model-key",
+		"key: \"existing-app-key\"", "path: github-app-private-key",
+		"key: \"existing-oauth-secret\"", "path: github-client-secret",
+		"/run/opencluster/credentials/model-key",
+		"/run/opencluster/credentials/github-app-private-key",
+		"/run/opencluster/credentials/github-client-secret",
+	} {
+		if !strings.Contains(string(output), expected) {
+			t.Errorf("rendered credential projection is missing %q", expected)
+		}
+	}
+	if strings.Contains(string(output), "OC_ENCRYPTION_KEY_FILE") {
+		t.Fatal("custom Secret entry names must not require a key environment override")
 	}
 
 	command = exec.Command("helm", "template", "opencluster", "deploy/helm/opencluster",
