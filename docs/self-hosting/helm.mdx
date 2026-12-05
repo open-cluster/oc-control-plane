@@ -131,7 +131,9 @@ Set CPU and memory requests and limits based on measured workloads.
 
 Before upgrading, stop the control plane and back up PostgreSQL and its
 encryption key separately. Run the migration Job for the matching release,
-then upgrade the Deployment with the existing database and credentials.
+then upgrade the Deployment with the existing database and credentials. To keep
+generation enabled, include `model.provider` and `model.name` in the upgrade
+values with the existing model credential.
 
 Run one migration Job at a time per database. Applied migrations are skipped
 on repeat runs. Unsupported database histories are rejected without resetting

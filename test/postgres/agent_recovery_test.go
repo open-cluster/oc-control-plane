@@ -383,6 +383,8 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 	}
 	var fixture struct {
 		DSN, Provider      string
+		ModelProvider      string
+		ModelName          string
 		ContextSize        int
 		InvestigationID    uuid.UUID
 		InvestigationInput string
@@ -390,7 +392,11 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 	if err = json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	m, err := model.NewOpenAIChatModel(model.OpenAIConfig{APIKey: "fixture", BaseURL: fixture.Provider, Model: "fixture"})
+	name := fixture.ModelName
+	if name == "" {
+		name = "fixture"
+	}
+	m, err := model.NewOpenAIChatModel(model.OpenAIConfig{APIKey: "fixture", BaseURL: fixture.Provider, Model: name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,6 +428,7 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 	cfg := config.Config{
 		DatabaseDSN: fixture.DSN, HTTPListenAddress: "127.0.0.1:0", PublicURL: "http://127.0.0.1:8081",
 		SealingKey: bytes.Repeat([]byte{7}, 32), ExecutionWorkers: 1,
+		ModelProvider: fixture.ModelProvider, ModelName: fixture.ModelName,
 	}
 	if err := app.Run(t.Context(), cfg, os.Stderr, app.Options{PrepareExecution: prepare}); err != nil {
 		t.Fatal(err)
@@ -512,7 +519,10 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "agent-recovery.json")
-	data, err := json.Marshal(struct{ DSN, Provider string }{DSN: dsn, Provider: provider.URL})
+	settings := map[string]string{
+		"DSN": dsn, "Provider": provider.URL, "ModelProvider": "openai", "ModelName": "fixture",
+	}
+	data, err := json.Marshal(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,8 +566,113 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 		t.Fatal(err)
 	}
 	expireAgentClaim(t, pool, org, execution.ID)
+	settings["ModelProvider"], settings["ModelName"] = "openrouter", "different-model"
+	data, err = json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	startAgentRecoveryProcess(t, path)
 	awaitAgentResult(t, ctx, pool, org, execution.ID, answer, &modelCalls, 3)
+}
+
+func TestInterruptedChatRefusesIncompatibleModel(t *testing.T) {
+	database, org, _ := twoOrganizationsInOneDatabase(t)
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := executionOwner(t, database, org)
+
+	for _, test := range []struct {
+		name, provider, model string
+		legacy                bool
+	}{
+		{name: "changed model", provider: "openai", model: "replacement"},
+		{name: "changed provider", provider: "openrouter", model: "fixture"},
+		{name: "unidentified checkpoint", provider: "openai", model: "fixture", legacy: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			chat := openConversation(t, database, org, test.name)
+			request, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, uuid.New(),
+				conversation.NewMessage{Text: "Read the fixture port."})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var calls atomic.Int32
+			started := make(chan struct{})
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error(err)
+					return
+				}
+				if calls.Add(1) == 1 {
+					close(started)
+					<-r.Context().Done()
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				writeAgentAnswer(w, "A different model should never answer this execution.")
+			}))
+			t.Cleanup(provider.Close)
+			path := filepath.Join(t.TempDir(), "agent-recovery.json")
+			writeFixture := func(modelProvider, modelName string) {
+				t.Helper()
+				settings, err := json.Marshal(map[string]string{
+					"DSN": pool.Config().ConnString(), "Provider": provider.URL,
+					"ModelProvider": modelProvider, "ModelName": modelName,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, settings, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if test.legacy {
+				writeFixture("", "")
+			} else {
+				writeFixture("openai", "fixture")
+			}
+			stop := startAgentRecoveryProcess(t, path)
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("first execution never started a model request")
+			}
+			stop()
+
+			expireAgentClaim(t, pool, org, request.ID)
+			writeFixture(test.provider, test.model)
+			startAgentRecoveryProcess(t, path)
+			for {
+				var status execution.Status
+				var published bool
+				if err := pool.QueryRow(ctx, `SELECT status, reply_message_sequence IS NOT NULL FROM agent_execution
+					WHERE org_id = $1 AND execution_id = $2`, org, request.ID).Scan(&status, &published); err != nil {
+					t.Fatal(err)
+				}
+				if status == execution.Completed || status == execution.Failed {
+					if status != execution.Failed || published || calls.Load() != 1 {
+						t.Fatalf("incompatible checkpoint ended %s with assistant reply %t and %d model calls",
+							status, published, calls.Load())
+					}
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("incompatible checkpoint never reached a terminal state")
+				case <-time.After(30 * time.Millisecond):
+				}
+			}
+		})
+	}
 }
 
 func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {
