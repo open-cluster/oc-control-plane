@@ -42,7 +42,7 @@ func (p *Database) ConversationMessages(ctx context.Context, org, id uuid.UUID, 
 		    AND e.message_sequence = m.sequence AND m.role = 1
 		 WHERE m.org_id = $1 AND m.conversation_id = $2
 		   AND c.source = 'web' AND c.deleted_at IS NULL AND m.sequence > $3
-		   AND (m.role <> 2 OR `+webInvestigationSource+`)
+		   AND (m.investigation_id IS NULL OR `+webInvestigationSource+`)
 		 ORDER BY m.sequence LIMIT $4`, org, id, after, limit+1)
 	if err != nil {
 		return conversation.MessagePage{}, fmt.Errorf("reading a Conversation's Messages: %w", err)

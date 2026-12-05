@@ -251,16 +251,23 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 	}
 	if _, err := database.Exec(ctx, `INSERT INTO conversation_message
 		(org_id, conversation_id, sequence, role, text, investigation_id, window_from, window_until)
-		VALUES ($1, $2, 1, 2, 'prior restricted summary', $3, now()-interval '1 hour', now())`,
-		surfaceOrg, webChat, ids[2]); err != nil {
+		VALUES ($1, $2, 1, 2, 'prior restricted summary', $3, now()-interval '1 hour', now()),
+		       ($1, $2, 2, 1, 'prior restricted question', $3, now()-interval '1 hour', now()),
+		       ($1, $2, 3, 1, 'ordinary Web question', NULL, now()-interval '1 hour', now()),
+		       ($1, $2, 4, 2, 'public historical summary', $4, now()-interval '1 hour', now())`,
+		surfaceOrg, webChat, ids[2], current); err != nil {
 		t.Fatal(err)
 	}
 	for _, suffix := range []string{"", "/messages"} {
 		path := plane.base(surfaceOrg) + "/conversations/" + webChat.String() + suffix
 		status, body := plane.call(t, http.MethodGet, path, nil)
 		if status != http.StatusOK || strings.Contains(body, "prior restricted summary") ||
-			strings.Contains(body, ids[2].String()) {
+			strings.Contains(body, "prior restricted question") || strings.Contains(body, ids[2].String()) {
 			t.Errorf("web Conversation projection exposed restricted history or failed: %d %s", status, body)
+		}
+		if suffix == "/messages" && (!strings.Contains(body, "ordinary Web question") ||
+			!strings.Contains(body, "public historical summary") || !strings.Contains(body, current.String())) {
+			t.Errorf("web Conversation lost authorized Messages: %d %s", status, body)
 		}
 	}
 
