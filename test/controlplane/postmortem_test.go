@@ -143,12 +143,21 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		    SELECT $1, gen_random_uuid(), $2, source, source
 		      FROM (VALUES ('web'), ('slack')) allowed(source)
 		    RETURNING org_id, conversation_id, source
+		), private_investigation AS (
+		    INSERT INTO investigation (org_id, investigation_id, conversation_id, subject, window_from, window_until)
+		    SELECT org_id, gen_random_uuid(), conversation_id, 'Private Investigation', now()-interval '1 hour', now()
+		      FROM sources WHERE source = 'slack'
+		    RETURNING investigation_id
 		)
 		INSERT INTO conversation_message (org_id, conversation_id, sequence, role, author_id, author_name,
-		    text, window_from, window_until)
+		    text, window_from, window_until, investigation_id)
 		SELECT org_id, conversation_id, 1, 1, 'author', 'On call',
 		       CASE source WHEN 'web' THEN 'Observed the rollback.' ELSE 'Private Slack testimony.' END,
-		       now()-interval '1 hour', now() FROM sources`, surfaceOrg, incident); err != nil {
+		       now()-interval '1 hour', now(), NULL::uuid FROM sources
+		UNION ALL
+		SELECT org_id, conversation_id, 2, 1, 'author', 'On call',
+		       'Web testimony linked to a private Investigation.', now()-interval '1 hour', now(), investigation_id
+		  FROM sources CROSS JOIN private_investigation WHERE source = 'web'`, surfaceOrg, incident); err != nil {
 		t.Fatal(err)
 	}
 	assessment, successfulRead, failedRead := uuid.New(), uuid.New(), uuid.New()
@@ -245,8 +254,9 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 				t.Errorf("snapshot omitted %q", fact)
 			}
 		}
-		if strings.Contains(snapshot, "Private Slack testimony.") {
-			t.Error("native draft exposed private Slack testimony")
+		if strings.Contains(snapshot, "Private Slack testimony.") ||
+			strings.Contains(snapshot, "Web testimony linked to a private Investigation.") {
+			t.Error("native draft exposed testimony from a restricted source")
 		}
 	default:
 		t.Fatal("the configured native model was not used")

@@ -15,7 +15,7 @@ import (
 
 const acceptedConversationMessage = `-- name: AcceptedConversationMessage :one
 SELECT sequence, role, author_id, author_name, text, source_reference,
-       investigation_id, created_at, window_from, window_until
+       created_at, window_from, window_until
 FROM conversation_message
 WHERE org_id = $1 AND conversation_id = $2
   AND sequence = $3
@@ -34,7 +34,6 @@ type AcceptedConversationMessageRow struct {
 	AuthorName      string
 	Text            string
 	SourceReference string
-	InvestigationID pgtype.UUID
 	CreatedAt       time.Time
 	WindowFrom      time.Time
 	WindowUntil     time.Time
@@ -50,7 +49,6 @@ func (q *Queries) AcceptedConversationMessage(ctx context.Context, arg AcceptedC
 		&i.AuthorName,
 		&i.Text,
 		&i.SourceReference,
-		&i.InvestigationID,
 		&i.CreatedAt,
 		&i.WindowFrom,
 		&i.WindowUntil,
@@ -202,7 +200,7 @@ SELECT $1::uuid, $2::uuid,
        $7::timestamptz, $8::timestamptz,
        $9::uuid, $10::text
 RETURNING sequence, role, author_id, author_name, text, source_reference,
-          investigation_id, created_at, window_from, window_until
+          created_at, window_from, window_until
 `
 
 type InsertConversationMessageParams struct {
@@ -225,7 +223,6 @@ type InsertConversationMessageRow struct {
 	AuthorName      string
 	Text            string
 	SourceReference string
-	InvestigationID pgtype.UUID
 	CreatedAt       time.Time
 	WindowFrom      time.Time
 	WindowUntil     time.Time
@@ -252,7 +249,6 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 		&i.AuthorName,
 		&i.Text,
 		&i.SourceReference,
-		&i.InvestigationID,
 		&i.CreatedAt,
 		&i.WindowFrom,
 		&i.WindowUntil,

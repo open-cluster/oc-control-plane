@@ -106,7 +106,7 @@ SELECT sqlc.arg(conversation_id)::uuid, sqlc.arg(org_id)::uuid,
        sqlc.arg(window_from)::timestamptz, sqlc.arg(window_until)::timestamptz,
        sqlc.narg(client_message_id)::uuid, sqlc.arg(provider_message_id)::text
 RETURNING sequence, role, author_id, author_name, text, source_reference,
-          investigation_id, created_at, window_from, window_until;
+          created_at, window_from, window_until;
 
 -- name: TouchConversation :exec
 UPDATE conversation
@@ -115,7 +115,7 @@ WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
 
 -- name: AcceptedConversationMessage :one
 SELECT sequence, role, author_id, author_name, text, source_reference,
-       investigation_id, created_at, window_from, window_until
+       created_at, window_from, window_until
 FROM conversation_message
 WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
   AND sequence = sqlc.arg(message_sequence);

@@ -51,12 +51,13 @@ func (p *Database) ConversationMessages(ctx context.Context, org, id uuid.UUID, 
 	page := conversation.MessagePage{Messages: make([]conversation.Message, 0, limit+1)}
 	for rows.Next() {
 		var row dbgen.AcceptedConversationMessageRow
-		var execution uuid.NullUUID
+		var retainedInvestigation, execution uuid.NullUUID
 		if err := rows.Scan(&row.Sequence, &row.Role, &row.AuthorID, &row.AuthorName, &row.Text,
-			&row.SourceReference, &row.InvestigationID, &row.CreatedAt, &row.WindowFrom, &row.WindowUntil, &execution); err != nil {
+			&row.SourceReference, &retainedInvestigation, &row.CreatedAt, &row.WindowFrom, &row.WindowUntil, &execution); err != nil {
 			return conversation.MessagePage{}, fmt.Errorf("scanning a Message: %w", err)
 		}
 		message := conversationMessageFromRow(row)
+		message.InvestigationID = retainedInvestigation.UUID
 		message.ExecutionID = execution.UUID
 		page.Messages = append(page.Messages, message)
 	}

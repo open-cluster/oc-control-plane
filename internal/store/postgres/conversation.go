@@ -355,7 +355,7 @@ func insertConversationMessage(
 func conversationMessageFromRow(row dbgen.AcceptedConversationMessageRow) conversation.Message {
 	return conversation.Message{
 		Sequence: row.Sequence, Role: conversation.Role(row.Role), AuthorID: row.AuthorID, AuthorName: row.AuthorName,
-		Text: row.Text, SourceReference: row.SourceReference, InvestigationID: uuid.UUID(row.InvestigationID.Bytes),
+		Text: row.Text, SourceReference: row.SourceReference,
 		CreatedAt: row.CreatedAt, WindowFrom: row.WindowFrom, WindowUntil: row.WindowUntil,
 	}
 }
