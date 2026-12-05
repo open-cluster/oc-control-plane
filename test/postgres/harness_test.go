@@ -120,22 +120,17 @@ func appendMessageForTest(
 	}
 	var written conversation.Message
 	var role conversation.Role
-	var investigationID *uuid.UUID
 	if err = tx.QueryRow(ctx, `INSERT INTO conversation_message
 		(conversation_id, org_id, sequence, role, author_id, author_name, text, window_from, window_until)
 		SELECT $1, $2, coalesce((SELECT max(sequence) FROM conversation_message
 		 WHERE org_id = $2 AND conversation_id = $1), 0) + 1, $3, $4, $5, $6, $7, $8
-		RETURNING sequence, role, author_id, author_name, text, source_reference,
-		          investigation_id, created_at`, id, organization, int16(said.Role),
+		RETURNING sequence, role, author_id, author_name, text, source_reference, created_at`, id, organization, int16(said.Role),
 		said.AuthorID, said.AuthorName, said.Text, window.From, window.Until).Scan(
 		&written.Sequence, &role, &written.AuthorID, &written.AuthorName,
-		&written.Text, &written.SourceReference, &investigationID, &written.CreatedAt); err != nil {
+		&written.Text, &written.SourceReference, &written.CreatedAt); err != nil {
 		return conversation.Message{}, err
 	}
 	written.Role = role
-	if investigationID != nil {
-		written.InvestigationID = *investigationID
-	}
 	written.WindowFrom, written.WindowUntil = window.From, window.Until
 	if _, err = tx.Exec(ctx, `UPDATE conversation SET last_activity_at = now()
 		WHERE org_id = $1 AND conversation_id = $2`, organization, id); err != nil {

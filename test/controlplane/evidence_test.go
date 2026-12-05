@@ -333,9 +333,13 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 			strings.Contains(body, "prior restricted question") || strings.Contains(body, ids[2].String()) {
 			t.Errorf("web Conversation projection exposed restricted history or failed: %d %s", status, body)
 		}
-		if suffix == "/messages" && (!strings.Contains(body, "ordinary Web question") ||
-			!strings.Contains(body, "public historical summary") || !strings.Contains(body, current.String())) {
-			t.Errorf("web Conversation lost authorized Messages: %d %s", status, body)
+		if suffix == "/messages" {
+			if !strings.Contains(body, "ordinary Web question") || !strings.Contains(body, "public historical summary") {
+				t.Errorf("web Conversation lost authorized Messages: %d %s", status, body)
+			}
+			if strings.Contains(body, `"investigationId"`) || strings.Contains(body, current.String()) {
+				t.Errorf("web Messages exposed the retired Investigation ownership field: %d %s", status, body)
+			}
 		}
 	}
 

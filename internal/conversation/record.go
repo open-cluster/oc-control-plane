@@ -84,7 +84,6 @@ type Message struct {
 	AuthorName              string
 	Text                    string
 	SourceReference         string
-	InvestigationID         uuid.UUID
 	ExecutionID             uuid.UUID
 	CreatedAt               time.Time
 }

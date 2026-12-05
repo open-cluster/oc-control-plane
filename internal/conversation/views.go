@@ -33,7 +33,6 @@ type messageView struct {
 	AuthorName      string    `json:"authorName,omitempty"`
 	Text            string    `json:"text"`
 	SourceReference string    `json:"sourceReference,omitempty"`
-	InvestigationID string    `json:"investigationId,omitempty"`
 	ExecutionID     uuid.UUID `json:"executionId,omitzero"`
 	CreatedAt       string    `json:"createdAt"`
 }
@@ -70,9 +69,6 @@ func messageViewOf(message Message) messageView {
 		ExecutionID:     message.ExecutionID,
 		SourceReference: message.SourceReference,
 		CreatedAt:       stamp(message.CreatedAt),
-	}
-	if message.InvestigationID != uuid.Nil {
-		view.InvestigationID = message.InvestigationID.String()
 	}
 	if !message.WindowFrom.IsZero() {
 		view.WindowFrom = message.WindowFrom.UTC().Format(time.RFC3339Nano)

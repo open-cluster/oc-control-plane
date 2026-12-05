@@ -1936,7 +1936,6 @@ components:
         authorName: { type: string, maxLength: 256 }
         text: { type: string, minLength: 1, maxLength: 8192 }
         sourceReference: { type: string, maxLength: 1024 }
-        investigationId: { $ref: "#/components/schemas/UUID" }
         executionId: { $ref: "#/components/schemas/UUID", description: Execution for a user Message in native Chat. }
         createdAt: { $ref: "#/components/schemas/Timestamp" }
     ConversationList:
