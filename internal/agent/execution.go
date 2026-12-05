@@ -35,6 +35,8 @@ const (
 )
 
 // ExecutionProfile supplies current authorized agent configuration for a claim.
+// Injected models can start fresh work. Resuming inference requires a model
+// built by NewChatModel, optionally behind a transparent ChatModelUnwrapper.
 type ExecutionProfile struct {
 	Config
 	Input              func(context.Context) (string, error)
@@ -44,12 +46,12 @@ type ExecutionProfile struct {
 type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (ExecutionProfile, error)
 
 func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare PrepareExecution,
-	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret, modelIdentity string,
+	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
 ) {
 	for ctx.Err() == nil {
 		org, execution, err := db.ClaimNextAgentExecution(ctx, executionLease)
 		if err == nil {
-			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, suggestTitle, modelSecret, modelIdentity)
+			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, suggestTitle, modelSecret)
 			if err == nil || errors.Is(err, storage.ErrAgentLeaseLost) {
 				continue
 			}
@@ -72,7 +74,7 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 }
 
 func runClaimedExecution(processCtx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
-	prepare PrepareExecution, logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret, modelIdentity string,
+	prepare PrepareExecution, logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
 ) error {
 	ctx, revoke := context.WithCancelCause(processCtx)
 	monitored := make(chan struct{})
@@ -112,13 +114,6 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 			}
 		}
 		recoveredUsage = checkpointUsage(checkpoint)
-		if savedModel, _ := checkpoint.MiddlewareState[checkpointModel].(string); savedModel != modelIdentity {
-			if logger != nil {
-				logger.WarnContext(ctx, "agent checkpoint does not match the configured model",
-					slog.String("org_id", org.String()), slog.String("execution_id", execution.ID.String()))
-			}
-			return failAgentExecution(ctx, db, org, execution, recoveredUsage)
-		}
 	}
 
 	runCtx, stop := context.WithDeadline(ctx, execution.StartedAt.Add(executionBudget+execution.ParkedDuration()))
@@ -139,6 +134,21 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 			return context.Cause(ctx)
 		}
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
+	}
+	modelIdentity := checkpointIdentity(profile.Model)
+	if checkpoint != nil {
+		if saved, _ := checkpoint.MiddlewareState[checkpointModel].(string); modelIdentity == "" || saved != modelIdentity {
+			if recovering {
+				if logger != nil {
+					logger.WarnContext(ctx, "agent checkpoint does not match the execution model",
+						slog.String("org_id", org.String()), slog.String("execution_id", execution.ID.String()))
+				}
+				return failAgentExecution(ctx, db, org, execution, recoveredUsage)
+			}
+			restored := *checkpoint
+			restored.Context = portableChatHistory(checkpoint.Context)
+			checkpoint = &restored
+		}
 	}
 	lifecycle := &executionReply{
 		AgentStateSaver: saver,
@@ -484,7 +494,9 @@ func (r *executionReply) SaveState(ctx context.Context, session string, state *a
 	if state.MiddlewareState == nil && (r.modelIdentity != "" || completed) {
 		state.MiddlewareState = make(map[string]any)
 	}
-	if r.modelIdentity != "" {
+	if r.modelIdentity == "" {
+		delete(state.MiddlewareState, checkpointModel)
+	} else {
 		state.MiddlewareState[checkpointModel] = r.modelIdentity
 	}
 	if completed {

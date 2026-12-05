@@ -4021,8 +4021,6 @@ components:
         sourceReference:
           type: string
           maxLength: 1024
-        investigationId:
-          $ref: '#/components/schemas/UUID'
         executionId:
           $ref: '#/components/schemas/UUID'
           description: Execution for a user Message in native Chat.

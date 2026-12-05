@@ -6,7 +6,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -172,38 +171,34 @@ func startSlackEventPlaneWithOptions(
 	}
 }
 
-type slackQuestionModel struct {
-	bufferedModel
-	calls atomic.Int32
-}
-
-func (m *slackQuestionModel) Chat(_ context.Context, prompt []*message.Msg, options ...model.CallOption) (*model.ChatResponse, error) {
-	if m.calls.Add(1) == 1 {
-		var offered model.CallOptions
-		for _, option := range options {
-			option(&offered)
+func serveSlackAskUser(t *testing.T, calls *atomic.Int32) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		request, ok := readRecoveryProviderRequest(t, w, r)
+		if !ok {
+			return
 		}
-		for _, one := range offered.Tools {
-			if one.Function.Name == "AskUser" {
-				return toolResponse("slack-region", "AskUser", `{"questions":[
-					{"question":"Which region?","header":"Region","options":[{"label":"West","description":"Western region"},{"label":"East","description":"Eastern region"}]},
-					{"question":"Which components?","header":"Components","multi_select":true,"options":[{"label":"API","description":"HTTP API"},{"label":"Relay","description":"Relay job delivery"}]}
-				]}`), nil
+		if calls.Add(1) == 1 && request.offers("AskUser") {
+			writeRecoveryTool(w, true, "slack-region", "AskUser", `{"questions":[
+                {"question":"Which region?","header":"Region","options":[{"label":"West","description":"Western region"},{"label":"East","description":"Eastern region"}]},
+                {"question":"Which components?","header":"Components","multi_select":true,"options":[{"label":"API","description":"HTTP API"},{"label":"Relay","description":"Relay job delivery"}]}
+            ]}`)
+			return
+		}
+		for _, msg := range request.Messages {
+			if msg.Role != "tool" || msg.ToolCallID != "slack-region" {
+				continue
+			}
+			var output string
+			_ = json.Unmarshal(msg.Content, &output)
+			if strings.Contains(output, "West") && strings.Contains(output, `"selected":["API","Relay"]`) &&
+				strings.Contains(output, "After handoff") {
+				writeRecoveryText(w, "Using West.")
+				return
 			}
 		}
-		return nil, errors.New("Slack did not offer AskUser")
+		t.Error("the Slack answer did not resume the same native Tool call")
+		w.WriteHeader(http.StatusBadRequest)
 	}
-	for _, msg := range prompt {
-		for _, item := range msg.Content {
-			if result, ok := item.(message.ToolResultBlock); ok && result.ID == "slack-region" &&
-				result.State == message.ToolResultSuccess && strings.Contains(result.GetOutputText(), "West") &&
-				strings.Contains(result.GetOutputText(), `"selected":["API","Relay"]`) && strings.Contains(result.GetOutputText(), "After handoff") {
-				return &model.ChatResponse{IsLast: true, StopReason: model.StopReasonStop,
-					Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "Using West."}}}, nil
-			}
-		}
-	}
-	return nil, errors.New("the answer did not resume the same native Tool call")
 }
 
 func TestSlackAskUserResumesOnlyTheOriginatingRespondent(t *testing.T) {
@@ -260,8 +255,9 @@ func testSlackAskUser(t *testing.T, cancelReply bool) {
 		_, _ = io.WriteString(writer, `{"ok":true,"ts":"2.1"}`)
 	}
 	vendor.mu.Unlock()
-	agent := &slackQuestionModel{}
-	plane := startSlackEventPlaneWithOptions(t, vendor, app.Options{Model: agent}, func(cfg *config.Config) {
+	var modelCalls atomic.Int32
+	chat := recoveryFixtureModel(t, serveSlackAskUser(t, &modelCalls))
+	plane := startSlackEventPlaneWithOptions(t, vendor, app.Options{Model: chat}, func(cfg *config.Config) {
 		cfg.SlackInteractivity = true
 	})
 	plane.connectWorkspace(t)
@@ -363,8 +359,8 @@ func testSlackAskUser(t *testing.T, cancelReply bool) {
 		case <-time.After(8 * time.Second):
 			t.Fatal("the designated respondent could not cancel the pending reply")
 		}
-		if agent.calls.Load() != 1 {
-			t.Fatalf("cancellation invoked the model again: %d calls", agent.calls.Load())
+		if modelCalls.Load() != 1 {
+			t.Fatalf("cancellation invoked the model again: %d calls", modelCalls.Load())
 		}
 		return
 	}
@@ -407,8 +403,8 @@ func testSlackAskUser(t *testing.T, cancelReply bool) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("the designated answer did not reach the final Slack message")
 	}
-	if agent.calls.Load() != 2 {
-		t.Fatalf("model calls = %d, want a question and one resumed answer", agent.calls.Load())
+	if modelCalls.Load() != 2 {
+		t.Fatalf("model calls = %d, want a question and one resumed answer", modelCalls.Load())
 	}
 }
 

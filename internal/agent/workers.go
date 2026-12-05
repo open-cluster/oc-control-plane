@@ -13,14 +13,13 @@ import (
 
 // Workers runs durable executions and their best-effort Chat titles.
 type Workers struct {
-	Database      *storage.Database
-	Prepare       PrepareExecution
-	Model         model.ChatModel
-	Logger        *slog.Logger
-	Count         int
-	Wake          <-chan struct{}
-	ModelSecret   string
-	ModelIdentity string
+	Database    *storage.Database
+	Prepare     PrepareExecution
+	Model       model.ChatModel
+	Logger      *slog.Logger
+	Count       int
+	Wake        <-chan struct{}
+	ModelSecret string
 }
 
 // Run waits for all execution and title workers to stop when ctx is cancelled.
@@ -52,7 +51,7 @@ func (w Workers) Run(ctx context.Context) {
 	var running sync.WaitGroup
 	for range max(1, w.Count) {
 		running.Go(func() {
-			runExecutionWorker(ctx, w.Database, w.Wake, w.Prepare, w.Logger, suggestTitle, w.ModelSecret, w.ModelIdentity)
+			runExecutionWorker(ctx, w.Database, w.Wake, w.Prepare, w.Logger, suggestTitle, w.ModelSecret)
 		})
 	}
 	running.Wait()

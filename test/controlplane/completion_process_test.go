@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,11 @@ import (
 
 const completionProcessConfig = "OC_TEST_COMPLETION_CONFIG_FILE"
 
+type completionFixture struct {
+	Config   config.Config
+	ModelURL string
+}
+
 func TestCompletionProcessHelper(t *testing.T) {
 	path := os.Getenv(completionProcessConfig)
 	if path == "" {
@@ -30,21 +36,21 @@ func TestCompletionProcessHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cfg config.Config
-	if err := json.Unmarshal(contents, &cfg); err != nil {
+	var fixture completionFixture
+	if err := json.Unmarshal(contents, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.Run(context.Background(), cfg, os.Stderr, app.Options{Model: concludingModel{}}); err != nil {
+	if err := app.Run(context.Background(), fixture.Config, os.Stderr, app.Options{ModelBaseURL: fixture.ModelURL}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func startCompletionProcess(t *testing.T, cfg config.Config) (string, func()) {
+func startCompletionProcess(t *testing.T, cfg config.Config, modelURL string) (string, func()) {
 	t.Helper()
 	cfg.HTTPListenAddress = freeAddress(t)
 	cfg.PublicURL = "http://" + cfg.HTTPListenAddress
 	cfg.ModelProvider, cfg.ModelName, cfg.ModelAPIKey = "openrouter", "z-ai/glm-4.7", "scripted-model-key"
-	contents, err := json.Marshal(cfg)
+	contents, err := json.Marshal(completionFixture{Config: cfg, ModelURL: modelURL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +84,25 @@ func startCompletionProcess(t *testing.T, cfg config.Config) (string, func()) {
 }
 
 func TestCompletionSurvivesProcessInterruption(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, ok := readRecoveryProviderRequest(t, w, r)
+		if !ok {
+			return
+		}
+		if request.Stream {
+			writeRecoveryText(w, "No cause established.")
+			return
+		}
+		if !request.offers("generate_structured_output") {
+			t.Error("completion did not request a structured conclusion")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writeRecoveryTool(w, false, "report", "generate_structured_output", `{
+            "status":"inconclusive","summary":"Investigation completed.","impact":{"summary":"Impact is not established."}
+        }`)
+	}))
+	t.Cleanup(provider.Close)
 	var cfg config.Config
 	address := freeAddress(t)
 	running := startControlPlaneRunning(t, func(value *config.Config) {
@@ -110,7 +135,7 @@ func TestCompletionSurvivesProcessInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	var kill func()
-	plane.api, kill = startCompletionProcess(t, cfg)
+	plane.api, kill = startCompletionProcess(t, cfg, provider.URL)
 	_, interrupted := plane.openConversation(t, "interrupted completion", "investigate checkout")
 	paused := false
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
@@ -157,7 +182,7 @@ func TestCompletionSurvivesProcessInterruption(t *testing.T) {
 		WHERE investigation_id = $1 AND org_id = $2`, interrupted, surfaceOrg); err != nil {
 		t.Fatal(err)
 	}
-	plane.api, kill = startCompletionProcess(t, cfg)
+	plane.api, kill = startCompletionProcess(t, cfg, provider.URL)
 	response := openEventStream(t, plane, interrupted)
 	_, err = io.Copy(io.Discard, response.Body)
 	_ = response.Body.Close()
@@ -168,7 +193,7 @@ func TestCompletionSurvivesProcessInterruption(t *testing.T) {
 	_, completed := plane.openConversation(t, "committed completion", "investigate checkout")
 	before := plane.awaitInvestigation(t, completed)
 	kill()
-	plane.api, _ = startCompletionProcess(t, cfg)
+	plane.api, _ = startCompletionProcess(t, cfg, provider.URL)
 	code, after := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+completed, nil)
 	if code != http.StatusOK || before != after {
 		t.Fatalf("restart changed the committed outcome: status=%d, before=%s, after=%s", code, before, after)
