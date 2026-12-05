@@ -152,6 +152,9 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 			t.Errorf("request %d has stream=%t", number, request.Stream)
 		}
 		if number == 1 {
+			if request.MaxCompletionTokens != 32_000 {
+				t.Errorf("default OpenRouter output allowance = %d", request.MaxCompletionTokens)
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			writeOpenRouterFrame(w, `[{"index":0,"delta":{"content":"Checking."}}]`)
 			w.(http.Flusher).Flush()

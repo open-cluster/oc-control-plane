@@ -13,6 +13,9 @@ Set `OC_*` environment variables to override the built-in defaults.
 
 ## Minimal configuration
 
+For a packaged deployment with the standard encryption-key mount already provisioned,
+the equivalent service settings are:
+
 ```sh
 export OC_DATABASE_DSN_FILE=/run/secrets/postgres_dsn
 export OC_PUBLIC_URL=http://localhost:8081

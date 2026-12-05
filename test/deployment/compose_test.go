@@ -189,6 +189,13 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 		t.Fatalf("Helm must require an exact model when a provider is set: %v: %s", err, output)
 	}
 
+	command = exec.Command("helm", append(modelArgs, "--set", "model.name=vendor/model", "--set", "model.maxOutputTokens=1024")...)
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "model.maxOutputTokens has been retired") {
+		t.Fatalf("Helm must not silently ignore a previous output limit: %v: %s", err, output)
+	}
+
 	command = exec.Command("helm", append(modelArgs, "--set", "model.name=vendor/model")...)
 	command.Dir = "../.."
 	output, err = command.CombinedOutput()

@@ -1,3 +1,6 @@
+{{- if .Values.model.maxOutputTokens }}
+{{- fail "model.maxOutputTokens has been retired; remove it and verify the selected model supports the internal output allowance" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

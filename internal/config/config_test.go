@@ -168,6 +168,15 @@ func TestMountedSealingKeyAndExplicitOverride(t *testing.T) {
 	if _, err := sealingKey(lookup(map[string]string{EnvSealingKeyFile: "missing-key"}), mounted); err == nil {
 		t.Fatal("a missing explicit key must not fall back to the mounted key")
 	}
+	if _, err := sealingKey(lookup(map[string]string{EnvSealingKey: strings.Repeat("x", 31)}), mounted); err == nil {
+		t.Fatal("an invalid explicit key must not fall back to the mounted key")
+	}
+	if err := os.WriteFile(mounted, []byte("invalid-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sealingKey(lookup(nil), mounted); err == nil {
+		t.Fatal("an invalid mounted key must fail configuration")
+	}
 	if err := os.Remove(mounted); err != nil {
 		t.Fatal(err)
 	}

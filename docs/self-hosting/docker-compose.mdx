@@ -136,7 +136,9 @@ In your deployment environment, rename the old `OPENCLUSTER_` prefixes to `OC_` 
 `AI_PROVIDER`, `AI_MODEL`, `PUBLIC_URL`, `LOG_LEVEL`,
 `RELAY_ADDRESS`, and `RELAY_SPKI_PINS`. The GitHub override uses `OC_GITHUB_APP_ID`,
 `OC_GITHUB_CLIENT_ID`, and `OC_GITHUB_CLIENT_SECRET`. Remove the retired worker and
-Investigation queue overrides. Helm and standalone deployments can use an [external
+Investigation queue overrides, and remove any previous model output-limit override.
+Check that the selected model supports the internal output allowance before upgrading.
+Helm and standalone deployments can use an [external
 PostgreSQL database](/self-hosting/helm).
 
 ## Pre-release database compatibility
