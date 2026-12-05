@@ -372,6 +372,10 @@ func expireAgentClaim(t *testing.T, pool *pgxpool.Pool, org, id uuid.UUID) {
 
 const agentRecoveryProcessEnv = "OC_TEST_AGENT_RECOVERY_FILE"
 
+type recoveryModelWrapper struct{ model.ChatModel }
+
+func (m recoveryModelWrapper) Unwrap() model.ChatModel { return m.ChatModel }
+
 func TestAgentRecoveryProcessFixture(t *testing.T) {
 	path := os.Getenv(agentRecoveryProcessEnv)
 	if path == "" {
@@ -385,6 +389,8 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 		DSN, Provider      string
 		ModelProvider      string
 		ModelName          string
+		DeploymentModel    string
+		Unidentified       bool
 		ContextSize        int
 		InvestigationID    uuid.UUID
 		InvestigationInput string
@@ -392,13 +398,26 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 	if err = json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	name := fixture.ModelName
+	provider, name := fixture.ModelProvider, fixture.ModelName
+	if provider == "" {
+		provider = "openai"
+	}
 	if name == "" {
 		name = "fixture"
 	}
-	m, err := model.NewOpenAIChatModel(model.OpenAIConfig{APIKey: "fixture", BaseURL: fixture.Provider, Model: name})
+	var m model.ChatModel
+	if fixture.Unidentified {
+		m, err = model.NewOpenAIChatModel(model.OpenAIConfig{APIKey: "fixture", BaseURL: fixture.Provider, Model: name})
+	} else {
+		m, err = ocagent.NewChatModel(config.Config{
+			ModelProvider: provider, ModelName: name, ModelAPIKey: "fixture",
+		}, fixture.Provider, 0)
+	}
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !fixture.Unidentified {
+		m = recoveryModelWrapper{m}
 	}
 	prepare := func(_ context.Context, _ uuid.UUID, execution storage.AgentExecution) (ocagent.ExecutionProfile, error) {
 		probe := tool.NewFunctionTool("probe", "Read the fixture port", json.RawMessage(`{"type":"object"}`),
@@ -428,7 +447,9 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 	cfg := config.Config{
 		DatabaseDSN: fixture.DSN, HTTPListenAddress: "127.0.0.1:0", PublicURL: "http://127.0.0.1:8081",
 		SealingKey: bytes.Repeat([]byte{7}, 32), ExecutionWorkers: 1,
-		ModelProvider: fixture.ModelProvider, ModelName: fixture.ModelName,
+	}
+	if fixture.DeploymentModel != "" {
+		cfg.ModelProvider, cfg.ModelName = "openai", fixture.DeploymentModel
 	}
 	if err := app.Run(t.Context(), cfg, os.Stderr, app.Options{PrepareExecution: prepare}); err != nil {
 		t.Fatal(err)
@@ -588,11 +609,12 @@ func TestInterruptedChatRefusesIncompatibleModel(t *testing.T) {
 
 	for _, test := range []struct {
 		name, provider, model string
-		legacy                bool
+		legacy, unidentified  bool
 	}{
 		{name: "changed model", provider: "openai", model: "replacement"},
 		{name: "changed provider", provider: "openrouter", model: "fixture"},
 		{name: "unidentified checkpoint", provider: "openai", model: "fixture", legacy: true},
+		{name: "both models unidentified", legacy: true, unidentified: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -621,25 +643,26 @@ func TestInterruptedChatRefusesIncompatibleModel(t *testing.T) {
 			}))
 			t.Cleanup(provider.Close)
 			path := filepath.Join(t.TempDir(), "agent-recovery.json")
-			writeFixture := func(modelProvider, modelName string) {
+			writeFixture := func(modelProvider, modelName string, unidentified bool) {
 				t.Helper()
-				settings, err := json.Marshal(map[string]string{
+				settings := map[string]any{
 					"DSN": pool.Config().ConnString(), "Provider": provider.URL,
 					"ModelProvider": modelProvider, "ModelName": modelName,
-				})
+					"Unidentified": unidentified,
+				}
+				if !test.legacy {
+					settings["DeploymentModel"] = "unrelated-deployment-model"
+				}
+				encoded, err := json.Marshal(settings)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, settings, 0o600); err != nil {
+				if err := os.WriteFile(path, encoded, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
 
-			if test.legacy {
-				writeFixture("", "")
-			} else {
-				writeFixture("openai", "fixture")
-			}
+			writeFixture("openai", "fixture", test.legacy)
 			stop := startAgentRecoveryProcess(t, path)
 			select {
 			case <-started:
@@ -649,7 +672,7 @@ func TestInterruptedChatRefusesIncompatibleModel(t *testing.T) {
 			stop()
 
 			expireAgentClaim(t, pool, org, request.ID)
-			writeFixture(test.provider, test.model)
+			writeFixture(test.provider, test.model, test.unidentified)
 			startAgentRecoveryProcess(t, path)
 			for {
 				var status execution.Status
@@ -673,6 +696,91 @@ func TestInterruptedChatRefusesIncompatibleModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFreshChatAfterModelChangeKeepsPortableHistory(t *testing.T) {
+	database, org, _ := twoOrganizationsInOneDatabase(t)
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	chat := openConversation(t, database, org, "Checkout history")
+	owner := executionOwner(t, database, org)
+	const firstQuestion = "Find the checkout port."
+	const firstAnswer = "Checkout is on port 8443."
+	const nextQuestion = "Which service was checked?"
+	const nextAnswer = "Checkout was checked."
+
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/probe" {
+			_, _ = fmt.Fprint(w, "portable-tool-result-8443")
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		frame := func(choice string) {
+			_, _ = fmt.Fprintf(w, "data: {\"id\":\"reply\",\"model\":\"fixture\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":[%s]}\n\n", choice)
+		}
+		answer := func(text string) {
+			frame(fmt.Sprintf(`{"index":0,"delta":{"content":%q},"finish_reason":"stop"}`, text))
+		}
+
+		switch calls.Add(1) {
+		case 1:
+			frame(`{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"signed-for-first-model","format":"unknown","index":0,"id":"detail"}],"tool_calls":[{"index":0,"id":"probe-call","type":"function","function":{"name":"probe","arguments":"{}"}}]},"finish_reason":"tool_calls"}`)
+		case 2:
+			if !bytes.Contains(body, []byte("signed-for-first-model")) || !bytes.Contains(body, []byte("portable-tool-result-8443")) {
+				t.Error("same-model Tool continuation lost its reasoning or result")
+			}
+			answer(firstAnswer)
+		case 3:
+			for _, want := range []string{firstQuestion, firstAnswer, nextQuestion, "portable-tool-result-8443",
+				`"id":"probe-call"`, `"tool_call_id":"probe-call"`, `"model":"second-model"`} {
+				if !bytes.Contains(body, []byte(want)) {
+					t.Errorf("fresh turn lost portable history or used the wrong model: missing %q", want)
+				}
+			}
+			if bytes.Contains(body, []byte("signed-for-first-model")) {
+				t.Error("fresh turn forwarded the previous model's signed reasoning")
+			}
+			answer(nextAnswer)
+		default:
+			t.Error("unexpected model request")
+		}
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer provider.Close()
+
+	path := filepath.Join(t.TempDir(), "agent-recovery.json")
+	runTurn := func(modelName, input, answer string, expectedCalls int32) {
+		t.Helper()
+		settings, err := json.Marshal(map[string]string{
+			"DSN": pool.Config().ConnString(), "Provider": provider.URL,
+			"ModelProvider": "openrouter", "ModelName": modelName,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, settings, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		work, err := database.AdmitAgentChat(ctx, owner, org, chat.ID, uuid.New(), conversation.NewMessage{Text: input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop := startAgentRecoveryProcess(t, path)
+		defer stop()
+		awaitAgentResult(t, ctx, pool, org, work.ID, answer, &calls, expectedCalls)
+	}
+	runTurn("first-model", firstQuestion, firstAnswer, 2)
+	runTurn("second-model", nextQuestion, nextAnswer, 3)
 }
 
 func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {

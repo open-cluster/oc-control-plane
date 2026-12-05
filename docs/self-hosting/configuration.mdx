@@ -119,7 +119,8 @@ signup.
 Configuration and secret files are read once at startup. An interrupted execution
 can resume only if its recorded provider and exact model match the current settings.
 An interrupted execution without a recorded model stops. Completed Chat replies can
-still be saved after a model change. A file update does not reload
+still be saved after a model change. A new Chat turn carries forward earlier Messages
+and Tool results without sending the old model's private reasoning. A file update does not reload
 a running process. For Compose, recreate the control plane with
 `docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml up -d --force-recreate control-plane`.
 For Helm, ordinary values change the Deployment and trigger rollout. After updating an

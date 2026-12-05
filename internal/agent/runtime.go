@@ -7,6 +7,7 @@ import (
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/loop"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
@@ -76,4 +77,30 @@ func NewAgent(config Config, checkpoint *agent.AgentState) (*agent.UnifiedAgent,
 		)
 	}
 	return agent.NewUnifiedAgent(config.Name, config.Instructions, config.Model, options...), nil
+}
+
+// portableChatHistory keeps the transcript and Tool pairing without native continuation state.
+func portableChatHistory(history []*message.Msg) []*message.Msg {
+	portable := make([]*message.Msg, 0, len(history))
+	for _, original := range history {
+		if original == nil {
+			continue
+		}
+		msg := *original
+		msg.Content = make([]message.ContentBlock, 0, len(original.Content))
+		for _, block := range original.GetContentBlocks() {
+			switch value := block.(type) {
+			case message.ThinkingBlock, message.RedactedThinkingBlock:
+				continue
+			case message.ToolCallBlock:
+				value.Extra = nil
+				block = value
+			}
+			msg.Content = append(msg.Content, block)
+		}
+		if len(msg.Content) > 0 {
+			portable = append(portable, &msg)
+		}
+	}
+	return portable
 }

@@ -139,6 +139,7 @@ func NewChatModel(settings config.Config, baseURL string, contextSize int) (mode
 	}
 	return deploymentModel{
 		ChatModel: native,
+		identity:  provider + "/" + name,
 		maxTokens: maxTokens,
 	}, nil
 }
@@ -151,6 +152,23 @@ func anthropicOutputLimit(name string) int {
 		return min(budget, card.OutputSize)
 	}
 	return budget
+}
+
+// checkpointIdentity follows transparent SDK wrappers without bypassing them for inference.
+func checkpointIdentity(chat model.ChatModel) string {
+	for chat != nil {
+		switch actual := chat.(type) {
+		case deploymentModel:
+			return actual.identity
+		case *openRouterChatModel:
+			return "openrouter/" + actual.ModelName()
+		case model.ChatModelUnwrapper:
+			chat = actual.Unwrap()
+		default:
+			return ""
+		}
+	}
+	return ""
 }
 
 func modelEndpointAllowed(endpoint *url.URL) bool {
@@ -203,6 +221,7 @@ func (t modelTransport) RoundTrip(request *http.Request) (*http.Response, error)
 // deploymentModel keeps provider errors and limits safe without changing native message handling.
 type deploymentModel struct {
 	model.ChatModel
+	identity  string
 	maxTokens int
 }
 
