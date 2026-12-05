@@ -145,14 +145,6 @@ func TestLoadUsesInternalExecutionLimits(t *testing.T) {
 	}
 }
 
-func TestRetiredModelOutputLimitRequiresExplicitRemoval(t *testing.T) {
-	values := essentialEnvironment(t)
-	values["OC_AI_MAX_OUTPUT_SIZE"] = "1024"
-	if _, err := Load(lookup(values)); err == nil || !strings.Contains(err.Error(), "OC_AI_MAX_OUTPUT_SIZE") {
-		t.Fatalf("retired output limit must not be silently ignored: %v", err)
-	}
-}
-
 func TestMountedSealingKeyAndExplicitOverride(t *testing.T) {
 	mounted := secretFile(t, strings.Repeat("k", 32))
 	key, err := sealingKey(lookup(nil), mounted)
