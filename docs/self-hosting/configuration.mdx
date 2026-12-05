@@ -109,14 +109,17 @@ process, bind `OC_SERVER_ADDRESS` to `127.0.0.1:8081` and set `OC_PUBLIC_URL` to
 frontend's local origin. The frontend must proxy `/api/` on that same origin without
 rewriting Origin or cookie attributes.
 
-A fresh or reset database allows the first caller to create an Admin. No setup flag or
-administrator bootstrap token protects this endpoint. Keep the API inaccessible to
-untrusted callers, including reverse proxies and other workloads, until signup completes.
-Existing Organization or User records prevent another initial signup.
+A fresh or reset database allows the first caller to create an Admin. Keep the API
+inaccessible to untrusted callers, including reverse proxies and other workloads,
+until signup completes. Existing Organization or User records prevent another initial
+signup.
 
 ## Applying changes
 
-Configuration and secret files are read once at startup. A file update does not reload
+Configuration and secret files are read once at startup. An interrupted execution
+can resume only if its recorded provider and exact model match the current settings.
+An interrupted execution without a recorded model stops. Completed Chat replies can
+still be saved after a model change. A file update does not reload
 a running process. For Compose, recreate the control plane with
 `docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml up -d --force-recreate control-plane`.
 For Helm, ordinary values change the Deployment and trigger rollout. After updating an

@@ -9,7 +9,7 @@ a browser console. Visiting `/` returns `404`.
 
 ## Prerequisites
 
-You need Git, Docker Compose, curl, OpenSSL, port `8081`, and outbound HTTPS access to Anthropic or OpenRouter. Have a provider API key and a Tool-calling model identifier ready. The commands below use a POSIX shell. The repository does not publish qualified minimum hardware requirements.
+You need Git, Docker Compose, curl, OpenSSL, port `8081`, and outbound HTTPS access to Anthropic or OpenRouter. Have a provider API key and a Tool-calling model identifier ready. The credential prompt below uses Bash. The repository does not publish qualified minimum hardware requirements.
 
 Use a patched Docker Engine 28.0.0 or newer for the
 [localhost-port isolation fixes](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
@@ -120,6 +120,12 @@ key with the corresponding database backup before starting the service. Every re
 must read the same key. A missing key requires recovery from backup to reopen stored
 Integration credentials. Protect the backup files with the same access controls as the
 originals.
+
+Restore the original `postgres-password`, `postgres-dsn`, and `encryption-key` files
+together under `.secrets/bundled` before running preparation. If the original files
+are managed elsewhere, keep their existing paths with
+`OPENCLUSTER_POSTGRES_PASSWORD_FILE`, `OPENCLUSTER_DATABASE_DSN_FILE`, and
+`OPENCLUSTER_ENCRYPTION_KEY_FILE`. Run Compose directly with those settings.
 
 ## Upgrades
 

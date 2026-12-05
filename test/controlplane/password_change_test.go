@@ -63,7 +63,7 @@ func TestLocalUserChangesPasswordAndDeletesAllSessions(t *testing.T) {
 	}
 }
 
-func TestRecoveryCLIAfterBootstrapRetirement(t *testing.T) {
+func TestPasswordRecoveryDoesNotReopenSignup(t *testing.T) {
 	plane := startIdentityPlane(t)
 	cookie := bootstrapIdentityAdmin(t, plane, "admin@example.test", "Admin", "initial administrator password")
 	response := plane.call(t, http.MethodGet, "http://"+plane.api+"/api/v1/session", nil, asSession(cookie))

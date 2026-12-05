@@ -31,6 +31,7 @@ const (
 	executionPoll        = 500 * time.Millisecond
 	executionBudget      = 30 * time.Minute
 	completedReplyMarker = "opencluster.completed_reply"
+	checkpointModel      = "opencluster.model"
 )
 
 // ExecutionProfile supplies current authorized agent configuration for a claim.
@@ -43,12 +44,12 @@ type ExecutionProfile struct {
 type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (ExecutionProfile, error)
 
 func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare PrepareExecution,
-	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
+	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret, modelIdentity string,
 ) {
 	for ctx.Err() == nil {
 		org, execution, err := db.ClaimNextAgentExecution(ctx, executionLease)
 		if err == nil {
-			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, suggestTitle, modelSecret)
+			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, suggestTitle, modelSecret, modelIdentity)
 			if err == nil || errors.Is(err, storage.ErrAgentLeaseLost) {
 				continue
 			}
@@ -71,11 +72,8 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 }
 
 func runClaimedExecution(processCtx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
-	prepare PrepareExecution, logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
+	prepare PrepareExecution, logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret, modelIdentity string,
 ) error {
-	if execution.ConversationID != uuid.Nil && execution.MessageSequence == 1 && suggestTitle != nil {
-		suggestTitle(org, execution.ConversationID)
-	}
 	ctx, revoke := context.WithCancelCause(processCtx)
 	monitored := make(chan struct{})
 	go func() {
@@ -114,6 +112,13 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 			}
 		}
 		recoveredUsage = checkpointUsage(checkpoint)
+		if savedModel, _ := checkpoint.MiddlewareState[checkpointModel].(string); savedModel != modelIdentity {
+			if logger != nil {
+				logger.WarnContext(ctx, "agent checkpoint does not match the configured model",
+					slog.String("org_id", org.String()), slog.String("execution_id", execution.ID.String()))
+			}
+			return failAgentExecution(ctx, db, org, execution, recoveredUsage)
+		}
 	}
 
 	runCtx, stop := context.WithDeadline(ctx, execution.StartedAt.Add(executionBudget+execution.ParkedDuration()))
@@ -125,6 +130,9 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
 
+	if !recovering && execution.ConversationID != uuid.Nil && execution.MessageSequence == 1 && suggestTitle != nil {
+		suggestTitle(org, execution.ConversationID)
+	}
 	profile, err := prepare(runCtx, org, execution)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -134,6 +142,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	}
 	lifecycle := &executionReply{
 		AgentStateSaver: saver,
+		modelIdentity:   modelIdentity,
 		done:            make(chan struct{}),
 	}
 	if logger != nil {
@@ -449,9 +458,10 @@ func replaceFinalReply(native *message.Msg, start int, answer string) *message.M
 type executionReply struct {
 	loop.HookRunner
 	*storage.AgentStateSaver
-	logger    *slog.Logger
-	completed atomic.Bool
-	done      chan struct{}
+	logger        *slog.Logger
+	modelIdentity string
+	completed     atomic.Bool
+	done          chan struct{}
 }
 
 func (r *executionReply) OnStateTransition(from, to protocol.LoopState, _ int) {
@@ -470,10 +480,14 @@ func (r *executionReply) OnLoopEnd(error) { close(r.done) }
 
 func (r *executionReply) SaveState(ctx context.Context, session string, state *agent.AgentState) error {
 	// The native inactive flag also covers errors and forced budget summaries.
-	if state.ReplyRecovery != nil && !state.ReplyRecovery.Active && r.completed.Load() {
-		if state.MiddlewareState == nil {
-			state.MiddlewareState = make(map[string]any)
-		}
+	completed := state.ReplyRecovery != nil && !state.ReplyRecovery.Active && r.completed.Load()
+	if state.MiddlewareState == nil && (r.modelIdentity != "" || completed) {
+		state.MiddlewareState = make(map[string]any)
+	}
+	if r.modelIdentity != "" {
+		state.MiddlewareState[checkpointModel] = r.modelIdentity
+	}
+	if completed {
 		state.MiddlewareState[completedReplyMarker] = state.ReplyID
 	}
 	return r.AgentStateSaver.SaveState(ctx, session, state)

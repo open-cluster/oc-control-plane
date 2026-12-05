@@ -17,14 +17,19 @@ const auditPruneInterval = time.Hour
 
 func startWorkers(ctx context.Context, group *errgroup.Group, process assembled) {
 	if process.prepareExecution != nil {
+		var modelIdentity string
+		if process.config.ModelProvider != "" {
+			modelIdentity = process.config.ModelProvider + "/" + process.config.ModelName
+		}
 		workers := agent.Workers{
-			Database:    process.database,
-			Prepare:     process.prepareExecution,
-			Model:       process.chatModel,
-			Logger:      process.logger,
-			Count:       process.config.ExecutionWorkers,
-			Wake:        process.executionWake,
-			ModelSecret: process.config.ModelAPIKey,
+			Database:      process.database,
+			Prepare:       process.prepareExecution,
+			Model:         process.chatModel,
+			Logger:        process.logger,
+			Count:         process.config.ExecutionWorkers,
+			Wake:          process.executionWake,
+			ModelSecret:   process.config.ModelAPIKey,
+			ModelIdentity: modelIdentity,
 		}
 		group.Go(func() error {
 			workers.Run(ctx)
