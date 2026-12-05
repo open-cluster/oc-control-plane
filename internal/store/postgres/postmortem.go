@@ -135,7 +135,7 @@ func readPostmortemGenerationInput(
 				results.Close()
 				return postmortem.GenerationInput{}, fmt.Errorf("decoding postmortem conclusion: %w", err)
 			}
-			retained, err := investigation.ReadHistoricalCitations(document, "impact", "findings", "actions")
+			retained, err := investigation.ReadHistoricalCitations(document, "impact", "findings", "hypotheses", "actions", "limitations")
 			if err != nil {
 				results.Close()
 				return postmortem.GenerationInput{}, fmt.Errorf("reading historical Postmortem citations: %w", err)
