@@ -677,7 +677,8 @@ func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
 }
 
 func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
-	questioner := &askUserModel{}
+	var modelCalls atomic.Int32
+	questioner := recoveryFixtureModel(t, serveWebAskUser(t, &modelCalls))
 	plane, _ := agentPlane(t, questioner)
 	org := uuid.MustParse(surfaceOrg)
 	db := openDatabase(t, plane.dsn)
@@ -766,8 +767,8 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	}
 	_ = response.Body.Close()
 	if !strings.Contains(reconnected, occurrence) || !strings.Contains(reconnected, `"status":"needs_input"`) ||
-		questioner.calls.Load() != 1 {
-		t.Fatalf("restart changed the pending occurrence: %q (calls=%d)", reconnected, questioner.calls.Load())
+		modelCalls.Load() != 1 {
+		t.Fatalf("restart changed the pending occurrence: %q (calls=%d)", reconnected, modelCalls.Load())
 	}
 
 	address = restarted.base(surfaceOrg) + "/conversations/" + chat + "/executions/" + admission.ExecutionID
@@ -837,8 +838,8 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 		t.Fatalf("conflicting retry = %d %s", code, body)
 	}
 	if code, body := restarted.call(t, http.MethodGet, address, nil); code != http.StatusOK ||
-		!strings.Contains(body, `"status":"queued"`) || strings.Contains(body, "pendingInput") || questioner.calls.Load() != 1 {
-		t.Fatalf("committed answer without a worker = %d %s (calls=%d)", code, body, questioner.calls.Load())
+		!strings.Contains(body, `"status":"queued"`) || strings.Contains(body, "pendingInput") || modelCalls.Load() != 1 {
+		t.Fatalf("committed answer without a worker = %d %s (calls=%d)", code, body, modelCalls.Load())
 	}
 	restarted.shutdown()
 
@@ -847,8 +848,8 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	address = running.base(surfaceOrg) + "/conversations/" + chat + "/executions/" + admission.ExecutionID
 	status, body = running.call(t, http.MethodGet, address, nil)
 	if status != http.StatusOK || !strings.Contains(body, "The West rollout was selected.") ||
-		strings.Contains(body, "pendingInput") || questioner.calls.Load() != 4 {
-		t.Fatalf("same Chat did not resume before queued work: %d %s, calls=%d", status, body, questioner.calls.Load())
+		strings.Contains(body, "pendingInput") || modelCalls.Load() != 4 {
+		t.Fatalf("same Chat did not resume before queued work: %d %s, calls=%d", status, body, modelCalls.Load())
 	}
 	status, body = running.call(t, http.MethodPost, address+"/input", answer("West"))
 	if status != http.StatusAccepted {
@@ -876,57 +877,45 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	}
 }
 
-type askUserModel struct {
-	bufferedModel
-	calls atomic.Int32
-}
-
-func (m *askUserModel) Chat(_ context.Context, prompt []*message.Msg, opts ...model.CallOption) (*model.ChatResponse, error) {
-	call := m.calls.Add(1)
-	var options model.CallOptions
-	for _, option := range opts {
-		option(&options)
-	}
-	var offersMetrics, offersAskUser bool
-	for _, offered := range options.Tools {
-		offersMetrics = offersMetrics || offered.Function.Name == "prometheus_query"
-		offersAskUser = offersAskUser || offered.Function.Name == "AskUser"
-	}
-	if call == 1 {
-		if offersAskUser && offersMetrics {
-			return toolResponse("ask-region", "AskUser", `{"questions":[{"question":"Which region?","header":"Region","options":[{"label":"West","description":"Western region"},{"label":"East","description":"Eastern region"}]}]}`), nil
+func serveWebAskUser(t *testing.T, calls *atomic.Int32) http.HandlerFunc {
+	const queued = "Check the next rollout too."
+	return func(w http.ResponseWriter, r *http.Request) {
+		request, ok := readRecoveryProviderRequest(t, w, r)
+		if !ok {
+			return
 		}
-		return nil, errors.New("interactive Chat did not offer AskUser and the verified Integration Tool")
-	}
-	if offersMetrics {
-		return nil, errors.New("the revoked Integration Tool was offered after recovery")
-	}
-	if call == 4 {
-		for _, msg := range prompt {
-			if body := msg.GetTextContent(""); msg.Role == message.RoleUser && body != nil && strings.Contains(*body, "Check the next rollout too.") {
-				return investigationRecap(), nil
+		call := calls.Add(1)
+		if call == 1 && request.offers("AskUser") && request.offers("prometheus_query") {
+			writeRecoveryTool(w, true, "ask-region", "AskUser", `{"questions":[{"question":"Which region?","header":"Region","options":[{"label":"West","description":"Western region"},{"label":"East","description":"Eastern region"}]}]}`)
+			return
+		}
+		if call > 1 && !request.offers("prometheus_query") {
+			var queuedInput, answered, denied bool
+			for _, msg := range request.Messages {
+				if msg.Role == "user" && strings.Contains(string(msg.Content), queued) {
+					queuedInput = true
+				}
+				if msg.Role != "tool" {
+					continue
+				}
+				var output string
+				_ = json.Unmarshal(msg.Content, &output)
+				answered = answered || (msg.ToolCallID == "ask-region" && strings.Contains(output, "West"))
+				denied = denied || (msg.ToolCallID == "disallowed-operation" && strings.Contains(output, "not found or not active"))
+			}
+			switch {
+			case call == 2 && !queuedInput && answered:
+				writeRecoveryTool(w, true, "disallowed-operation", "prometheus_query", `{"input":{"query":"up"}}`)
+				return
+			case call == 3 && !queuedInput && denied:
+				writeRecoveryText(w, "The West rollout was selected.")
+				return
+			case call == 4 && queuedInput:
+				writeRecoveryText(w, "No cause established.")
+				return
 			}
 		}
-		return nil, errors.New("queued Chat Message was not passed to its own reply")
+		t.Errorf("unexpected AskUser model request %d", call)
+		w.WriteHeader(http.StatusBadRequest)
 	}
-	for _, msg := range prompt {
-		if body := msg.GetTextContent(""); msg.Role == message.RoleUser && body != nil && strings.Contains(*body, "Check the next rollout too.") {
-			return nil, errors.New("queued Chat Message entered the paused reply")
-		}
-		for _, block := range msg.Content {
-			result, ok := block.(message.ToolResultBlock)
-			if !ok {
-				continue
-			}
-			if call == 2 && result.ID == "ask-region" && result.State == message.ToolResultSuccess &&
-				strings.Contains(result.GetOutputText(), "West") {
-				return toolResponse("disallowed-operation", "prometheus_query", `{"input":{"query":"up"}}`), nil
-			}
-			if call == 3 && result.ID == "disallowed-operation" && result.State != message.ToolResultSuccess {
-				return &model.ChatResponse{IsLast: true, StopReason: model.StopReasonStop,
-					Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "The West rollout was selected."}}}, nil
-			}
-		}
-	}
-	return nil, errors.New("native reply did not preserve AskUser correlation and permissions")
 }
