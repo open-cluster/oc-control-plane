@@ -40,13 +40,28 @@ func (s Sealer) Seal(plaintext string, aad []byte) ([]byte, error) {
 	return s.aead.Seal(nil, nil, []byte(plaintext), aad), nil
 }
 
+// Check authenticates ciphertext without returning the credential to the caller.
+func (s Sealer) Check(ciphertext []byte, aad []byte) error {
+	plaintext, err := s.open(ciphertext, aad)
+	clear(plaintext)
+	return err
+}
+
 func (s Sealer) Open(ciphertext []byte, aad []byte) (string, error) {
+	plaintext, err := s.open(ciphertext, aad)
+	if err != nil {
+		return "", err
+	}
+	return string(plaintext), nil
+}
+
+func (s Sealer) open(ciphertext []byte, aad []byte) ([]byte, error) {
 	if !s.Configured() {
-		return "", ErrNoKey
+		return nil, ErrNoKey
 	}
 	plaintext, err := s.aead.Open(nil, nil, ciphertext, aad)
 	if err != nil {
-		return "", errors.New("seal: the stored secret could not be opened")
+		return nil, errors.New("seal: the stored secret could not be opened")
 	}
-	return string(plaintext), nil
+	return plaintext, nil
 }

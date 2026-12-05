@@ -154,8 +154,9 @@ the Relay and never enter the control plane. Read-only capabilities still requir
 least-privilege Kubernetes RBAC, network controls, credential rotation, and encryption-key
 custody.
 
-Losing the encryption key leaves product records readable but makes sealed Integration
-credentials unrecoverable. Back it up separately from PostgreSQL.
+Keep an independent backup of the encryption key. PostgreSQL still retains product records
+if the key is lost, but the control plane refuses to start until it can open stored
+Integration credentials with the original key.
 
 ## Model-provider boundary
 

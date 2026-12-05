@@ -48,7 +48,7 @@ func (p *Database) CheckIntegrationCredentialKey(ctx context.Context, sealer sea
 		if err := rows.Scan(&integrationID, &ciphertext); err != nil {
 			return err
 		}
-		if _, err := sealer.Open(ciphertext, integrations.CredentialBinding(integrationID)); err != nil {
+		if err := sealer.Check(ciphertext, integrations.CredentialBinding(integrationID)); err != nil {
 			return errors.New("the configured key cannot decrypt stored credentials; restore the original deployment key")
 		}
 	}
