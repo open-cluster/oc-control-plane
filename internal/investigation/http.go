@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -42,7 +41,7 @@ type HTTPStore interface {
 		NewInvestigation, int) (Investigation, error)
 	WebInvestigation(context.Context, uuid.UUID, uuid.UUID) (Investigation, error)
 	InvestigationToolRuns(context.Context, uuid.UUID, uuid.UUID) ([]ToolRunRead, error)
-	ToolRunObservation(context.Context, uuid.UUID, HistoricalEvidenceRef) (ToolRunRead, ToolRunObservationOwner, error)
+	ToolRunObservation(context.Context, uuid.UUID, uuid.UUID) (ToolRunRead, ToolRunObservationOwner, error)
 	QueryInvestigations(context.Context, authz.Principal, uuid.UUID, Query) (List, error)
 	CancelInvestigation(context.Context, authz.Principal, uuid.UUID,
 		uuid.UUID) (Investigation, error)
@@ -70,12 +69,6 @@ func (h Handlers) Routes() []authz.Route {
 			Pattern:    base + "/investigations/{investigation}",
 			Permission: authz.InvestigationRead,
 			Handler:    http.HandlerFunc(h.read),
-		},
-		{
-			Method:     http.MethodGet,
-			Pattern:    base + "/investigations/{investigation}/runs/{ordinal}/observation",
-			Permission: authz.InvestigationObservationRead,
-			Handler:    http.HandlerFunc(h.readObservation),
 		},
 		{
 			Method:     http.MethodGet,
@@ -293,29 +286,14 @@ func (h Handlers) cancel(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (h Handlers) readObservation(writer http.ResponseWriter, request *http.Request) {
-	var ref HistoricalEvidenceRef
-	if selector := request.PathValue("toolRun"); selector != "" {
-		id, err := uuid.Parse(selector)
-		if err != nil || id == uuid.Nil {
-			writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a valid Tool Run UUID"})
-			return
-		}
-		ref.ToolRunID = id
-	} else {
-		_, id, ok := h.addressed(writer, request)
-		if !ok {
-			return
-		}
-		ordinal, err := strconv.ParseInt(request.PathValue("ordinal"), 10, 32)
-		if err != nil || ordinal <= 0 || id == uuid.Nil {
-			writeJSON(writer, http.StatusBadRequest, errorView{Error: "give an Investigation identity and positive Tool Run ordinal"})
-			return
-		}
-		ref.InvestigationID, ref.ToolRunOrdinal = id, int(ordinal)
+	id, err := uuid.Parse(request.PathValue("toolRun"))
+	if err != nil || id == uuid.Nil {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a valid Tool Run UUID"})
+		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
-	run, owner, err := h.Store.ToolRunObservation(ctx, h.organization(request), ref)
+	run, owner, err := h.Store.ToolRunObservation(ctx, h.organization(request), id)
 	if err != nil {
 		h.fail(writer, request, err)
 		return

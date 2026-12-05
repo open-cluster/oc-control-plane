@@ -933,35 +933,6 @@ paths:
       summary: Get investigation
       tags:
         - Investigations
-  /api/v1/investigations/{investigation}/runs/{ordinal}/observation:
-    parameters:
-      - $ref: '#/components/parameters/InvestigationID'
-      - $ref: '#/components/parameters/ToolRunOrdinal'
-    get:
-      security:
-        - SessionCookie: []
-      x-opencluster-access: privileged
-      x-opencluster-cookie-csrf: not-required
-      x-opencluster-idempotency: not-applicable
-      responses:
-        '200':
-          $ref: '#/components/responses/ToolRunObservation'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        default:
-          $ref: '#/components/responses/ErrorResponse'
-      operationId: getToolRunObservation
-      summary: Inspect an observation by historical ordinal
-      deprecated: true
-      description: Editor and Admin only. This route serves stored historical ordinals. Returns the bounded text prepared for the model and current Integration display information. Legacy unavailable text is null, distinct from an empty string. Preparation does not prove remote provider delivery. Ordinary Investigation detail, lists, and events omit this text.
-      tags:
-        - Investigations
   /api/v1/tool-runs/{toolRun}/observation:
     parameters:
       - $ref: '#/components/parameters/ToolRunID'
@@ -1745,14 +1716,6 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/UUID'
-    ToolRunOrdinal:
-      name: ordinal
-      in: path
-      required: true
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 2147483647
     ConversationID:
       name: conversation
       in: path

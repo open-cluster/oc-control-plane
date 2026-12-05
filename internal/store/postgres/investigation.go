@@ -186,34 +186,22 @@ func (p *Database) InvestigationToolRuns(
 }
 
 func (p *Database) ToolRunObservation(
-	ctx context.Context, org uuid.UUID, ref investigation.HistoricalEvidenceRef,
+	ctx context.Context, org, id uuid.UUID,
 ) (investigation.ToolRunRead, investigation.ToolRunObservationOwner, error) {
 	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
 		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, err
 	}
-	query := `SELECT ` + investigationRunColumns + `, r.observation_text,
+	row := pool.QueryRow(ctx, `SELECT `+investigationRunColumns+`, r.observation_text,
 		coalesce(integration.name, ''), coalesce(integration.provider, ''), i.investigation_id,
 		e.conversation_id, CASE WHEN e.conversation_id IS NOT NULL THEN e.execution_id END
-		FROM investigation_tool_run r ` + toolRunOwnerJoins + `
+		FROM investigation_tool_run r `+toolRunOwnerJoins+`
 		LEFT JOIN integration ON integration.org_id = r.org_id AND integration.integration_id = r.integration_id
-		WHERE r.org_id = $1 AND r.outcome IS NOT NULL`
-	args := []any{org, ref.ToolRunID}
-	if ref.ToolRunOrdinal > 0 {
-		query += `
-			AND r.investigation_id = $2 AND r.ordinal = $3
-			AND i.investigation_id IS NOT NULL
-			AND ` + webInvestigationSource
-		args = []any{org, ref.InvestigationID, ref.ToolRunOrdinal}
-	} else {
-		query += `
-			AND r.tool_run_id = $2
-			AND ((i.investigation_id IS NOT NULL AND ` + webInvestigationSource + `)
-			OR (r.investigation_id IS NULL AND e.investigation_id IS NULL
-				AND e.conversation_id IS NOT NULL AND source.conversation_id = e.conversation_id
-				AND source.source = 'web' AND source.deleted_at IS NULL))`
-	}
-	row := pool.QueryRow(ctx, query, args...)
+		WHERE r.org_id = $1 AND r.tool_run_id = $2 AND r.outcome IS NOT NULL
+		AND ((i.investigation_id IS NOT NULL AND `+webInvestigationSource+`)
+		OR (r.investigation_id IS NULL AND e.investigation_id IS NULL
+			AND e.conversation_id IS NOT NULL AND source.conversation_id = e.conversation_id
+			AND source.source = 'web' AND source.deleted_at IS NULL))`, org, id)
 	var owner investigation.ToolRunObservationOwner
 	run, err := scanToolRun(row, &owner)
 	if errors.Is(err, pgx.ErrNoRows) {
