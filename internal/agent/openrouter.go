@@ -143,7 +143,12 @@ func (m *openRouterChatModel) ChatStream(ctx context.Context, msgs []*message.Ms
 				return
 			}
 			if choice.FinishReason != nil {
-				stop = string(*choice.FinishReason)
+				reason := string(*choice.FinishReason)
+				if reason == "" || (stop != "" && stop != reason) {
+					sendModelChunk(ctx, out, model.ChatResponse{Error: errOpenRouter})
+					return
+				}
+				stop = reason
 			}
 			details = append(details, choice.Delta.ReasoningDetails...)
 			for _, fragment := range choice.Delta.ToolCalls {

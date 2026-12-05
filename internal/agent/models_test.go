@@ -335,6 +335,43 @@ func TestOpenRouterRejectsIncompleteReplies(t *testing.T) {
 	}
 }
 
+func TestOpenRouterInvalidFinishReasonsCannotCompleteAToolCall(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		reason string
+	}{
+		{name: "conflicting", reason: "length"},
+		{name: "empty"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				writeOpenRouterFrame(w, `[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"lookup-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]`)
+				writeOpenRouterFrame(w, fmt.Sprintf(`[{"index":0,"finish_reason":%q,"delta":{}}]`, test.reason))
+				writeOpenRouterFrame(w, `[{"index":0,"finish_reason":"tool_calls","delta":{}}]`)
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			}))
+			defer provider.Close()
+
+			chat := fixtureModel(t, "openrouter", provider.URL)
+			stream, err := chat.ChatStream(t.Context(), []*message.Msg{message.UserMsg("operator", "check")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var terminal error
+			for chunk := range stream {
+				if chunk.IsLast || len(chunk.Content) != 0 {
+					t.Fatalf("invalid finish reasons published a Tool or reported success: %+v", chunk)
+				}
+				terminal = chunk.Error
+			}
+			if terminal == nil {
+				t.Fatal("invalid finish reasons did not report a terminal error")
+			}
+		})
+	}
+}
+
 func TestOpenRouterCredentialRejectionIsRedactedAndNotRetried(t *testing.T) {
 	const diagnostic = "OpenRouter rejected the deployment credential"
 	var requests atomic.Int32
