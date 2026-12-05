@@ -10,18 +10,17 @@ For webhook failures, distinguish permanent `400` or `401` responses from retrya
 An Investigation ending `concluded` may still be inconclusive or require human input.
 Review its `conclusionStatus`, limitations, and `stoppedBy` before sending a follow-up.
 An interrupted Investigation remains `running` until failure recovery records `failed`.
-it does not return to the queue.
+It does not return to the queue.
 
-Correlate execution logs using `org_id`, `investigation_id`, and `trace_id` when tracing
-is configured. `provider_request_id` identifies a model-provider call. `request_id`
-identifies an OpenCluster HTTP request. Keep resource identifiers as searchable fields
-rather than indexed log labels. Model-call successes and duplicate deliveries are DEBUG
-diagnostics. Committed Investigation outcomes remain visible at INFO or ERROR.
+Use `request_id` for HTTP logs and `trace_id` when tracing is configured. For Tool
+execution and agent warnings, including OpenRouter credential rejection, search
+by `org_id` and `execution_id`. Read the Investigation or Chat execution status
+for the recorded outcome.
 
 | Symptom | First check | Recovery |
 | --- | --- | --- |
 | `/healthz` fails | Confirm the process and HTTP listener are running. | Inspect startup logs and correct the first fatal configuration error. |
-| `/healthz` passes but `/readyz` fails | Check PostgreSQL and required provider connectivity. | Restore the unavailable dependency, then wait for readiness before serving traffic. |
+| `/healthz` passes but `/readyz` fails | Check PostgreSQL connectivity. | Restore access to PostgreSQL and confirm readiness before serving traffic. |
 | Webhook returns `401` | Check the Integration ID and one-time webhook secret. | Rotate the secret if its value is no longer available. Update the sender before retrying. |
 | No Incident appears | Check the webhook response, correlated logs, and Alert Event schema. | Correct a permanent `400`, or retry a documented retryable response. |
 | Relay is disconnected | Check outbound reachability, SPKI pins, and protocol compatibility. | Correct the endpoint or pins, then reconnect the Relay. |
@@ -36,7 +35,7 @@ Use this order:
 4. Reproduce with the smallest supported request or one new bounded Investigation.
 
 A failed health probe indicates the process is unavailable. Healthy but not ready points
-to a dependency or startup condition. If only one Integration fails, keep the deployment
+to a PostgreSQL connectivity problem. If only one Integration fails, keep the deployment
 running and use that provider's troubleshooting section. [Disconnect it](/integrations/overview#disconnect) to stop new reads or
 deliveries while retained history remains available.
 

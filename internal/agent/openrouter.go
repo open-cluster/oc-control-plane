@@ -22,9 +22,15 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 )
 
-const openRouterReasoning = "openrouter.reasoning_details"
+const (
+	openRouterReasoning          = "openrouter.reasoning_details"
+	openRouterCredentialRejected = "OpenRouter rejected the deployment credential"
+)
 
-var errOpenRouter = errors.New("OpenRouter request failed or returned an incomplete response")
+var (
+	errOpenRouter                   = errors.New("OpenRouter request failed or returned an incomplete response")
+	errOpenRouterCredentialRejected = errors.New(openRouterCredentialRejected)
+)
 
 type openRouterChatModel struct {
 	client    *sdk.OpenRouter
@@ -268,6 +274,10 @@ func openRouterFailure(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 
+	if errors.Is(err, errOpenRouterCredentialRejected) {
+		return errOpenRouterCredentialRejected
+	}
+
 	var invalid *sdkerrors.BadRequestResponseError
 	if errors.As(err, &invalid) {
 		if model.IsContextLimitExceeded(errors.New(invalid.Error_.Message)) {
@@ -278,8 +288,6 @@ func openRouterFailure(ctx context.Context, err error) error {
 		}
 	}
 	switch err.(type) {
-	case *sdkerrors.UnauthorizedResponseError:
-		return errors.New("OpenRouter rejected the deployment credential")
 	case *sdkerrors.TooManyRequestsResponseError,
 		*sdkerrors.BadGatewayResponseError,
 		*sdkerrors.ServiceUnavailableResponseError,

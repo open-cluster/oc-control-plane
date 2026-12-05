@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,43 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/app"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 )
+
+func TestOpenRouterCredentialRejectionUsesSafeProcessLogs(t *testing.T) {
+	const privateBody = "private-provider-error-8f3d"
+	const credential = "fixture-credential-2a7a"
+	const rejection = "OpenRouter rejected the deployment credential"
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, privateBody, http.StatusUnauthorized)
+	}))
+	t.Cleanup(provider.Close)
+
+	running := startControlPlaneRunning(t, func(cfg *config.Config) {
+		cfg.ModelProvider = "openrouter"
+		cfg.ModelName = "fixture"
+		cfg.ModelAPIKey = credential
+	}, app.Options{ModelBaseURL: provider.URL})
+	address := strings.TrimPrefix(running.baseURL, "http://")
+	plane := &integrationPlane{controlPlane: running, api: address, intake: address, dsn: running.databaseDSN}
+	_, id := plane.openConversation(t, "Credential rejection", "Check the deployment")
+	outcome := plane.awaitInvestigation(t, id)
+	logs := plane.logs.String()
+	if requests.Load() != 1 || !strings.Contains(outcome, `"status":"failed"`) {
+		t.Fatalf("expected a failed Investigation after one rejected request, got %d: %s", requests.Load(), outcome)
+	}
+	for _, private := range []string{privateBody, credential} {
+		if strings.Contains(logs, private) || strings.Contains(outcome, private) {
+			t.Fatal("provider material escaped its boundary")
+		}
+	}
+	if strings.Contains(outcome, rejection) {
+		t.Fatal("provider credential configuration appeared in the public outcome")
+	}
+	if !strings.Contains(logs, `"msg":"`+rejection+`"`) {
+		t.Fatal("host logs did not record the credential rejection")
+	}
+}
 
 func TestPrivateModelReasoningNeverCrossesTheProviderBoundary(t *testing.T) {
 	const marker = "private-reasoning-must-never-escape-4f2b"
