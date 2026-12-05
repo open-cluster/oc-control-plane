@@ -22,9 +22,15 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 )
 
-const openRouterReasoning = "openrouter.reasoning_details"
+const (
+	openRouterReasoning          = "openrouter.reasoning_details"
+	openRouterCredentialRejected = "OpenRouter rejected the deployment credential"
+)
 
-var errOpenRouter = errors.New("OpenRouter request failed or returned an incomplete response")
+var (
+	errOpenRouter                   = errors.New("OpenRouter request failed or returned an incomplete response")
+	errOpenRouterCredentialRejected = errors.New(openRouterCredentialRejected)
+)
 
 type openRouterChatModel struct {
 	client    *sdk.OpenRouter
@@ -143,7 +149,12 @@ func (m *openRouterChatModel) ChatStream(ctx context.Context, msgs []*message.Ms
 				return
 			}
 			if choice.FinishReason != nil {
-				stop = string(*choice.FinishReason)
+				reason := string(*choice.FinishReason)
+				if reason == "" || (stop != "" && stop != reason) {
+					sendModelChunk(ctx, out, model.ChatResponse{Error: errOpenRouter})
+					return
+				}
+				stop = reason
 			}
 			details = append(details, choice.Delta.ReasoningDetails...)
 			for _, fragment := range choice.Delta.ToolCalls {
@@ -261,6 +272,10 @@ func openRouterReply(id, name, stop, text string,
 func openRouterFailure(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+
+	if errors.Is(err, errOpenRouterCredentialRejected) {
+		return errOpenRouterCredentialRejected
 	}
 
 	var invalid *sdkerrors.BadRequestResponseError

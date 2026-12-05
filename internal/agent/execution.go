@@ -48,7 +48,7 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 	for ctx.Err() == nil {
 		org, execution, err := db.ClaimNextAgentExecution(ctx, executionLease)
 		if err == nil {
-			err = runClaimedExecution(ctx, db, org, execution, prepare, suggestTitle, modelSecret)
+			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, suggestTitle, modelSecret)
 			if err == nil || errors.Is(err, storage.ErrAgentLeaseLost) {
 				continue
 			}
@@ -71,7 +71,7 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 }
 
 func runClaimedExecution(processCtx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
-	prepare PrepareExecution, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
+	prepare PrepareExecution, logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
 ) error {
 	if execution.ConversationID != uuid.Nil && execution.MessageSequence == 1 && suggestTitle != nil {
 		suggestTitle(org, execution.ConversationID)
@@ -135,6 +135,9 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	lifecycle := &executionReply{
 		AgentStateSaver: saver,
 		done:            make(chan struct{}),
+	}
+	if logger != nil {
+		lifecycle.logger = logger.With(slog.String("org_id", org.String()), slog.String("execution_id", execution.ID.String()))
 	}
 	profile.SessionID = execution.SessionID()
 	profile.StateSaver = lifecycle
@@ -446,6 +449,7 @@ func replaceFinalReply(native *message.Msg, start int, answer string) *message.M
 type executionReply struct {
 	loop.HookRunner
 	*storage.AgentStateSaver
+	logger    *slog.Logger
 	completed atomic.Bool
 	done      chan struct{}
 }
@@ -453,6 +457,12 @@ type executionReply struct {
 func (r *executionReply) OnStateTransition(from, to protocol.LoopState, _ int) {
 	if from == protocol.StateInspect && to == protocol.StateExit {
 		r.completed.Store(true)
+	}
+}
+
+func (r *executionReply) AfterModelCall(_ protocol.LoopState, _ int, err error) {
+	if r.logger != nil && errors.Is(err, errOpenRouterCredentialRejected) {
+		r.logger.Warn(openRouterCredentialRejected)
 	}
 }
 

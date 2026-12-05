@@ -97,7 +97,8 @@ This prevents a terminal error or a partial reply from becoming durable complete
 
 The pinned SDK's default Logrus output can include provider errors with raw payloads.
 OpenCluster keeps that output suppressed and uses host-owned structured logs, committed
-execution outcomes and PostgreSQL audit records for diagnosis.
+execution outcomes and PostgreSQL audit records for diagnosis. An OpenRouter credential
+rejection during a reply produces a fixed warning with its Organization and execution IDs.
 
 ## Trust boundaries
 

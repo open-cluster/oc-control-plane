@@ -51,7 +51,7 @@ func NewChatModel(settings config.Config, baseURL string, contextSize int) (mode
 	client := &http.Client{
 		Timeout: modelRequestTimeout,
 		Transport: modelTransport{
-			redactStatus: provider != "openrouter",
+			provider: provider,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -157,7 +157,7 @@ func modelLoopback(host string) bool {
 }
 
 type modelTransport struct {
-	redactStatus bool
+	provider string
 }
 
 func (t modelTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -165,13 +165,17 @@ func (t modelTransport) RoundTrip(request *http.Request) (*http.Response, error)
 	if err != nil {
 		return nil, err
 	}
+	if t.provider == "openrouter" && response.StatusCode == http.StatusUnauthorized {
+		_ = response.Body.Close()
+		return nil, errOpenRouterCredentialRejected
+	}
 	response.Body = http.MaxBytesReader(nil, response.Body, maxProviderBody)
 	if tracker, ok := request.Context().Value(openRouterEndKey{}).(*openRouterStreamEnd); ok &&
 		strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
 		tracker.ReadCloser = response.Body
 		response.Body = tracker
 	}
-	if t.redactStatus && (response.StatusCode < 200 || response.StatusCode >= 300) {
+	if t.provider != "openrouter" && (response.StatusCode < 200 || response.StatusCode >= 300) {
 		var detail string
 		if response.StatusCode == http.StatusBadRequest {
 			body, readErr := io.ReadAll(response.Body)
