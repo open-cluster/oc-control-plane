@@ -273,6 +273,8 @@ func openRouterFailure(ctx context.Context, err error) error {
 		}
 	}
 	switch err.(type) {
+	case *sdkerrors.UnauthorizedResponseError:
+		return errors.New("OpenRouter rejected the deployment credential")
 	case *sdkerrors.TooManyRequestsResponseError,
 		*sdkerrors.BadGatewayResponseError,
 		*sdkerrors.ServiceUnavailableResponseError,

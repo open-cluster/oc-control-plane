@@ -335,6 +335,48 @@ func TestOpenRouterRejectsIncompleteReplies(t *testing.T) {
 	}
 }
 
+func TestOpenRouterCredentialRejectionIsRedactedAndNotRetried(t *testing.T) {
+	const diagnostic = "OpenRouter rejected the deployment credential"
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprint(w, `{"error":{"code":401,"message":"private-provider-error"}}`)
+	}))
+	defer provider.Close()
+
+	chat := fixtureModel(t, "openrouter", provider.URL)
+	input := []*message.Msg{message.UserMsg("operator", "check")}
+	if _, err := chat.Chat(t.Context(), input); err == nil || err.Error() != diagnostic || requests.Load() != 1 {
+		t.Errorf("expected a single redacted buffered failure, got %d requests: %v", requests.Load(), err)
+	}
+
+	runtime, err := ocagent.NewAgent(ocagent.Config{
+		Name:            "fixture",
+		SessionID:       "unauthorized",
+		Model:           chat,
+		ToolConcurrency: 1,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := runtime.ReplyStream(t.Context(), "check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var end event.ReplyEndEvent
+	for item := range events {
+		if terminal, ok := item.(event.ReplyEndEvent); ok {
+			end = terminal
+		}
+	}
+	if requests.Load() != 2 || end.FinishedReason != types.ReplyError ||
+		end.Error == nil || end.Error.Message != diagnostic {
+		t.Fatalf("expected a single redacted streamed failure, got %d total requests: %+v", requests.Load(), end)
+	}
+}
+
 func TestProviderRetryCounts(t *testing.T) {
 	for _, test := range []struct {
 		provider string
