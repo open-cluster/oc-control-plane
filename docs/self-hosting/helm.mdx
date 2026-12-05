@@ -20,14 +20,12 @@ To enable model generation, set both `model.provider` and `model.name`, add the
 credential as `model-key` in `opencluster-credentials`, and allow outbound HTTPS to
 the selected provider.
 
-The chart projects the configured Secret entry to the standard encryption-key path,
-including when the existing Secret uses a custom entry name. The control plane does
-not require a key environment variable. For a new empty database,
-provision a random 32-byte encryption key through your normal Secret setup. For an
-existing database, supply the original key in raw or base64 form. Back it up separately
-from PostgreSQL and reuse its Secret across upgrades, restores, and replicas. Do not
-put credentials in Helm values or command history. Initial signup uses private
-deployment access rather than an administrator token. The first caller to reach an empty installation can claim its Admin account.
+For a new database, provision a random 32-byte encryption key (raw or base64).
+For an existing database, supply its original key. Back it up separately from
+PostgreSQL and reuse the same key across upgrades, restores, and replicas.
+Keep credentials in Secrets, not Helm values or command history.
+
+Keep the deployment private until the first Admin account is created.
 
 ## Install
 
@@ -129,27 +127,15 @@ connection and pin the control-plane public key.
 
 ## Resources and upgrades
 
-Before upgrading from a chart that selected a model by default, set both
-`model.provider` and `model.name` to the running deployment's values to keep
-model generation available. Reuse the provider credential and encryption key
-from the existing Secret.
+Set CPU and memory requests and limits based on measured workloads.
 
-The chart intentionally ships no generic CPU or memory requests. Set requests and
-limits based on measured workloads before production use.
+Before upgrading, stop the control plane and back up PostgreSQL and its
+encryption key separately. Run the migration Job for the matching release,
+then upgrade the Deployment with the existing database and credentials.
 
-OpenCluster v0.1 starts with one supported schema migration, `0001_initial`.
-Earlier development databases are not supported for in-place upgrade. A migration
-Job refuses an unsupported database history without resetting or rewriting it.
-
-For a fresh v0.1 installation, provision a new, empty PostgreSQL application
-database, then run the migration Job before installing the control plane. Keep
-database backups and encryption keys under your control. Existing pre-release
-accounts and records are **not transferred** to the new database automatically.
-
-For future supported upgrades, stop old control-plane replicas, back up PostgreSQL,
-run one migration Job for the matching release per database at a time, and then
-start the new version. Repeating the Job skips applied migrations. Do not
-run mixed versions against one database.
+Run one migration Job at a time per database. Applied migrations are skipped
+on repeat runs. Unsupported database histories are rejected without resetting
+data. Do not run mixed application versions against one database.
 
 ## Common failure and recovery
 
