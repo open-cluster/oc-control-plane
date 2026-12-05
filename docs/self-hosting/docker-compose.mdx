@@ -37,7 +37,8 @@ sh deploy/compose/prepare.sh '<anthropic-or-openrouter>' '<MODEL_ID>'
 Preparation creates the PostgreSQL password and its matching DSN and generates an
 independent encryption key. It keeps the credentials under `.secrets/bundled` and
 writes the Compose settings to `.secrets/compose.env`. Repeating preparation with
-the same project reuses the credentials.
+the same project reuses the credentials. The control plane reads the mounted encryption
+key at its standard location without a key environment setting.
 
 ## 2. Start OpenCluster privately
 
@@ -132,10 +133,12 @@ Preparation refuses to create replacement credentials when it finds an existing
 database volume, an incomplete bundle, or an explicit database or key path.
 
 In your deployment environment, rename the old `OPENCLUSTER_` prefixes to `OC_` for
-`AI_PROVIDER`, `AI_MODEL`, `AI_MAX_OUTPUT_SIZE`, `PUBLIC_URL`, `LOG_LEVEL`,
+`AI_PROVIDER`, `AI_MODEL`, `PUBLIC_URL`, `LOG_LEVEL`,
 `RELAY_ADDRESS`, and `RELAY_SPKI_PINS`. The GitHub override uses `OC_GITHUB_APP_ID`,
 `OC_GITHUB_CLIENT_ID`, and `OC_GITHUB_CLIENT_SECRET`. Remove the retired worker and
-Investigation queue overrides. Helm and standalone deployments can use an [external
+Investigation queue overrides, and remove any previous model output-limit override.
+Verify the selected model’s default output behavior and cost before upgrading.
+Helm and standalone deployments can use an [external
 PostgreSQL database](/self-hosting/helm).
 
 ## Pre-release database compatibility

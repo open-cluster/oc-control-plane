@@ -112,6 +112,58 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 	}
 }
 
+func TestAnthropicOutputAllowance(t *testing.T) {
+	const name = "claude-sonnet-4-6"
+	card, err := model.GetModelCard(name)
+	if err != nil || card.OutputSize <= 0 {
+		t.Fatalf("missing Anthropic model capability: %v", err)
+	}
+	budget := min(32_000, card.OutputSize)
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		want := budget
+		if requests.Add(1) == 2 {
+			want = 64
+		}
+		if request.MaxTokens != want {
+			t.Errorf("max_tokens = %d, want %d", request.MaxTokens, want)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"reply","role":"assistant","content":[{"type":"text","text":"checkout"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":6}}`)
+	}))
+	defer provider.Close()
+
+	chat, err := ocagent.NewChatModel(config.Config{
+		ModelProvider: "anthropic",
+		ModelName:     name,
+		ModelAPIKey:   "fixture-key",
+	}, provider.URL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := []*message.Msg{message.UserMsg("operator", "Check checkout")}
+	for _, options := range [][]model.CallOption{
+		nil,
+		{model.WithMaxTokens(64)},
+		{model.WithMaxTokens(budget + 1)},
+	} {
+		if _, err := chat.Chat(t.Context(), input, options...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if requests.Load() != 3 {
+		t.Fatalf("expected three requests, got %d", requests.Load())
+	}
+}
+
 func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 	var requests atomic.Int32
 	textReceived := make(chan struct{})
@@ -130,7 +182,7 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 			Tools               json.RawMessage
 			ToolChoice          json.RawMessage `json:"tool_choice"`
 			ResponseFormat      json.RawMessage `json:"response_format"`
-			MaxCompletionTokens int             `json:"max_completion_tokens"`
+			MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
 			Reasoning           struct{ Effort string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -150,6 +202,9 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 		number := requests.Add(1)
 		if request.Stream != (number == 1) {
 			t.Errorf("request %d has stream=%t", number, request.Stream)
+		}
+		if (number == 1 || number == 2 || number == 4) && len(request.MaxCompletionTokens) != 0 {
+			t.Errorf("request %d should omit the completion limit, got %s", number, request.MaxCompletionTokens)
 		}
 		if number == 1 {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -187,8 +242,8 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 			t.Error("structured request omitted its response format")
 		}
 		if number == 5 {
-			if request.Reasoning.Effort != "none" || request.MaxCompletionTokens != 64 || len(request.Tools) != 0 {
-				t.Errorf("title request did not disable reasoning and Tools with bounded output: reasoning=%+v, tokens=%d, tools=%s",
+			if request.Reasoning.Effort != "none" || string(request.MaxCompletionTokens) != "64" || len(request.Tools) != 0 {
+				t.Errorf("title request did not disable reasoning and Tools with bounded output: reasoning=%+v, tokens=%s, tools=%s",
 					request.Reasoning, request.MaxCompletionTokens, request.Tools)
 			}
 		}

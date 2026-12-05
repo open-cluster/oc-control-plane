@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	maxProviderBody     = 8 << 20
+	maxProviderBody     = 8 * 1024 * 1024
 	modelRequestTimeout = 5 * time.Minute
 )
 
@@ -57,17 +57,15 @@ func NewChatModel(settings config.Config, baseURL string, contextSize int) (mode
 			return http.ErrUseLastResponse
 		},
 	}
-	maxTokens := int(settings.ModelMaxOutputTokens)
-	if maxTokens <= 0 && (provider == "anthropic" || provider == "openrouter") {
-		maxTokens = 32_000
-	}
+	maxTokens := 0
 
 	var native model.ChatModel
 	var err error
 	switch provider {
 	case "openrouter":
-		return newOpenRouterChatModel(name, key, baseURL, maxTokens, client), nil
+		return newOpenRouterChatModel(name, key, baseURL, client), nil
 	case "anthropic":
+		maxTokens = anthropicOutputLimit(name)
 		native, err = model.NewAnthropicChatModel(&model.AnthropicConfig{
 			SecretAPIKey:    credential,
 			BaseURL:         baseURL,
@@ -121,9 +119,6 @@ func NewChatModel(settings config.Config, baseURL string, contextSize int) (mode
 		if contextSize <= 1 {
 			return nil, errors.New("an explicit context capacity is required for Ollama")
 		}
-		if maxTokens >= contextSize {
-			return nil, errors.New("configured Ollama output allowance must leave room for input in the context window")
-		}
 		ollama := model.OllamaNativeConfig{
 			BaseURL:    baseURL,
 			Model:      name,
@@ -146,6 +141,16 @@ func NewChatModel(settings config.Config, baseURL string, contextSize int) (mode
 		ChatModel: native,
 		maxTokens: maxTokens,
 	}, nil
+}
+
+// Anthropic requires max_tokens. Keep the existing execution budget within the
+// selected model's advertised output capacity when the SDK knows the model.
+func anthropicOutputLimit(name string) int {
+	const budget = 32_000
+	if card, err := model.GetModelCard(name); err == nil && card.Provider == "anthropic" && card.OutputSize > 0 {
+		return min(budget, card.OutputSize)
+	}
+	return budget
 }
 
 func modelEndpointAllowed(endpoint *url.URL) bool {

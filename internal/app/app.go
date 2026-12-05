@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
@@ -122,6 +123,14 @@ func Run(
 		if sealer, err = seal.New(cfg.SealingKey); err != nil {
 			return fmt.Errorf("%s: %w", config.EnvSealingKeyFile, err)
 		}
+	}
+
+	if bearing := catalog.CredentialBearing(); len(bearing) > 0 && !sealer.Configured() {
+		return fmt.Errorf("credential encryption key is required for %s; provision or restore the deployment key in the standard mount or through %s",
+			strings.Join(bearing, ", "), config.EnvSealingKeyFile)
+	}
+	if err := database.CheckIntegrationCredentialKey(ctx, sealer); err != nil {
+		return fmt.Errorf("checking stored Integration credentials: %w", err)
 	}
 
 	prepare := options.PrepareExecution

@@ -25,7 +25,6 @@ server:
 model:
   provider: ""
   name: ""
-  maxOutputTokens:
 
 service:
   type: ClusterIP

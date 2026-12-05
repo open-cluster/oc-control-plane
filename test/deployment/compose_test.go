@@ -46,6 +46,10 @@ func TestComposePublishesOnlyTheControlPlaneAPI(t *testing.T) {
 			Environment map[string]string `json:"environment"`
 			Entrypoint  []string          `json:"entrypoint"`
 			Profiles    []string          `json:"profiles"`
+			Secrets     []struct {
+				Source string `json:"source"`
+				Target string `json:"target"`
+			} `json:"secrets"`
 		} `json:"services"`
 	}
 	if err := json.Unmarshal(output, &configuration); err != nil {
@@ -95,6 +99,21 @@ func TestComposePublishesOnlyTheControlPlaneAPI(t *testing.T) {
 		if filepath.Clean(configuration.Secrets[name].File) != filepath.Clean(expected) {
 			t.Errorf("Compose secret %s resolves to %q, want %q", name, configuration.Secrets[name].File, expected)
 		}
+	}
+	if _, ok := api.Environment["OC_ENCRYPTION_KEY_FILE"]; ok {
+		t.Fatal("bundled deployment must not need a key environment setting")
+	}
+	if _, ok := api.Environment["OC_AI_MAX_OUTPUT_SIZE"]; ok {
+		t.Fatal("bundled deployment must not expose a model output override")
+	}
+	var mounted bool
+	for _, secret := range api.Secrets {
+		if secret.Source == "sealing_key" && secret.Target == "/run/opencluster/credentials/sealing-key" {
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Fatal("bundled deployment must mount its provisioned key at the standard path")
 	}
 	if api.Environment["OC_AI_PROVIDER"] != "openrouter" || api.Environment["OC_AI_MODEL"] != "vendor/model" {
 		t.Fatal("Compose must use the explicitly configured provider and model")
@@ -152,8 +171,16 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 		strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
 		t.Fatal("Helm must leave model generation disabled until an operator configures an exact provider and model")
 	}
+	if strings.Contains(string(output), "OC_ENCRYPTION_KEY_FILE") || strings.Contains(string(output), "OC_AI_MAX_OUTPUT_SIZE") {
+		t.Fatal("standard Helm deployment must not set key path or model output overrides")
+	}
 	if strings.Contains(string(output), "kind: Job") {
 		t.Fatal("a normal Helm deployment must not run migrations")
+	}
+	if !strings.Contains(string(output), "path: sealing-key") ||
+		strings.Contains(string(output), "path: model-key") ||
+		strings.Contains(string(output), "path: github-client-secret") {
+		t.Fatal("Helm must mount the encryption key and only the enabled optional credentials")
 	}
 
 	modelArgs := []string{"template", "opencluster", "deploy/helm/opencluster",
@@ -167,12 +194,48 @@ func TestHelmRequiresAnExplicitPublicOrigin(t *testing.T) {
 		t.Fatalf("Helm must require an exact model when a provider is set: %v: %s", err, output)
 	}
 
+	command = exec.Command("helm", append(modelArgs, "--set", "model.name=vendor/model", "--set", "model.maxOutputTokens=1024")...)
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "model.maxOutputTokens has been retired") {
+		t.Fatalf("Helm must not silently ignore a previous output limit: %v: %s", err, output)
+	}
+
 	command = exec.Command("helm", append(modelArgs, "--set", "model.name=vendor/model")...)
 	command.Dir = "../.."
 	output, err = command.CombinedOutput()
 	if err != nil || !strings.Contains(string(output), "vendor/model") ||
 		!strings.Contains(string(output), "OC_AI_API_KEY_FILE") {
 		t.Fatalf("explicit model settings must configure generation: %v: %s", err, output)
+	}
+
+	command = exec.Command("helm", append(modelArgs,
+		"--set", "model.name=vendor/model",
+		"--set", "credentials.sealingKey=existing-encryption-key",
+		"--set", "credentials.modelKey=existing-model-key",
+		"--set", "github.appID=12345", "--set", "github.clientID=client",
+		"--set", "github.privateKeyKey=existing-app-key",
+		"--set", "github.clientSecretKey=existing-oauth-secret")...)
+	command.Dir = "../.."
+	output, err = command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("rendering existing Secret entry names: %v: %s", err, output)
+	}
+	for _, expected := range []string{
+		"key: \"existing-encryption-key\"", "path: sealing-key",
+		"key: \"existing-model-key\"", "path: model-key",
+		"key: \"existing-app-key\"", "path: github-app-private-key",
+		"key: \"existing-oauth-secret\"", "path: github-client-secret",
+		"/run/opencluster/credentials/model-key",
+		"/run/opencluster/credentials/github-app-private-key",
+		"/run/opencluster/credentials/github-client-secret",
+	} {
+		if !strings.Contains(string(output), expected) {
+			t.Errorf("rendered credential projection is missing %q", expected)
+		}
+	}
+	if strings.Contains(string(output), "OC_ENCRYPTION_KEY_FILE") {
+		t.Fatal("custom Secret entry names must not require a key environment override")
 	}
 
 	command = exec.Command("helm", "template", "opencluster", "deploy/helm/opencluster",

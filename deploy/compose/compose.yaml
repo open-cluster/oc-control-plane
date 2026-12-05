@@ -23,14 +23,12 @@ services:
       dockerfile: deploy/compose/Dockerfile
     environment:
       OC_DATABASE_DSN_FILE: /run/secrets/postgres_dsn
-      OC_ENCRYPTION_KEY_FILE: /run/secrets/sealing_key
       OC_AI_API_KEY_FILE: /run/secrets/model_key
       OC_LOG_LEVEL: ${OC_LOG_LEVEL:-}
       OC_OTLP_ENDPOINT: ${OC_OTLP_ENDPOINT:-}
       OC_PUBLIC_URL: ${OC_PUBLIC_URL:-http://localhost:8081}
       OC_AI_PROVIDER: ${OC_AI_PROVIDER:?set the configured model provider}
       OC_AI_MODEL: ${OC_AI_MODEL:?set the configured model identifier}
-      OC_AI_MAX_OUTPUT_SIZE: ${OC_AI_MAX_OUTPUT_SIZE:-}
       OC_RELAY_ADDRESS: ${OC_RELAY_ADDRESS:-}
       OC_RELAY_SPKI_PINS: ${OC_RELAY_SPKI_PINS:-}
     depends_on:
@@ -40,7 +38,8 @@ services:
       - "127.0.0.1:8081:8081"
     secrets:
       - postgres_dsn
-      - sealing_key
+      - source: sealing_key
+        target: /run/opencluster/credentials/sealing-key
       - model_key
     read_only: true
     security_opt:

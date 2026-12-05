@@ -33,14 +33,12 @@ var (
 )
 
 type openRouterChatModel struct {
-	client    *sdk.OpenRouter
-	name      string
-	maxTokens int
+	client *sdk.OpenRouter
+	name   string
 }
 
 func newOpenRouterChatModel(
 	name, key, baseURL string,
-	maxTokens int,
 	client *http.Client,
 ) *openRouterChatModel {
 	options := []sdk.SDKOption{
@@ -52,9 +50,8 @@ func newOpenRouterChatModel(
 		options = append(options, sdk.WithServerURL(baseURL))
 	}
 	return &openRouterChatModel{
-		client:    sdk.New(options...),
-		name:      name,
-		maxTokens: maxTokens,
+		client: sdk.New(options...),
+		name:   name,
 	}
 }
 
@@ -364,17 +361,12 @@ func (m *openRouterChatModel) request(msgs []*message.Msg, streaming bool, opts 
 	for _, opt := range opts {
 		opt(&parameters)
 	}
-	maxTokens := m.maxTokens
-	if parameters.MaxTokens != nil {
-		maxTokens = min(maxTokens, *parameters.MaxTokens)
-	}
 	request := components.ChatRequest{
-		Model:               &m.name,
-		Stream:              &streaming,
-		MaxCompletionTokens: optionalnullable.From(new(int64(maxTokens))),
-		Temperature:         optionalnullable.From(parameters.Temperature),
-		TopP:                optionalnullable.From(parameters.TopP),
-		Seed:                optionalnullable.From(parameters.Seed),
+		Model:       &m.name,
+		Stream:      &streaming,
+		Temperature: optionalnullable.From(parameters.Temperature),
+		TopP:        optionalnullable.From(parameters.TopP),
+		Seed:        optionalnullable.From(parameters.Seed),
 		Provider: optionalnullable.From(
 			&components.ProviderPreferences{
 				Zdr:               optionalnullable.From(new(true)),
@@ -387,6 +379,10 @@ func (m *openRouterChatModel) request(msgs []*message.Msg, streaming bool, opts 
 				Sort: optionalnullable.From(new(
 					components.CreateProviderPreferencesSortProviderSort(components.ProviderSortPrice))),
 			}),
+	}
+	// Leave ordinary generation to the selected provider's default.
+	if parameters.MaxTokens != nil && *parameters.MaxTokens > 0 {
+		request.MaxCompletionTokens = optionalnullable.From(new(int64(*parameters.MaxTokens)))
 	}
 	if parameters.ThinkingEnable != nil && !*parameters.ThinkingEnable {
 		request.Reasoning = &components.ChatRequestReasoning{

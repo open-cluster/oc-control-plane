@@ -1,8 +1,10 @@
 package controlplane
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -385,6 +387,56 @@ func TestRunRefusesACredentialCatalogWithoutASealingKey(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), config.EnvSealingKeyFile) {
 		t.Errorf("the refusal %q does not name the variable to set", err.Error())
+	}
+}
+
+func TestRunRefusesAKeyThatCannotOpenStoredCredentials(t *testing.T) {
+	const token = "xoxb-good-token-1234"
+	vendor := newVendorFake(t, token)
+	plane := startSlackPlane(t, vendor)
+
+	status, body := plane.createSlack(t, "Acme Slack", token)
+	if status != http.StatusCreated {
+		t.Fatalf("creating credential-bearing Integration = %d: %s", status, body)
+	}
+	var created createdBody
+	decodeInto(t, body, &created)
+
+	cfg := config.Config{
+		DatabaseDSN:       plane.dsn,
+		HTTPListenAddress: "127.0.0.1:0",
+		SealingKey:        bytes.Repeat([]byte{31}, 32),
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	listening := make(chan struct{}, 1)
+	err := app.Run(ctx, cfg, io.Discard, app.Options{
+		OnListen: func(net.Addr) {
+			listening <- struct{}{}
+			cancel()
+		},
+	})
+	select {
+	case <-listening:
+		t.Fatal("the process listened with a key that could not open the stored credential")
+	default:
+	}
+	if err == nil || !strings.Contains(err.Error(), "restore the original deployment key") {
+		t.Fatalf("startup should explain how to recover the stored credential: %v", err)
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatal("startup exposed the stored credential")
+	}
+
+	status, body = plane.call(t, http.MethodPost,
+		plane.base(surfaceOrg)+"/integrations/"+created.Integration.ID+"/verify", nil)
+	if status != http.StatusOK {
+		t.Fatalf("verifying with the original key = %d: %s", status, body)
+	}
+	var verified integrationBody
+	decodeInto(t, body, &verified)
+	if verified.Status != "verified" {
+		t.Fatalf("the original credential no longer verifies: %s", verified.VerificationNote)
 	}
 }
 

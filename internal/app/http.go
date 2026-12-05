@@ -3,14 +3,12 @@ package app
 import (
 	"fmt"
 	"net/http"
-	"strings"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/api"
 	"github.com/open-cluster/oc-control-plane/internal/auth/identity"
-	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
 	"github.com/open-cluster/oc-control-plane/internal/health"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
@@ -49,13 +47,6 @@ func webhookSurface(process assembled) http.Handler {
 
 func apiRouter(process assembled) (http.Handler, error) {
 	cfg := process.config
-	if bearing := process.catalog.CredentialBearing(); len(bearing) > 0 &&
-		!process.sealer.Configured() {
-		return nil, fmt.Errorf("%s is required: the catalog serves %s, which take a "+
-			"credential, and this deployment has no key to seal one under",
-			config.EnvSealingKeyFile, strings.Join(bearing, ", "))
-	}
-
 	identities := identity.Handlers{
 		Database:         process.database,
 		Logger:           process.logger,

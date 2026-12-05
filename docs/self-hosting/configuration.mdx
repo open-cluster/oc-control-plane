@@ -13,9 +13,11 @@ Set `OC_*` environment variables to override the built-in defaults.
 
 ## Minimal configuration
 
+For a packaged deployment with the standard encryption-key mount already provisioned,
+the equivalent service settings are:
+
 ```sh
 export OC_DATABASE_DSN_FILE=/run/secrets/postgres_dsn
-export OC_ENCRYPTION_KEY_FILE=/run/secrets/sealing_key
 export OC_PUBLIC_URL=http://localhost:8081
 export OC_AI_PROVIDER='<anthropic-or-openrouter>'
 export OC_AI_MODEL='<MODEL_ID>'
@@ -25,7 +27,12 @@ controlplane
 
 Direct alternatives are the same names without `_FILE`, for example `OC_AI_API_KEY`.
 Use direct values for local development and mounted files for production when practical.
-Never set both forms of one secret.
+Never set both forms of one secret. Standard packaged deployments mount the provisioned
+credential-encryption key at `/run/opencluster/credentials/sealing-key`; no key variable
+is needed. For a standalone process or a custom deployment, point the encryption-key
+file setting at the original provisioned key if it is stored elsewhere. The control plane
+requires a key and refuses to start if it cannot decrypt an existing Integration
+credential. Restore the original key from its independent backup.
 
 The standalone process does not automatically load `.env`. If using `.env.example`,
 copy it to `.env`, fill in the file paths, and export its values before starting:
@@ -49,7 +56,7 @@ as files. See [Compose preparation](/self-hosting/docker-compose#1-prepare-the-d
 | GitHub App credentials | Optional. The App ID and private key allow reads from existing Integrations. Connect also needs the OAuth client ID and secret. |
 | Slack App client ID and secret | Together, for Slack installation. Signed inbound events also require the signing secret. |
 | Relay listener and SPKI pins | When enabling Relay. Use the deployment's separate Relay TLS settings. |
-| Logs, telemetry, and model output allowance | Optional overrides. |
+| Logs and telemetry | Optional overrides. |
 
 ## GitHub App setup
 
@@ -129,7 +136,7 @@ cannot silently lose configuration.
 | `telemetry.logLevel`, `telemetry.otlpEndpoint` | `OC_LOG_LEVEL`, `OC_OTLP_ENDPOINT` |
 | `database.dsnFile`, `security.encryptionKeyFile` | `OC_DATABASE_DSN_FILE`, `OC_ENCRYPTION_KEY_FILE` |
 | `relay.address`, `relay.spkiPins` | `OC_RELAY_ADDRESS`, `OC_RELAY_SPKI_PINS` (comma-separated) |
-| `ai.provider`, `ai.model`, `ai.apiKeyFile`, `ai.maxOutputTokens` | `OC_AI_PROVIDER`, `OC_AI_MODEL`, `OC_AI_API_KEY_FILE`, `OC_AI_MAX_OUTPUT_SIZE` |
+| `ai.provider`, `ai.model`, `ai.apiKeyFile` | `OC_AI_PROVIDER`, `OC_AI_MODEL`, `OC_AI_API_KEY_FILE` |
 | `oidc.issuer`, `oidc.clientID`, `oidc.clientSecretFile` | `OC_OIDC_ISSUER`, `OC_OIDC_CLIENT_ID`, `OC_OIDC_CLIENT_SECRET_FILE` |
 | `slack.clientID`, `slack.clientSecretFile`, `slack.signingSecretFile`, `slack.interactivity` | `OC_SLACK_CLIENT_ID`, `OC_SLACK_CLIENT_SECRET_FILE`, `OC_SLACK_SIGNING_SECRET_FILE`, `OC_SLACK_INTERACTIVITY` |
 | `github.appID`, `github.privateKeyFile`, `github.clientID`, `github.clientSecretFile` | `OC_GITHUB_APP_ID`, `OC_GITHUB_APP_PRIVATE_KEY_FILE`, `OC_GITHUB_CLIENT_ID`, `OC_GITHUB_CLIENT_SECRET_FILE` |
@@ -184,8 +191,6 @@ fallbacks, denies data collection, requires zero data retention, and sorts eligi
 endpoints by price. Account restrictions still apply. If no endpoint satisfies these
 requirements, the Investigation fails. OpenCluster never relaxes them or selects another model.
 
-Both providers default to an output allowance of 32,000 tokens per model request,
-including reasoning. This allowance does not describe the model's context capacity.
 Anthropic retains native thinking
 continuation. OpenRouter retains the model's native reasoning continuation without adding
 unsupported reasoning controls.
@@ -201,10 +206,17 @@ not measured zero. When a cache breakdown is missing or inconsistent, input can 
 unsplit prompt usage rather than a measured uncached count. Reasoning is already included
 in output usage. Stored totals sum available measurements and may be incomplete.
 
-### Advanced: model budgets
+### Model budgets
 
-Set `OC_AI_MAX_OUTPUT_SIZE` to an output allowance supported by the selected model,
-including reasoning. Its default is `32000` tokens.
+OpenRouter uses the selected provider's default completion allowance unless an
+operation supplies a smaller explicit limit, such as Chat title generation.
+Anthropic requires an output allowance: OpenCluster uses an internal budget of
+32,000 tokens, constrained by the pinned SDK's model output capacity when known.
+Output allowances include reasoning where applicable and are distinct from the
+model's context capacity. Before upgrading, remove the retired
+`OC_AI_MAX_OUTPUT_SIZE` setting and any former YAML or Helm output-limit override.
+Verify the chosen model's output behavior and cost, especially when migrating
+from an explicitly configured limit.
 Requests are sent directly. The provider determines whether the context fits. After an
 actual context rejection, OpenCluster can retry once with optional context removed,
 or with only finalization available when no optional context can be removed. Current
@@ -241,8 +253,7 @@ and training terms before production use.
 | `OC_AI_PROVIDER` | AI provider: `anthropic` or `openrouter`. |
 | `OC_AI_MODEL` | Exact model identifier. |
 | `OC_AI_API_KEY` / `OC_AI_API_KEY_FILE` | AI provider credential file. Direct value or file. Do not set both. |
-| `OC_AI_MAX_OUTPUT_SIZE` | Optional output allowance in tokens, including reasoning. Default `32000`. |
-| `OC_ENCRYPTION_KEY` / `OC_ENCRYPTION_KEY_FILE` | 32-byte credential-encryption key file. Direct value or file. Do not set both. |
+| `OC_ENCRYPTION_KEY` / `OC_ENCRYPTION_KEY_FILE` | Advanced override for an existing 32-byte deployment key. Do not set both. Normally use the provisioned mounted key. |
 | `OC_LOG_LEVEL` | Log level. Default `info`. |
 | `OC_OTLP_ENDPOINT` | Optional OTLP collector host and port. |
 | `OC_SLACK_CLIENT_ID` | Deployment Slack App client ID. |

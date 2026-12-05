@@ -2,19 +2,30 @@ package config
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 )
 
-const sealingKeyLength = 32
+const (
+	sealingKeyLength      = 32
+	defaultSealingKeyPath = "/run/opencluster/credentials/sealing-key"
+)
 
-func sealingKey(lookup func(string) (string, bool)) ([]byte, error) {
+func sealingKey(lookup func(string) (string, bool), defaultPath string) ([]byte, error) {
 	raw, err := readSecret(lookup, EnvSealingKeyFile)
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) == 0 {
-		return nil, nil
+		raw, err = os.ReadFile(defaultPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, errors.New("credential encryption key file cannot be read")
+		}
 	}
 	trimmed := strings.TrimSpace(string(raw))
 	if decoded, decodeErr := base64.StdEncoding.DecodeString(trimmed); decodeErr == nil &&

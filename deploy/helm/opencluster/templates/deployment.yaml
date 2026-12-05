@@ -1,3 +1,6 @@
+{{- if .Values.model.maxOutputTokens }}
+{{- fail "model.maxOutputTokens has been retired; remove it and verify the selected model behaves as expected with its default output policy" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,19 +39,13 @@ spec:
               value: {{ required "server.publicURL must be set to the public origin" .Values.server.publicURL | quote }}
             - name: OC_DATABASE_DSN_FILE
               value: "/run/opencluster/secrets/{{ .Values.database.dsnKey }}"
-            - name: OC_ENCRYPTION_KEY_FILE
-              value: "/run/opencluster/credentials/{{ .Values.credentials.sealingKey }}"
             {{- if or .Values.model.provider .Values.model.name }}
             - name: OC_AI_API_KEY_FILE
-              value: "/run/opencluster/credentials/{{ .Values.credentials.modelKey }}"
+              value: "/run/opencluster/credentials/model-key"
             - name: OC_AI_PROVIDER
               value: {{ required "model.provider is required when model.name is set" .Values.model.provider | quote }}
             - name: OC_AI_MODEL
               value: {{ required "model.name is required when model.provider is set" .Values.model.name | quote }}
-            {{- with .Values.model.maxOutputTokens }}
-            - name: OC_AI_MAX_OUTPUT_SIZE
-              value: {{ . | quote }}
-            {{- end }}
             {{- end }}
             - name: OC_LOG_LEVEL
               value: {{ .Values.logLevel | default "info" | quote }}
@@ -56,12 +53,12 @@ spec:
             - name: OC_GITHUB_APP_ID
               value: {{ required "github.appID is required when github.clientID is set" .Values.github.appID | quote }}
             - name: OC_GITHUB_APP_PRIVATE_KEY_FILE
-              value: "/run/opencluster/credentials/{{ .Values.github.privateKeyKey }}"
+              value: "/run/opencluster/credentials/github-app-private-key"
             {{- if .Values.github.clientID }}
             - name: OC_GITHUB_CLIENT_ID
               value: {{ .Values.github.clientID | quote }}
             - name: OC_GITHUB_CLIENT_SECRET_FILE
-              value: "/run/opencluster/credentials/{{ .Values.github.clientSecretKey }}"
+              value: "/run/opencluster/credentials/github-client-secret"
             {{- end }}
             {{- end }}
             {{- if .Values.relay.enabled }}
@@ -135,6 +132,21 @@ spec:
           secret:
             secretName: {{ required "credentials.existingSecret is required" .Values.credentials.existingSecret }}
             defaultMode: 0440
+            items:
+              - key: {{ required "credentials.sealingKey is required" .Values.credentials.sealingKey | quote }}
+                path: sealing-key
+              {{- if or .Values.model.provider .Values.model.name }}
+              - key: {{ required "credentials.modelKey is required when model generation is enabled" .Values.credentials.modelKey | quote }}
+                path: model-key
+              {{- end }}
+              {{- if or .Values.github.appID .Values.github.clientID }}
+              - key: {{ required "github.privateKeyKey is required when GitHub is enabled" .Values.github.privateKeyKey | quote }}
+                path: github-app-private-key
+              {{- if .Values.github.clientID }}
+              - key: {{ required "github.clientSecretKey is required when GitHub Connect is enabled" .Values.github.clientSecretKey | quote }}
+                path: github-client-secret
+              {{- end }}
+              {{- end }}
         {{- if .Values.relay.enabled }}
         - name: relay-certificates
           secret:

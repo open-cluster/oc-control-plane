@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -39,7 +40,6 @@ var SupportedEnvironmentKeys = []string{
 	EnvModelName,
 	EnvModelKey,
 	EnvModelKeyFile,
-	EnvModelMaxOutputTokens,
 
 	EnvSlackClientID,
 	EnvSlackClientSecret,
@@ -78,7 +78,6 @@ const (
 	EnvModelName              = "OC_AI_MODEL"
 	EnvModelKey               = "OC_AI_API_KEY"
 	EnvModelKeyFile           = "OC_AI_API_KEY_FILE"
-	EnvModelMaxOutputTokens   = "OC_AI_MAX_OUTPUT_SIZE"
 	EnvSlackClientID          = "OC_SLACK_CLIENT_ID"
 	EnvSlackClientSecret      = "OC_SLACK_CLIENT_SECRET"
 	EnvSlackClientSecretFile  = "OC_SLACK_CLIENT_SECRET_FILE"
@@ -118,16 +117,18 @@ type Config struct {
 	GitHubAppID         string
 	GitHubAppPrivateKey []byte
 
-	ModelProvider        string
-	ModelName            string
-	ModelAPIKey          string
-	ModelMaxOutputTokens int64
+	ModelProvider string
+	ModelName     string
+	ModelAPIKey   string
 
 	ExecutionWorkers         int
 	MaxPendingInvestigations int
 }
 
 func Load(lookup func(string) (string, bool)) (Config, error) {
+	if raw, _ := lookup("OC_AI_MAX_OUTPUT_SIZE"); strings.TrimSpace(raw) != "" {
+		return Config{}, errors.New("OC_AI_MAX_OUTPUT_SIZE has been retired; remove it before upgrading and verify the selected model behaves as expected with its default output policy")
+	}
 	cfg := Config{
 		HTTPListenAddress:        ":8081",
 		ExecutionWorkers:         defaultExecutionWorkers,
@@ -167,7 +168,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if err = authentication(lookup, &cfg); err != nil {
 		return Config{}, err
 	}
-	if cfg.SealingKey, err = sealingKey(lookup); err != nil {
+	if cfg.SealingKey, err = sealingKey(lookup, defaultSealingKeyPath); err != nil {
 		return Config{}, err
 	}
 	if cfg.GitHubAppID, cfg.GitHubAppPrivateKey, err = gitHubApp(lookup); err != nil {
@@ -191,27 +192,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
-	modelOutput, outputErr := positiveInteger(lookup, EnvModelMaxOutputTokens, 0)
-	if outputErr != nil {
-		return Config{}, outputErr
-	}
-	cfg.ModelMaxOutputTokens = int64(modelOutput)
-
 	return cfg, nil
-}
-
-func positiveInteger(
-	lookup func(string) (string, bool), key string, fallback int,
-) (int, error) {
-	raw, ok := lookup(key)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return fallback, nil
-	}
-	value, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("%s must be a positive integer", key)
-	}
-	return value, nil
 }
 
 func authentication(lookup func(string) (string, bool), cfg *Config) error {
