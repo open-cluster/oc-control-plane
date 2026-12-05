@@ -76,6 +76,55 @@ func TestChatExecutionSnapshotUsesCommittedMessage(t *testing.T) {
 	}
 }
 
+func TestChatAdmissionReplayOmitsRetainedInvestigationLink(t *testing.T) {
+	plane, _ := agentPlane(t, concludingModel{})
+	base := plane.base(surfaceOrg) + "/conversations"
+	status, body := plane.call(t, http.MethodPost, base, map[string]string{"title": "Checkout"})
+	var chat struct{ ID string }
+	decodeInto(t, body, &chat)
+	if status != http.StatusCreated {
+		t.Fatalf("create Conversation = %d: %s", status, body)
+	}
+
+	path := base + "/" + chat.ID + "/messages"
+	input := map[string]string{"clientMessageId": uuid.NewString(), "text": "What happened?"}
+	status, body = plane.call(t, http.MethodPost, path, input)
+	var accepted struct{ ExecutionID string }
+	decodeInto(t, body, &accepted)
+	if status != http.StatusAccepted || accepted.ExecutionID == "" {
+		t.Fatalf("admit Chat = %d: %s", status, body)
+	}
+
+	conn, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	legacy := uuid.New()
+	inserted, err := conn.Exec(t.Context(), `
+		WITH source AS (
+		    INSERT INTO conversation (org_id, conversation_id, source, title)
+		    VALUES ($1, gen_random_uuid(), 'slack', 'Private Slack thread') RETURNING conversation_id
+		), retained AS (
+		    INSERT INTO investigation (org_id, investigation_id, conversation_id, subject, window_from, window_until)
+		    SELECT $1, $2, conversation_id, 'Retained Investigation', now()-interval '1 hour', now()
+		    FROM source RETURNING investigation_id
+		)
+		UPDATE conversation_message SET investigation_id = retained.investigation_id
+		FROM retained WHERE org_id = $1 AND conversation_id = $3 AND client_message_id = $4`,
+		surfaceOrg, legacy, chat.ID, input["clientMessageId"])
+	if err != nil || inserted.RowsAffected() != 1 {
+		t.Fatalf("attach retained Investigation to one Message: %d rows, %v", inserted.RowsAffected(), err)
+	}
+
+	status, body = plane.call(t, http.MethodPost, path, input)
+	var replay struct{ ExecutionID string }
+	decodeInto(t, body, &replay)
+	if status != http.StatusAccepted || replay != accepted || strings.Contains(body, legacy.String()) {
+		t.Fatalf("Chat admission replay returned the wrong execution or a retained Investigation link: %d %s", status, body)
+	}
+}
+
 func TestExplicitInvestigationDoesNotOwnChatContext(t *testing.T) {
 	plane, _ := agentPlane(t, concludingModel{})
 	base := plane.base(surfaceOrg)
