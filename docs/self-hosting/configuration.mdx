@@ -206,11 +206,15 @@ in output usage. Stored totals sum available measurements and may be incomplete.
 
 ### Model budgets
 
-Anthropic and OpenRouter requests use an internal output allowance of 32,000 tokens,
-including reasoning, with smaller call-specific limits where applicable. This is not
-the model's context capacity. Select a compatible model. Before upgrading, remove the retired `OC_AI_MAX_OUTPUT_SIZE` setting
-and any former YAML or Helm output-limit override; verify the chosen model supports
-the internal allowance.
+OpenRouter uses the selected provider's default completion allowance unless an
+operation supplies a smaller explicit limit, such as Chat title generation.
+Anthropic requires an output allowance: OpenCluster uses an internal budget of
+32,000 tokens, constrained by the pinned SDK's model output capacity when known.
+Output allowances include reasoning where applicable and are distinct from the
+model's context capacity. Before upgrading, remove the retired
+`OC_AI_MAX_OUTPUT_SIZE` setting and any former YAML or Helm output-limit override.
+Verify the chosen model's output behavior and cost, especially when migrating
+from an explicitly configured limit.
 Requests are sent directly. The provider determines whether the context fits. After an
 actual context rejection, OpenCluster can retry once with optional context removed,
 or with only finalization available when no optional context can be removed. Current

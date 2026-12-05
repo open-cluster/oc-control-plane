@@ -1,5 +1,5 @@
 {{- if .Values.model.maxOutputTokens }}
-{{- fail "model.maxOutputTokens has been retired; remove it and verify the selected model supports the internal output allowance" }}
+{{- fail "model.maxOutputTokens has been retired; remove it and verify the selected model behaves as expected with its default output policy" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
