@@ -510,7 +510,7 @@ func checkpointUsage(state *agent.AgentState) investigation.Usage {
 		for _, msg := range slices.Backward(state.Context) {
 			if msg != nil && msg.ID == state.ReplyID && msg.Role == message.RoleAssistant && msg.Usage != nil {
 				return investigation.Usage{
-					InputTokens:  int64(msg.Usage.InputTokens),
+					InputTokens:  int64(msg.Usage.InputTokens) + int64(msg.Usage.CacheCreationInputTokens) + int64(msg.Usage.CacheInputTokens),
 					OutputTokens: int64(msg.Usage.OutputTokens),
 				}
 			}
