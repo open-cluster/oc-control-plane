@@ -53,14 +53,21 @@ type postmortemReport struct {
 	Impact              string                      `json:"impact"`
 	Detection           string                      `json:"detection"`
 	Timeline            []postmortem.TimelineEntry  `json:"timeline"`
-	RootCauses          []postmortem.CitedStatement `json:"rootCauses"`
-	ContributingFactors []postmortem.CitedStatement `json:"contributingFactors"`
+	RootCauses          []postmortemFindingRef      `json:"rootCauses"`
+	ContributingFactors []postmortemFindingRef      `json:"contributingFactors"`
 	Resolution          string                      `json:"resolution"`
 	WhatWentWell        []string                    `json:"whatWentWell"`
 	WhatWentWrong       []string                    `json:"whatWentWrong"`
 	DetectionGaps       []string                    `json:"detectionGaps"`
 	ActionItems         []postmortemAction          `json:"actionItems"`
 	OpenQuestions       []string                    `json:"openQuestions"`
+}
+
+// postmortemFindingRef selects an assessed Finding in the supplied snapshot.
+// FindingNumber is its one-based position, not a stored Finding identity.
+type postmortemFindingRef struct {
+	InvestigationID string `json:"investigationId"`
+	FindingNumber   int    `json:"findingNumber"`
 }
 
 type postmortemAction struct {
@@ -173,15 +180,13 @@ func parsePostmortemReport(snapshot postmortemSnapshot, raw []byte) (postmortem.
 	slices.SortStableFunc(report.Timeline, func(a, b postmortem.TimelineEntry) int {
 		return a.At.Compare(b.At)
 	})
-	for _, statement := range report.RootCauses {
-		if !validCausalStatement(snapshot, statement, investigation.FindingCause) {
-			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
-		}
+	rootCauses, ok := resolvePostmortemFindings(snapshot, report.RootCauses, investigation.FindingCause)
+	if !ok {
+		return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 	}
-	for _, statement := range report.ContributingFactors {
-		if !validCausalStatement(snapshot, statement, investigation.FindingContributingFactor) {
-			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
-		}
+	contributingFactors, ok := resolvePostmortemFindings(snapshot, report.ContributingFactors, investigation.FindingContributingFactor)
+	if !ok {
+		return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 	}
 
 	draft := postmortem.Postmortem{
@@ -193,8 +198,8 @@ func parsePostmortemReport(snapshot postmortemSnapshot, raw []byte) (postmortem.
 		Impact:              report.Impact,
 		Detection:           report.Detection,
 		Timeline:            report.Timeline,
-		RootCauses:          report.RootCauses,
-		ContributingFactors: report.ContributingFactors,
+		RootCauses:          rootCauses,
+		ContributingFactors: contributingFactors,
 		Resolution:          report.Resolution,
 		WhatWentWell:        report.WhatWentWell,
 		WhatWentWrong:       report.WhatWentWrong,
@@ -225,43 +230,44 @@ func validPostmortemText(text string) bool {
 	return strings.TrimSpace(text) != "" && len(text) <= 4096
 }
 
-// Causal statements keep the assessed claim and its successful evidence together.
-func validCausalStatement(snapshot postmortemSnapshot, statement postmortem.CitedStatement, kind investigation.FindingKind) bool {
-	if !validPostmortemText(statement.Statement) || len(statement.EvidenceRefs) == 0 ||
-		!successfulPostmortemRefs(snapshot, statement.InvestigationID, statement.EvidenceRefs) {
-		return false
-	}
-	for _, result := range snapshot.Conclusions {
-		if result.InvestigationID.String() != statement.InvestigationID {
-			continue
+// Resolve assessed statements and their complete citations from the supplied snapshot.
+func resolvePostmortemFindings(snapshot postmortemSnapshot, refs []postmortemFindingRef, kind investigation.FindingKind) ([]postmortem.CitedStatement, bool) {
+	statements := make([]postmortem.CitedStatement, 0, len(refs))
+	for index, ref := range refs {
+		if ref.FindingNumber <= 0 || slices.Contains(refs[:index], ref) {
+			return nil, false
 		}
-		switch result.Conclusion.Status {
+		position := slices.IndexFunc(snapshot.Conclusions, func(result postmortem.InvestigationResult) bool {
+			return result.InvestigationID.String() == ref.InvestigationID
+		})
+		if position < 0 {
+			return nil, false
+		}
+		conclusion := snapshot.Conclusions[position].Conclusion
+		switch conclusion.Status {
 		case investigation.SupportedExplanation, investigation.VerifiedCause:
 		case investigation.Inconclusive:
 			if kind == investigation.FindingCause {
-				return false
+				return nil, false
 			}
 		default:
-			return false
+			return nil, false
 		}
-		for _, finding := range result.Conclusion.Findings {
-			if finding.Kind != kind || finding.Statement != statement.Statement ||
-				len(finding.EvidenceRefs) != len(statement.EvidenceRefs) {
-				continue
-			}
-			matches := true
-			for _, ref := range statement.EvidenceRefs {
-				if !slices.Contains(finding.EvidenceRefs, ref) {
-					matches = false
-					break
-				}
-			}
-			if matches {
-				return true
-			}
+		if ref.FindingNumber > len(conclusion.Findings) {
+			return nil, false
 		}
+		finding := conclusion.Findings[ref.FindingNumber-1]
+		if finding.Kind != kind || !validPostmortemText(finding.Statement) || len(finding.EvidenceRefs) == 0 ||
+			!successfulPostmortemRefs(snapshot, ref.InvestigationID, finding.EvidenceRefs) {
+			return nil, false
+		}
+		statements = append(statements, postmortem.CitedStatement{
+			InvestigationID: ref.InvestigationID,
+			Statement:       finding.Statement,
+			EvidenceRefs:    slices.Clone(finding.EvidenceRefs),
+		})
 	}
-	return false
+	return statements, true
 }
 
 func successfulPostmortemRefs(snapshot postmortemSnapshot, investigationID string, refs []investigation.EvidenceRef) bool {

@@ -202,9 +202,8 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 				"evidenceRefs":    []any{},
 			}},
 			"rootCauses": []map[string]any{{
-				"statement":       "The pool exhausted its connections.",
 				"investigationId": assessment,
-				"evidenceRefs":    []map[string]any{{"toolRunId": citation}},
+				"findingNumber":   1,
 			}},
 			"contributingFactors": []any{},
 			"resolution":          "The on-call operator reported a rollback.",
@@ -313,8 +312,10 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		report("", successfulRead, firstSeenAt),
 		report("Unverified finding.", failedRead, firstSeenAt),
 		report("Unverified finding.", uuid.New(), firstSeenAt),
+		strings.Replace(report("Invalid finding selection.", successfulRead, firstSeenAt),
+			`"findingNumber":1`, `"findingNumber":2`, 1),
 		strings.Replace(report("Invented mechanism.", successfulRead, firstSeenAt),
-			"The pool exhausted its connections.", "A DNS failure stopped checkout.", 1),
+			`"findingNumber":1`, `"findingNumber":1,"statement":"A DNS failure stopped checkout."`, 1),
 		report("Invalid event time.", successfulRead, firstSeenAt.Add(100*time.Hour)),
 	} {
 		agent.results <- result
