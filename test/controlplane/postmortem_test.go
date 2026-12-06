@@ -240,8 +240,8 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("native draft did not survive the ordinary HTTP write timeout: %v", err)
 	}
-	defer response.Body.Close()
 	document, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
