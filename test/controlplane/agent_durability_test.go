@@ -16,7 +16,15 @@ import (
 
 func TestSlackChatSurvivesAProcessRestart(t *testing.T) {
 	vendor := newVendorFake(t, "xoxb-durable-question")
-	plane := startSlackEventPlane(t, vendor)
+	started := make(chan struct{}, 2)
+	model := recoveryFixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := readRecoveryProviderRequest(t, w, r); !ok {
+			return
+		}
+		started <- struct{}{}
+		<-r.Context().Done()
+	})
+	plane := startSlackEventPlaneWithOptions(t, vendor, app.Options{Model: model})
 	plane.connectWorkspace(t)
 	event := mention("<@U0BOT> what happened?", "C0DURABLE", "1700000100.1", "", "U9SRE")
 	if status, body := plane.deliverEvent(t, event); status != http.StatusAccepted {
@@ -24,6 +32,14 @@ func TestSlackChatSurvivesAProcessRestart(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+	waitForModel := func(stage string) {
+		t.Helper()
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatalf("Slack model did not start %s", stage)
+		}
+	}
 	connection, err := pgx.Connect(ctx, plane.dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +58,7 @@ func TestSlackChatSurvivesAProcessRestart(t *testing.T) {
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+	waitForModel("before restart")
 	plane.shutdown()
 	if _, err := connection.Exec(ctx, `UPDATE agent_execution SET lease_expires_at = now() - interval '1 second'
 		WHERE org_id = $1 AND execution_id = $2`, surfaceOrg, executionID); err != nil {
@@ -52,12 +69,13 @@ func TestSlackChatSurvivesAProcessRestart(t *testing.T) {
 		cfg.DatabaseDSN = plane.dsn
 		cfg.HTTPListenAddress = address
 		cfg.SlackSigningSecret = slackSigningSecret
-	}, app.Options{Model: &blockingModel{}, SlackAPIURL: vendor.URL})
+	}, app.Options{Model: model, SlackAPIURL: vendor.URL})
 
 	plane.intake = address
 	if status, body := plane.deliverEvent(t, event); status != http.StatusOK {
 		t.Fatalf("redelivering an accepted question = %d: %s", status, body)
 	}
+	waitForModel("after restart")
 	for {
 		var messages, executions, investigations int
 		var currentLease string
