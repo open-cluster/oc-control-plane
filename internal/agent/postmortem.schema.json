@@ -58,13 +58,13 @@
     "rootCauses": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/citedStatement"
+        "$ref": "#/$defs/findingRef"
       }
     },
     "contributingFactors": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/citedStatement"
+        "$ref": "#/$defs/findingRef"
       }
     },
     "resolution": {
@@ -138,26 +138,20 @@
         }
       }
     },
-    "citedStatement": {
+    "findingRef": {
       "type": "object",
       "required": [
-        "statement",
         "investigationId",
-        "evidenceRefs"
+        "findingNumber"
       ],
       "additionalProperties": false,
       "properties": {
-        "statement": {
-          "type": "string"
-        },
         "investigationId": {
           "type": "string"
         },
-        "evidenceRefs": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/evidenceRef"
-          }
+        "findingNumber": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     }

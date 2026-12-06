@@ -39,8 +39,8 @@ func TestPostmortemDraftCanDescribeAnIncidentWithAnUnresolvedCause(t *testing.T)
 			{At: resolved, Description: "Incident marked resolved."},
 			{At: started, Description: "Incident first recorded."},
 		},
-		RootCauses:          []postmortem.CitedStatement{},
-		ContributingFactors: []postmortem.CitedStatement{},
+		RootCauses:          []postmortemFindingRef{},
+		ContributingFactors: []postmortemFindingRef{},
 		Resolution:          "The recovery mechanism remains unknown.",
 		WhatWentWell:        []string{},
 		WhatWentWrong:       []string{},
@@ -60,5 +60,55 @@ func TestPostmortemDraftCanDescribeAnIncidentWithAnUnresolvedCause(t *testing.T)
 		len(draft.RootCauses) != 0 || len(draft.Timeline) != 2 ||
 		!draft.Timeline[0].At.Equal(started) || !draft.Timeline[1].At.Equal(resolved) {
 		t.Fatalf("the draft did not preserve the incident facts and unresolved cause: %+v", draft)
+	}
+}
+
+func TestPostmortemFindingsUseAssessedEvidence(t *testing.T) {
+	investigationID, runID := uuid.New(), uuid.New()
+	ref := postmortemFindingRef{InvestigationID: investigationID.String(), FindingNumber: 1}
+	snapshot := postmortemSnapshot{
+		Conclusions: []postmortem.InvestigationResult{{
+			InvestigationID: investigationID,
+			Conclusion: investigation.Conclusion{
+				Status: investigation.SupportedExplanation,
+				Findings: []investigation.Finding{{
+					Kind:         investigation.FindingCause,
+					Statement:    "The connection pool was exhausted.",
+					EvidenceRefs: []investigation.EvidenceRef{{ToolRunID: runID}},
+				}},
+			},
+		}},
+		Observations: []postmortemObservation{{
+			InvestigationID: investigationID,
+			ToolRunID:       runID,
+			Outcome:         "succeeded",
+		}},
+	}
+	statements, ok := resolvePostmortemFindings(snapshot, []postmortemFindingRef{ref}, investigation.FindingCause)
+	if !ok || len(statements) != 1 || statements[0].Statement != "The connection pool was exhausted." ||
+		len(statements[0].EvidenceRefs) != 1 || statements[0].EvidenceRefs[0].ToolRunID != runID {
+		t.Fatalf("assessed cause was not preserved: %+v", statements)
+	}
+	for _, refs := range [][]postmortemFindingRef{
+		{{InvestigationID: investigationID.String()}},
+		{{InvestigationID: investigationID.String(), FindingNumber: 2}},
+		{{InvestigationID: uuid.NewString(), FindingNumber: 1}},
+		{ref, ref},
+	} {
+		if _, ok := resolvePostmortemFindings(snapshot, refs, investigation.FindingCause); ok {
+			t.Fatalf("invalid finding selection was accepted: %+v", refs)
+		}
+	}
+	if _, ok := resolvePostmortemFindings(snapshot, []postmortemFindingRef{ref}, investigation.FindingContributingFactor); ok {
+		t.Fatal("a root cause was accepted as a contributing factor")
+	}
+	snapshot.Observations[0].Outcome = "failed"
+	if _, ok := resolvePostmortemFindings(snapshot, []postmortemFindingRef{ref}, investigation.FindingCause); ok {
+		t.Fatal("a failed read established a root cause")
+	}
+	snapshot.Observations[0].Outcome = "succeeded"
+	snapshot.Conclusions[0].Conclusion.Status = investigation.Inconclusive
+	if _, ok := resolvePostmortemFindings(snapshot, []postmortemFindingRef{ref}, investigation.FindingCause); ok {
+		t.Fatal("an inconclusive report established a root cause")
 	}
 }
