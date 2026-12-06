@@ -3,6 +3,7 @@ package storage_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +72,9 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		    window_until, status, concluded_at, conclusion)
 		VALUES ($1, $2, $3, 'legacy report', now()-interval '1 hour', now(), 2, now(),
 		    '{"status":"supported_explanation","summary":"Checkout pooled too many connections.",
-		      "findings":[{"kind":"cause","statement":"The pool exhausted connections.","runRefs":[1]}],
+		      "findings":[{"kind":"cause","statement":"The pool exhausted connections.","runRefs":[1,1]}],
+		      "hypotheses":[{"statement":"The connection pool exhausted connections.","status":"supported","runRefs":[1]}],
+		      "limitations":[{"statement":"Further source detail was unavailable.","runRefs":[2]}],
 		      "actions":[{"title":"Bound the connection pool","runRefs":[1]}]}'::jsonb);`,
 		organization, legacyReport, incident); err != nil {
 		t.Fatal(err)
@@ -122,6 +125,16 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	input, err := database.GenerationInput(context.Background(), organization, incident)
 	if err != nil || input.IncidentID != incident || input.Title == "" || input.ResolvedAt.IsZero() {
 		t.Fatalf("generation input = %+v err=%v", input, err)
+	}
+	if len(input.Results) != 1 || input.Results[0].InvestigationID != legacyReport {
+		t.Fatalf("unexpected Postmortem conclusions: %+v", input.Results)
+	}
+	conclusion := input.Results[0].Conclusion
+	want := []investigation.EvidenceRef{{ToolRunID: legacyRun}}
+	if len(conclusion.Findings) != 1 || !slices.Equal(conclusion.Findings[0].EvidenceRefs, want) ||
+		len(conclusion.Hypotheses) != 1 || !slices.Equal(conclusion.Hypotheses[0].EvidenceRefs, want) ||
+		len(conclusion.Limitations) != 1 || !slices.Equal(conclusion.Limitations[0].EvidenceRefs, []investigation.EvidenceRef{{}}) {
+		t.Fatalf("historical references did not resolve to canonical IDs and unavailable evidence: %+v", conclusion)
 	}
 	draft := postmortem.DraftFrom(input)
 	if len(input.InvestigationTimeline) != 3 {

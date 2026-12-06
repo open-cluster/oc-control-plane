@@ -56,6 +56,20 @@ The following path is the primary product walkthrough.
 12. **Delivery** exposes the structured Conclusion through the Investigation API. Slack
     delivers Chat progress and the committed reply under its own lease.
 
+## Retained records
+
+Tool Run UUIDs are the only observation address. Retained reports keep original
+citation provenance; the read boundary resolves available references to UUIDs
+without rewriting reviewed documents. Postmortem generation receives the
+canonical evidence projection, not ordinal addresses.
+
+The stored Message source link remains an authorization input for retained
+testimony whose source cannot be recovered from current Conversation ownership.
+The retained Investigation-owned Relay cancellation path stops pending jobs
+and requests cancellation of leased jobs. New work uses execution-owned Tool
+Runs. Do not remove these read and cancellation boundaries without an equivalent
+retained-data disposition.
+
 ## Postmortem workflow
 
 Resolving an Incident only marks it eligible; no draft and no model execution happens

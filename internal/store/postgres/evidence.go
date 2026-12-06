@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -212,6 +213,12 @@ func resolveHistoricalPostmortemEvidence(result *postmortem.InvestigationResult,
 		}
 		entry := entries[index]
 		*refs = make([]investigation.EvidenceRef, 0, len(entry.EvidenceRefs)+len(entry.RunRefs))
+		add := func(id uuid.UUID) {
+			ref := investigation.EvidenceRef{ToolRunID: id}
+			if !slices.Contains(*refs, ref) {
+				*refs = append(*refs, ref)
+			}
+		}
 		for _, ref := range entry.EvidenceRefs {
 			id := ref.ToolRunID
 			if ref.ToolRunOrdinal != 0 {
@@ -222,18 +229,24 @@ func resolveHistoricalPostmortemEvidence(result *postmortem.InvestigationResult,
 					id = uuid.Nil
 				}
 			}
-			*refs = append(*refs, investigation.EvidenceRef{ToolRunID: id})
+			add(id)
 		}
 		for _, ordinal := range entry.RunRefs {
 			id := runs[historicalRun{investigation: result.InvestigationID, ordinal: ordinal}]
-			*refs = append(*refs, investigation.EvidenceRef{ToolRunID: id})
+			add(id)
 		}
 	}
 	resolve("impact", 0, &result.Conclusion.Impact.EvidenceRefs)
 	for i := range result.Conclusion.Findings {
 		resolve("findings", i, &result.Conclusion.Findings[i].EvidenceRefs)
 	}
+	for i := range result.Conclusion.Hypotheses {
+		resolve("hypotheses", i, &result.Conclusion.Hypotheses[i].EvidenceRefs)
+	}
 	for i := range result.Conclusion.Actions {
 		resolve("actions", i, &result.Conclusion.Actions[i].EvidenceRefs)
+	}
+	for i := range result.Conclusion.Limitations {
+		resolve("limitations", i, &result.Conclusion.Limitations[i].EvidenceRefs)
 	}
 }
