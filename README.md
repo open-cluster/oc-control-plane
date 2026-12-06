@@ -167,7 +167,7 @@ as `.secrets/model-key`. Preparation generates the bundled PostgreSQL credential
 and a persistent encryption key. Keep the key with your recovery materials.
 
 ```bash
-sh deploy/compose/prepare.sh '<anthropic-or-openrouter>' '<MODEL_ID>'
+sh deploy/compose/prepare.sh openrouter '<MODEL_ID>'
 docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml run --build --rm migration &&
 docker compose --env-file .secrets/compose.env -f deploy/compose/compose.yaml up -d
 ```

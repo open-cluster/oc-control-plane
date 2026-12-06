@@ -15,7 +15,7 @@ the equivalent service settings are:
 ```sh
 export OC_DATABASE_DSN_FILE=/run/secrets/postgres_dsn
 export OC_PUBLIC_URL=http://localhost:8081
-export OC_AI_PROVIDER='<anthropic-or-openrouter>'
+export OC_AI_PROVIDER=openrouter
 export OC_AI_MODEL='<MODEL_ID>'
 export OC_AI_API_KEY_FILE=/run/secrets/model_key
 controlplane
@@ -141,13 +141,14 @@ or 0 to disable automatic pruning, through the
 
 ## Model provider
 
-Anthropic and OpenRouter are the target providers for OSS v0.1. Live model
-qualification is pending.
+OpenRouter is the primary provider for OSS v0.1. Set `OC_AI_PROVIDER=openrouter`,
+`OC_AI_MODEL` to the exact OpenRouter model identifier, and `OC_AI_API_KEY` or
+`OC_AI_API_KEY_FILE` to the credential. The model must support Tool calling and
+structured responses under the required privacy policy.
 
-Set `OC_AI_PROVIDER` to `anthropic` or `openrouter`, `OC_AI_MODEL` to the exact
-model identifier, and `OC_AI_API_KEY` or `OC_AI_API_KEY_FILE` to the credential.
-The model must support Tool calling and structured responses. All Organizations
-use the deployment's configured model.
+Direct provider adapters, including Anthropic, are available experimentally but
+are not part of the OSS v0.1 live qualification scope. All Organizations use
+the deployment's configured model.
 
 OpenCluster manages context and output allowances automatically. Token usage
 reported by providers may be incomplete and is not a billing ledger.
@@ -174,7 +175,7 @@ to a model provider.
 | `OC_OIDC_CLIENT_SECRET` / `OC_OIDC_CLIENT_SECRET_FILE` | OIDC client-secret file. Direct value or file. Do not set both. |
 | `OC_RELAY_ADDRESS` | Optional Relay gRPC listen address. |
 | `OC_RELAY_SPKI_PINS` | Comma-separated control-plane SPKI pins. |
-| `OC_AI_PROVIDER` | AI provider: `anthropic` or `openrouter`. |
+| `OC_AI_PROVIDER` | AI provider. Use `openrouter` for the primary OSS deployment path. |
 | `OC_AI_MODEL` | Exact model identifier. |
 | `OC_AI_API_KEY` / `OC_AI_API_KEY_FILE` | AI provider credential file. Direct value or file. Do not set both. |
 | `OC_ENCRYPTION_KEY` / `OC_ENCRYPTION_KEY_FILE` | Advanced override for an existing 32-byte deployment key. Do not set both. Normally use the provisioned mounted key. |
