@@ -9,7 +9,7 @@ a browser console. Visiting `/` returns `404`.
 
 ## Prerequisites
 
-You need Git, Docker Compose, curl, OpenSSL, port `8081`, and outbound HTTPS access to Anthropic or OpenRouter. Have a provider API key and a Tool-calling model identifier ready. The credential prompt below uses Bash. The repository does not publish qualified minimum hardware requirements.
+You need Git, Docker Compose, curl, OpenSSL, port `8081`, and outbound HTTPS access to OpenRouter. Have an API key and an exact Tool-calling model identifier ready. The credential prompt below uses Bash. The repository does not publish qualified minimum hardware requirements.
 
 Use a patched Docker Engine 28.0.0 or newer for the
 [localhost-port isolation fixes](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
@@ -31,7 +31,7 @@ read -r -s -p 'Model API key: ' model_key
 printf '\n'
 printf '%s' "$model_key" > .secrets/model-key
 unset model_key
-sh deploy/compose/prepare.sh '<anthropic-or-openrouter>' '<MODEL_ID>'
+sh deploy/compose/prepare.sh openrouter '<MODEL_ID>'
 ```
 
 Preparation creates the PostgreSQL password and its matching DSN and generates an
