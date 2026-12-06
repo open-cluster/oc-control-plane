@@ -284,6 +284,11 @@ func openRouterFailure(ctx context.Context, err error) error {
 			return errModelToolChoice
 		}
 	}
+	var unroutable *sdkerrors.NotFoundResponseError
+	if errors.As(err, &unroutable) &&
+		strings.HasPrefix(unroutable.Error_.Message, "No endpoints found that support the provided 'tool_choice' value.") {
+		return errModelToolChoice
+	}
 	switch err.(type) {
 	case *sdkerrors.TooManyRequestsResponseError,
 		*sdkerrors.BadGatewayResponseError,

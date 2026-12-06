@@ -79,6 +79,11 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 					}
 				}
 				w.Header().Set("Content-Type", "application/json")
+				if provider == "openrouter" && attempt == 1 {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = fmt.Fprint(w, `{"error":{"code":404,"message":"No endpoints found that support the provided 'tool_choice' value. To learn more about provider routing, visit: https://openrouter.ai/docs/guides/routing/provider-selection"}}`)
+					return
+				}
 				if attempt <= failures {
 					w.WriteHeader(http.StatusBadRequest)
 					_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","code":400,"message":"tool_choice is not supported while thinking (provider-canary)"}}`)
@@ -109,6 +114,24 @@ func TestInvestigationStructuredReportProviderWire(t *testing.T) {
 				t.Fatalf("got report %q after %d calls, error=%v", report.Output, calls.Load(), err)
 			}
 		})
+	}
+}
+
+func TestOpenRouterStructuredOutputStopsOnPrivacyRejection(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, `{"error":{"code":404,"message":"No endpoints found matching your data policy (Zero data retention). (provider-canary)"}}`)
+	}))
+	defer server.Close()
+
+	chat := fixtureModel(t, "openrouter", server.URL)
+	_, err := model.GenerateStructuredOutput(t.Context(), chat,
+		[]*message.Msg{message.UserMsg("operator", "What happened?")}, investigation.ConclusionSchema())
+	if err == nil || calls.Load() != 1 || strings.Contains(err.Error(), "provider-canary") {
+		t.Fatalf("privacy rejection returned %v after %d requests", err, calls.Load())
 	}
 }
 
