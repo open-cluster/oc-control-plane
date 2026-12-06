@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-cluster/oc-control-plane/internal/auth/session"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
 
@@ -222,10 +224,28 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		}
 		return string(result)
 	}
-	agent.results <- report("Checkout ran out of database connections.", successfulRead, firstSeenAt)
-	status, body := plane.call(t, http.MethodPost, url, map[string]string{
-		"resolution": "Rolled back the deployment.",
-	})
+	firstDraft := report("Checkout ran out of database connections.", successfulRead, firstSeenAt)
+	providerDelay := time.AfterFunc(31*time.Second, func() { agent.results <- firstDraft })
+	defer providerDelay.Stop()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url,
+		strings.NewReader(`{"resolution":"Rolled back the deployment."}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Origin", "http://"+plane.api)
+	request.AddCookie(&http.Cookie{Name: session.CookieName, Value: plane.sessionCookie})
+	client := &http.Client{Timeout: 50 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("native draft did not survive the ordinary HTTP write timeout: %v", err)
+	}
+	document, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body := response.StatusCode, string(document)
 	if status != http.StatusCreated || !strings.Contains(body, "Did retry traffic delay recovery?") {
 		t.Fatalf("native draft = %d: %s", status, body)
 	}
