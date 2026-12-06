@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -136,7 +135,6 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		len(conclusion.Limitations) != 1 || !slices.Equal(conclusion.Limitations[0].EvidenceRefs, []investigation.EvidenceRef{{}}) {
 		t.Fatalf("historical references did not resolve to canonical IDs and unavailable evidence: %+v", conclusion)
 	}
-	draft := postmortem.DraftFrom(input)
 	if len(input.InvestigationTimeline) != 3 {
 		t.Fatalf("expected three recorded lifecycle entries: %+v", input.InvestigationTimeline)
 	}
@@ -160,15 +158,28 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		len(historical.Tools) != 1 || historical.Tools[0].ToolRunID != legacyRun {
 		t.Fatalf("the retained Investigation could not reconnect without an execution: %+v, %v", historical, err)
 	}
-	if len(draft.RootCauses) != 1 || len(draft.RootCauses[0].EvidenceRefs) != 1 ||
-		draft.RootCauses[0].EvidenceRefs[0].ToolRunID != legacyRun ||
-		len(draft.ActionItems) != 1 || len(draft.ActionItems[0].EvidenceRefs) != 1 ||
-		draft.ActionItems[0].EvidenceRefs[0].ToolRunID != legacyRun {
-		t.Fatalf("legacy report provenance did not resolve to its UUID: %+v", draft)
+	if len(input.Messages) != 1 || input.Messages[0].Author != "On call" ||
+		input.Messages[0].Text != "I observed the rollback." {
+		t.Fatalf("wrong testimony in Postmortem snapshot: %+v", input.Messages)
 	}
-	if testimony := strings.Join(draft.OpenQuestions, " "); !strings.Contains(testimony, "Verify testimony from On call: I observed the rollback.") ||
-		strings.Contains(testimony, "Generated recap") || strings.Contains(testimony, "Unattributed comment") {
-		t.Fatalf("wrong testimony in Postmortem: %s", testimony)
+	draft := postmortem.MarkHumanInput(postmortem.Postmortem{
+		IncidentID: incident,
+		Status:     postmortem.StatusDraft,
+		Revision:   1,
+		Title:      input.Title,
+		RootCauses: []postmortem.CitedStatement{{
+			InvestigationID: legacyReport.String(),
+			Statement:       conclusion.Findings[0].Statement,
+			EvidenceRefs:    conclusion.Findings[0].EvidenceRefs,
+		}},
+		ActionItems: []postmortem.ActionItem{{
+			Title:           conclusion.Actions[0].Title,
+			InvestigationID: legacyReport.String(),
+			EvidenceRefs:    conclusion.Actions[0].EvidenceRefs,
+		}},
+	}, postmortem.HumanInput{})
+	stubDraft := func(context.Context, postmortem.GenerationInput, string) (postmortem.Postmortem, error) {
+		return draft, nil
 	}
 	created, err := database.CreateDraft(context.Background(), principal,
 		organization, draft, nil)
@@ -196,7 +207,7 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	}
 	t.Run("regeneration cannot overwrite a concurrent correction", func(t *testing.T) {
 		const concurrentImpact = "Correction while a replacement draft is in progress."
-		service := postmortem.Service{Store: postmortemSnapshotStore{
+		service := postmortem.Service{Draft: stubDraft, Store: postmortemSnapshotStore{
 			Store: database,
 			afterRead: func() {
 				impact := concurrentImpact
@@ -225,10 +236,10 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 		resume := make(chan struct{})
 		service := postmortem.Service{
 			Store: database,
-			Draft: func(_ context.Context, fresh postmortem.GenerationInput, _ string) (postmortem.Postmortem, error) {
+			Draft: func(context.Context, postmortem.GenerationInput, string) (postmortem.Postmortem, error) {
 				close(started)
 				<-resume
-				return postmortem.DraftFrom(fresh), nil
+				return draft, nil
 			},
 		}
 		done := make(chan error, 1)
@@ -304,7 +315,7 @@ func TestPostmortemLifecycleIsIncidentOwnedAndTenantScoped(t *testing.T) {
 	if _, err := database.Correct(ctx, principal, organization, incident, postmortem.Corrections{ActionItems: &restricted}); !errors.Is(err, postmortem.ErrUnavailableEvidence) {
 		t.Errorf("correction accepted a restricted Investigation: %v", err)
 	}
-	service := postmortem.Service{Store: postmortemSnapshotStore{
+	service := postmortem.Service{Draft: stubDraft, Store: postmortemSnapshotStore{
 		Store: database,
 		afterRead: func() {
 			if _, err := database.Review(ctx, principal, organization, incident); err != nil {

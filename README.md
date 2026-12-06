@@ -97,7 +97,7 @@ Slack delivery has its own lease and retries updates to the same provider messag
 Interactivity is enabled, the person who asked can answer a clarification or cancel the reply.
 An initial post with an unknown outcome is recorded for review.
 
-When a model is configured, Postmortem drafting uses AgentScope structured output over a
+Postmortem drafting requires a configured model and uses AgentScope structured output over a
 bounded Incident snapshot. OpenCluster verifies citations and revisions before saving.
 
 Findings require citations to successful reads. Failed or skipped reads can explain

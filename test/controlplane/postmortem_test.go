@@ -18,7 +18,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
 
-func TestResolvedIncidentPostmortemDraftCanBeCorrectedRegeneratedAndReviewed(t *testing.T) {
+func TestPostmortemGenerationRequiresModelButSavedDraftRemainsEditable(t *testing.T) {
 	plane := startIncidents(t)
 	started := time.Now().UTC().Add(-time.Hour)
 	ended := started.Add(20 * time.Minute)
@@ -38,27 +38,37 @@ func TestResolvedIncidentPostmortemDraftCanBeCorrectedRegeneratedAndReviewed(t *
 		incidents.Items[0].ID + "/postmortem"
 
 	status, body := plane.call(t, http.MethodPost, base, nil)
-	if status != http.StatusCreated {
-		t.Fatalf("generate answered %d: %s", status, body)
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("generate without a model answered %d: %s", status, body)
 	}
+	if status, body = plane.call(t, http.MethodGet, base, nil); status != http.StatusNotFound {
+		t.Fatalf("unavailable generation created a report: %d %s", status, body)
+	}
+
+	connection, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close(t.Context()) }()
+	if _, err := connection.Exec(t.Context(), `
+		INSERT INTO postmortem (org_id, incident_id, status, revision, document)
+		SELECT org_id, incident_id, 'draft', 1,
+		       '{"title":"Checkout review","impact":"Needs human input.","resolution":"Rollback recorded.","_manualFields":{}}'::jsonb
+		  FROM incident WHERE incident_id = $1`, incidents.Items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	status, body = plane.call(t, http.MethodPost, base+"/regenerate",
+		map[string]any{"resolution": "Do not replace this report."})
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("regenerate without a model answered %d: %s", status, body)
+	}
+	status, body = plane.call(t, http.MethodGet, base, nil)
 	var draft postmortem.Postmortem
 	if err := json.Unmarshal([]byte(body), &draft); err != nil {
 		t.Fatal(err)
 	}
-	if draft.Status != postmortem.StatusDraft || draft.Impact != postmortem.NeedsHumanInput {
-		t.Fatalf("draft = %+v", draft)
-	}
-
-	status, body = plane.call(t, http.MethodPost, base+"/regenerate",
-		map[string]any{"resolution": "Rolled back the deployment."})
-	if status != http.StatusOK {
-		t.Fatalf("regenerate answered %d: %s", status, body)
-	}
-	if err := json.Unmarshal([]byte(body), &draft); err != nil {
-		t.Fatal(err)
-	}
-	if draft.Revision != 2 || draft.Resolution != "Rolled back the deployment." {
-		t.Fatalf("regenerated draft = %+v", draft)
+	if status != http.StatusOK || draft.Revision != 1 || draft.Resolution != "Rollback recorded." {
+		t.Fatalf("saved draft = %d: %s", status, body)
 	}
 
 	status, body = plane.call(t, http.MethodPatch, base, map[string]any{

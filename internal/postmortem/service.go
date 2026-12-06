@@ -62,13 +62,6 @@ type Service struct {
 	Draft DraftGenerator
 }
 
-func (s Service) generateDraft(ctx context.Context, input GenerationInput, author string) (Postmortem, error) {
-	if s.Draft != nil {
-		return s.Draft(ctx, input, author)
-	}
-	return DraftFrom(input), nil
-}
-
 func (s Service) Generate(
 	ctx context.Context,
 	who authz.Principal,
@@ -76,22 +69,23 @@ func (s Service) Generate(
 	incident uuid.UUID,
 	human HumanInput,
 ) (Postmortem, error) {
+	if s.Draft == nil {
+		return Postmortem{}, ErrGenerationUnavailable
+	}
 	input, err := s.Store.GenerationInput(ctx, organization, incident)
 	if err != nil {
 		return Postmortem{}, err
 	}
-	if s.Draft != nil {
-		_, err := s.Store.Postmortem(ctx, organization, incident)
-		switch {
-		case err == nil:
-			return Postmortem{}, ErrAlreadyExists
-		case !errors.Is(err, ErrUnknown):
-			return Postmortem{}, err
-		}
+	_, err = s.Store.Postmortem(ctx, organization, incident)
+	switch {
+	case err == nil:
+		return Postmortem{}, ErrAlreadyExists
+	case !errors.Is(err, ErrUnknown):
+		return Postmortem{}, err
 	}
 	input.IncidentID = incident
 	input.Human = human
-	draft, err := s.generateDraft(ctx, input, who.DisplayName())
+	draft, err := s.Draft(ctx, input, who.DisplayName())
 	if err != nil {
 		return Postmortem{}, err
 	}
@@ -106,6 +100,9 @@ func (s Service) Regenerate(
 	incident uuid.UUID,
 	human HumanInput,
 ) (Postmortem, error) {
+	if s.Draft == nil {
+		return Postmortem{}, ErrGenerationUnavailable
+	}
 	current, err := s.Store.Postmortem(ctx, organization, incident)
 	if err != nil {
 		return Postmortem{}, err
@@ -120,7 +117,7 @@ func (s Service) Regenerate(
 	input.IncidentID = incident
 	input.Human = human
 	input.OperatorCorrections = current.operatorCorrections()
-	draft, err := s.generateDraft(ctx, input, who.DisplayName())
+	draft, err := s.Draft(ctx, input, who.DisplayName())
 	if err != nil {
 		return Postmortem{}, err
 	}

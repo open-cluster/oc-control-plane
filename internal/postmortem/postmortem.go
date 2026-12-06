@@ -22,16 +22,17 @@ const (
 )
 
 var (
-	ErrUnknown             = errors.New("postmortem unknown")
-	ErrNotEligible         = errors.New("incident is not resolved")
-	ErrAlreadyExists       = errors.New("postmortem already exists")
-	ErrAlreadyReviewed     = errors.New("postmortem is already reviewed")
-	ErrDraftGeneration     = errors.New("postmortem draft generation failed")
-	ErrSnapshotTooLarge    = errors.New("postmortem incident snapshot is too large")
-	ErrLegacyDocument      = errors.New("postmortem predates edit tracking and requires direct corrections")
-	ErrRevisionChanged     = errors.New("postmortem changed during generation")
-	ErrSourceChanged       = errors.New("postmortem testimony source changed during generation")
-	ErrUnavailableEvidence = errors.New("postmortem correction cites unavailable evidence")
+	ErrUnknown               = errors.New("postmortem unknown")
+	ErrNotEligible           = errors.New("incident is not resolved")
+	ErrAlreadyExists         = errors.New("postmortem already exists")
+	ErrAlreadyReviewed       = errors.New("postmortem is already reviewed")
+	ErrDraftGeneration       = errors.New("postmortem draft generation failed")
+	ErrGenerationUnavailable = errors.New("postmortem generation requires a configured model")
+	ErrSnapshotTooLarge      = errors.New("postmortem incident snapshot is too large")
+	ErrLegacyDocument        = errors.New("postmortem predates edit tracking and requires direct corrections")
+	ErrRevisionChanged       = errors.New("postmortem changed during generation")
+	ErrSourceChanged         = errors.New("postmortem testimony source changed during generation")
+	ErrUnavailableEvidence   = errors.New("postmortem correction cites unavailable evidence")
 )
 
 type TimelineEntry struct {
