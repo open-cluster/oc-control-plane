@@ -16,6 +16,7 @@ import (
 
 const (
 	requestTimeout  = 30 * time.Second
+	draftTimeout    = time.Minute
 	maxRequestBytes = 64 * 1024
 )
 
@@ -84,7 +85,7 @@ func (h Handlers) generate(writer http.ResponseWriter, request *http.Request) {
 	if !decodeOptional(writer, request, &human) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
+	ctx, cancel := draftContext(writer, request)
 	defer cancel()
 	found, err := h.Service.Generate(ctx, principal, organization, incident, human)
 	if err != nil {
@@ -103,7 +104,7 @@ func (h Handlers) regenerate(writer http.ResponseWriter, request *http.Request) 
 	if !decodeOptional(writer, request, &human) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
+	ctx, cancel := draftContext(writer, request)
 	defer cancel()
 	found, err := h.Service.Regenerate(ctx, principal, organization, incident, human)
 	if err != nil {
@@ -111,6 +112,13 @@ func (h Handlers) regenerate(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	writeJSON(writer, http.StatusOK, found)
+}
+
+func draftContext(writer http.ResponseWriter, request *http.Request) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(draftTimeout)
+	// Leave time to write the response after the draft deadline expires.
+	_ = http.NewResponseController(writer).SetWriteDeadline(deadline.Add(5 * time.Second))
+	return context.WithDeadline(request.Context(), deadline)
 }
 
 func (h Handlers) correct(writer http.ResponseWriter, request *http.Request) {
