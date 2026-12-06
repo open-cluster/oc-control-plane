@@ -175,6 +175,8 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "postmortem not found"})
 	case errors.Is(err, ErrUnavailableEvidence):
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
+	case errors.Is(err, ErrGenerationUnavailable):
+		writeJSON(writer, http.StatusServiceUnavailable, errorView{Error: err.Error()})
 	case errors.Is(err, ErrDraftGeneration):
 		writeJSON(writer, http.StatusBadGateway, errorView{Error: err.Error()})
 	case errors.Is(err, ErrSnapshotTooLarge):

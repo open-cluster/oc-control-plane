@@ -56,7 +56,12 @@ func TestServiceGeneratesOnlyForResolvedIncidentsAndRevisionsRegeneration(t *tes
 	organization := uuid.MustParse("11111111-1111-4111-8111-111111111111")
 	incidentID := uuid.New()
 	store := &serviceStore{contextErr: ErrNotEligible}
-	service := Service{Store: store}
+	service := Service{
+		Store: store,
+		Draft: func(_ context.Context, input GenerationInput, _ string) (Postmortem, error) {
+			return Postmortem{IncidentID: input.IncidentID, Title: input.Title, Status: StatusDraft, Revision: 1}, nil
+		},
+	}
 	if _, err := service.Generate(context.Background(), authz.Principal{}, organization,
 		incidentID, HumanInput{}); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("unresolved generation error = %v", err)

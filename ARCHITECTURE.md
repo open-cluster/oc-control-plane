@@ -76,13 +76,13 @@ Resolving an Incident only marks it eligible; no draft and no model execution ha
 automatically. An authorized operator requests the first draft. The separate Postmortem
 domain gathers the Incident’s Alert Events and timestamps, Tool Runs, cited Findings,
 Investigation events, linked Conversation messages, resolution state, and explicit
-operator input.
+operator input. One native AgentScope structured generation operation produces the draft.
+Without a configured model, generation is unavailable; saved reports remain accessible.
 
 The draft contains title, executive summary, impact, detection, timeline, root causes,
 contributing factors, resolution, what went well, what went wrong, detection gaps, action
 items, and open questions. Attributed user Messages remain labeled testimony. Missing
-human facts appear as `Needs human input.` Differing eligible Investigation summaries
-leave the executive summary for human review and add a reconciliation question.
+human facts remain explicit. Conflicting evidence must be described without inventing a cause.
 
 Regeneration replaces the current draft with a higher audited revision. Human corrections
 are audited and preserve explicitly supplied owners and deadlines. Review marks the draft
