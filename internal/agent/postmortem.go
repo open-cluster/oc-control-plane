@@ -49,18 +49,18 @@ type postmortemObservation struct {
 }
 
 type postmortemReport struct {
-	ExecutiveSummary    string                     `json:"executiveSummary"`
-	Impact              string                     `json:"impact"`
-	Detection           string                     `json:"detection"`
-	Timeline            []postmortemMilestoneRef   `json:"timeline"`
-	RootCauses          []postmortemFindingRef     `json:"rootCauses"`
-	ContributingFactors []postmortemFindingRef     `json:"contributingFactors"`
-	Resolution          string                     `json:"resolution"`
-	WhatWentWell        []string                   `json:"whatWentWell"`
-	WhatWentWrong       []string                   `json:"whatWentWrong"`
-	DetectionGaps       []string                   `json:"detectionGaps"`
-	ActionItems         []postmortemAction         `json:"actionItems"`
-	OpenQuestions       []string                   `json:"openQuestions"`
+	ExecutiveSummary    string                   `json:"executiveSummary"`
+	Impact              string                   `json:"impact"`
+	Detection           string                   `json:"detection"`
+	Timeline            []postmortemMilestoneRef `json:"timeline"`
+	RootCauses          []postmortemFindingRef   `json:"rootCauses"`
+	ContributingFactors []postmortemFindingRef   `json:"contributingFactors"`
+	Resolution          string                   `json:"resolution"`
+	WhatWentWell        []string                 `json:"whatWentWell"`
+	WhatWentWrong       []string                 `json:"whatWentWrong"`
+	DetectionGaps       []string                 `json:"detectionGaps"`
+	ActionItems         []postmortemAction       `json:"actionItems"`
+	OpenQuestions       []string                 `json:"openQuestions"`
 }
 
 // postmortemFindingRef selects an assessed Finding in the supplied snapshot.
