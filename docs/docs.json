@@ -40,7 +40,7 @@
         "header": "Resources",
         "items": [
           { "label": "Quickstart", "href": "/getting-started/quickstart" },
-          { "label": "API reference", "href": "/api-reference/authentication/sign-in-with-local-authentication" },
+          { "label": "API reference", "href": "/api-reference/authentication/sign-in" },
           { "label": "Security", "href": "/security/overview" }
         ]
       },
@@ -119,7 +119,8 @@
     ]
   },
   "redirects": [
-    { "source": "/api-reference/overview", "destination": "/api-reference/authentication/sign-in-with-local-authentication" },
+    { "source": "/api-reference/authentication/sign-in-with-local-authentication", "destination": "/api-reference/authentication/sign-in" },
+    { "source": "/api-reference/overview", "destination": "/api-reference/authentication/sign-in" },
     { "source": "/api-reference/workflows", "destination": "/integrations/overview" },
     { "source": "/getting-started/connect-your-tools", "destination": "/integrations/overview" },
     { "source": "/quickstart", "destination": "/getting-started/quickstart" },
@@ -146,11 +147,11 @@
     { "source": "/security/secrets-and-relay", "destination": "/security/overview" },
     { "source": "/security/ai-provider-data-flow", "destination": "/security/overview" },
     { "source": "/api-reference/authentication-and-organization-context", "destination": "/security/overview#using-the-api-securely" },
-    { "source": "/api-reference/errors-and-pagination", "destination": "/api-reference/authentication/sign-in-with-local-authentication" },
+    { "source": "/api-reference/errors-and-pagination", "destination": "/api-reference/authentication/sign-in" },
     { "source": "/api-reference/webhooks", "destination": "/api-reference/webhook-intake/receive-alert-events" },
     { "source": "/api-reference/investigation-events", "destination": "/api-reference/investigations/stream-investigation-events" },
-    { "source": "/api-reference/generated-endpoints", "destination": "/api-reference/authentication/sign-in-with-local-authentication" },
-    { "source": "/api-reference/surface", "destination": "/api-reference/authentication/sign-in-with-local-authentication" },
+    { "source": "/api-reference/generated-endpoints", "destination": "/api-reference/authentication/sign-in" },
+    { "source": "/api-reference/surface", "destination": "/api-reference/authentication/sign-in" },
     { "source": "/developers/local-development", "destination": "/developers/contributing" },
     { "source": "/developers/repositories", "destination": "/developers/contributing" }
   ],
