@@ -34,14 +34,9 @@ not send an invitation or let the recipient choose a password through an
 invitation link. Provide initial credentials securely and ask the User to
 change their password after signing in.
 
-**Current local password rules:** New passwords for setup, local User creation,
-password changes, and deployment-operator recovery must be 12–1,024 UTF-8 bytes.
-This is a byte limit, not a character limit. A password need not approach the
-maximum. Choose a long, unique passphrase or password and use a password manager.
-The current password used for a password change must be nonempty and at most
-1,024 bytes. Sign-in verifies existing credentials without imposing the
-new-password length rules again. OpenAPI string length constraints count
-characters, so frontend validation must also respect the backend's byte limit.
+Choose a long, unique password or passphrase. Password managers are supported.
+New passwords must be 12–1,024 UTF-8 bytes. Sign in with your existing password.
+The API reference describes the input limits.
 
 A User changes their own local password with `PUT /api/v1/auth/local/password`,
 sending `currentPassword` and `newPassword`. Success revokes all their

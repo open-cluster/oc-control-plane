@@ -20,9 +20,9 @@ In a compatible frontend, open **/setup** over the private connection. Enter:
 - **Organization name:** The name of your team or company.
 - **Email:** The address you will use to sign in.
 - **Display name (optional):** The name other operators will see. If omitted, OpenCluster uses your email.
-- **Password:** 12–1,024 UTF-8 bytes. This is a byte limit, not a character limit. Use a long, unique password or passphrase.
+- **Password:** Choose a long, unique password or passphrase. See [password requirements](/security/overview#authentication-and-authorization).
 
-The first successful setup creates the Organization, User, Admin Membership, and browser session. Initialization cannot be repeated while the database retains an Organization or User.
+Setup creates your Organization and administrator account, then signs you in. It is available only before the deployment is initialized.
 
 If you are running the API-only distribution, follow the private bootstrap instructions in the [Docker Compose guide](/self-hosting/docker-compose#3-create-the-first-user-and-organization). Do not make the initialization endpoint publicly reachable before this step.
 
