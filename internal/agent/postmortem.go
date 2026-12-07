@@ -52,7 +52,7 @@ type postmortemReport struct {
 	ExecutiveSummary    string                     `json:"executiveSummary"`
 	Impact              string                     `json:"impact"`
 	Detection           string                     `json:"detection"`
-	Timeline            []postmortem.TimelineEntry `json:"timeline"`
+	Timeline            []postmortemMilestoneRef   `json:"timeline"`
 	RootCauses          []postmortemFindingRef     `json:"rootCauses"`
 	ContributingFactors []postmortemFindingRef     `json:"contributingFactors"`
 	Resolution          string                     `json:"resolution"`
@@ -68,6 +68,12 @@ type postmortemReport struct {
 type postmortemFindingRef struct {
 	InvestigationID string `json:"investigationId"`
 	FindingNumber   int    `json:"findingNumber"`
+}
+
+type postmortemMilestoneRef struct {
+	MilestoneNumber int                         `json:"milestoneNumber"`
+	Description     string                      `json:"description"`
+	EvidenceRefs    []investigation.EvidenceRef `json:"evidenceRefs"`
 }
 
 type postmortemAction struct {
@@ -119,13 +125,31 @@ func newPostmortemSnapshot(input postmortem.GenerationInput, author string) post
 		FirstSeenAt:         input.FirstSeenAt,
 		ResolvedAt:          input.ResolvedAt,
 		Alerts:              input.AlertEvents,
-		Timeline:            input.InvestigationTimeline,
 		Conclusions:         input.Results,
 		Testimony:           input.Messages,
 		HumanInput:          input.Human,
 		HumanInputFrom:      author,
 		OperatorCorrections: input.OperatorCorrections,
 	}
+	if !input.FirstSeenAt.IsZero() {
+		snapshot.Timeline = append(snapshot.Timeline, postmortem.TimelineEntry{
+			At:          input.FirstSeenAt,
+			Description: "Incident first recorded",
+		})
+	}
+	if !input.ResolvedAt.IsZero() {
+		snapshot.Timeline = append(snapshot.Timeline, postmortem.TimelineEntry{
+			At:          input.ResolvedAt,
+			Description: "Incident marked resolved",
+		})
+	}
+	for _, alert := range input.AlertEvents {
+		snapshot.Timeline = append(snapshot.Timeline, postmortem.TimelineEntry{
+			At:          alert.At,
+			Description: alert.Title,
+		})
+	}
+	snapshot.Timeline = append(snapshot.Timeline, input.InvestigationTimeline...)
 	for _, evidence := range input.Runs {
 		run := evidence.Run
 		outcome := "failed"
@@ -172,14 +196,10 @@ func parsePostmortemReport(snapshot postmortemSnapshot, raw []byte) (postmortem.
 		return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 	}
 
-	for _, entry := range report.Timeline {
-		if !validPostmortemText(entry.Description) || !knownPostmortemEvent(snapshot, entry) {
-			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
-		}
+	timeline, ok := resolvePostmortemTimeline(snapshot, report.Timeline)
+	if !ok {
+		return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 	}
-	slices.SortStableFunc(report.Timeline, func(a, b postmortem.TimelineEntry) int {
-		return a.At.Compare(b.At)
-	})
 	rootCauses, ok := resolvePostmortemFindings(snapshot, report.RootCauses, investigation.FindingCause)
 	if !ok {
 		return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
@@ -197,7 +217,7 @@ func parsePostmortemReport(snapshot postmortemSnapshot, raw []byte) (postmortem.
 		ExecutiveSummary:    report.ExecutiveSummary,
 		Impact:              report.Impact,
 		Detection:           report.Detection,
-		Timeline:            report.Timeline,
+		Timeline:            timeline,
 		RootCauses:          rootCauses,
 		ContributingFactors: contributingFactors,
 		Resolution:          report.Resolution,
@@ -293,21 +313,32 @@ func knownPostmortemInvestigation(snapshot postmortemSnapshot, id string) bool {
 	})
 }
 
-func knownPostmortemEvent(snapshot postmortemSnapshot, entry postmortem.TimelineEntry) bool {
-	if entry.At.IsZero() {
-		return false
+func resolvePostmortemTimeline(snapshot postmortemSnapshot, refs []postmortemMilestoneRef) ([]postmortem.TimelineEntry, bool) {
+	timeline := make([]postmortem.TimelineEntry, 0, len(refs))
+	seen := make(map[int]bool, len(refs))
+	for _, ref := range refs {
+		if ref.MilestoneNumber < 1 || ref.MilestoneNumber > len(snapshot.Timeline) ||
+			seen[ref.MilestoneNumber] || !validPostmortemText(ref.Description) {
+			return nil, false
+		}
+		seen[ref.MilestoneNumber] = true
+		entry := snapshot.Timeline[ref.MilestoneNumber-1]
+		if entry.At.IsZero() {
+			return nil, false
+		}
+		if entry.InvestigationID == "" {
+			if len(ref.EvidenceRefs) > 0 {
+				return nil, false
+			}
+		} else if !successfulPostmortemRefs(snapshot, entry.InvestigationID, ref.EvidenceRefs) {
+			return nil, false
+		}
+		entry.Description = ref.Description
+		entry.EvidenceRefs = slices.Clone(ref.EvidenceRefs)
+		timeline = append(timeline, entry)
 	}
-	if entry.InvestigationID != "" {
-		return successfulPostmortemRefs(snapshot, entry.InvestigationID, entry.EvidenceRefs) &&
-			slices.ContainsFunc(snapshot.Timeline, func(event postmortem.TimelineEntry) bool {
-				return event.InvestigationID == entry.InvestigationID && event.At.Equal(entry.At)
-			})
-	}
-	if len(entry.EvidenceRefs) > 0 {
-		return false
-	}
-	return entry.At.Equal(snapshot.FirstSeenAt) || entry.At.Equal(snapshot.ResolvedAt) ||
-		slices.ContainsFunc(snapshot.Alerts, func(alert postmortem.AlertEvent) bool {
-			return alert.At.Equal(entry.At)
-		})
+	slices.SortStableFunc(timeline, func(a, b postmortem.TimelineEntry) int {
+		return a.At.Compare(b.At)
+	})
+	return timeline, true
 }

@@ -199,16 +199,15 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		WHERE org_id = $1 AND incident_id = $2`, surfaceOrg, incident).Scan(&firstSeenAt); err != nil {
 		t.Fatal(err)
 	}
-	report := func(summary string, citation uuid.UUID, at time.Time) string {
+	report := func(summary string, citation uuid.UUID, milestone int) string {
 		t.Helper()
 		result, err := json.Marshal(map[string]any{
 			"executiveSummary": summary,
 			"impact":           "Customer impact has not been quantified.",
 			"detection":        "CheckoutUnavailable alert.",
 			"timeline": []map[string]any{{
-				"at":              at,
+				"milestoneNumber": milestone,
 				"description":     "Checkout incident first recorded.",
-				"investigationId": "",
 				"evidenceRefs":    []any{},
 			}},
 			"rootCauses": []map[string]any{{
@@ -233,7 +232,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		}
 		return string(result)
 	}
-	firstDraft := report("Checkout ran out of database connections.", successfulRead, firstSeenAt)
+	firstDraft := report("Checkout ran out of database connections.", successfulRead, 1)
 	providerDelay := time.AfterFunc(31*time.Second, func() { agent.results <- firstDraft })
 	defer providerDelay.Stop()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url,
@@ -295,7 +294,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	if status, body = plane.call(t, http.MethodPatch, url, map[string]string{"impact": correctedImpact}); status != http.StatusOK {
 		t.Fatalf("correct impact = %d: %s", status, body)
 	}
-	agent.results <- report("Seven minutes of checkout failures in Europe.", successfulRead, firstSeenAt)
+	agent.results <- report("Seven minutes of checkout failures in Europe.", successfulRead, 1)
 	status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil)
 	decodeInto(t, body, &draft)
 	if status != http.StatusOK || draft.Impact != correctedImpact || draft.Resolution != "Rolled back the deployment." {
@@ -319,14 +318,16 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	decodeInto(t, body, &reviewed)
 	for _, result := range []string{
 		"",
-		report("", successfulRead, firstSeenAt),
-		report("Unverified finding.", failedRead, firstSeenAt),
-		report("Unverified finding.", uuid.New(), firstSeenAt),
-		strings.Replace(report("Invalid finding selection.", successfulRead, firstSeenAt),
+		report("", successfulRead, 1),
+		report("Unverified finding.", failedRead, 1),
+		report("Unverified finding.", uuid.New(), 1),
+		strings.Replace(report("Invalid finding selection.", successfulRead, 1),
 			`"findingNumber":1`, `"findingNumber":2`, 1),
-		strings.Replace(report("Invented mechanism.", successfulRead, firstSeenAt),
+		strings.Replace(report("Invented mechanism.", successfulRead, 1),
 			`"findingNumber":1`, `"findingNumber":1,"statement":"A DNS failure stopped checkout."`, 1),
-		report("Invalid event time.", successfulRead, firstSeenAt.Add(100*time.Hour)),
+		report("Invalid milestone.", successfulRead, 1000),
+		strings.Replace(report("Invented provenance.", successfulRead, 1),
+			`"milestoneNumber":1`, `"milestoneNumber":1,"investigationId":"invented"`, 1),
 	} {
 		agent.results <- result
 		if status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil); status != http.StatusBadGateway {

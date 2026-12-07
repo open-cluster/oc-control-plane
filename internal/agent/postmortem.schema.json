@@ -30,20 +30,17 @@
       "items": {
         "type": "object",
         "required": [
-          "at",
+          "milestoneNumber",
           "description",
-          "investigationId",
           "evidenceRefs"
         ],
         "additionalProperties": false,
         "properties": {
-          "at": {
-            "type": "string"
+          "milestoneNumber": {
+            "type": "integer",
+            "minimum": 1
           },
           "description": {
-            "type": "string"
-          },
-          "investigationId": {
             "type": "string"
           },
           "evidenceRefs": {

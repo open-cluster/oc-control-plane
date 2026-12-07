@@ -35,9 +35,9 @@ func TestPostmortemDraftCanDescribeAnIncidentWithAnUnresolvedCause(t *testing.T)
 		ExecutiveSummary: "Checkout latency was reported. The cause remains unresolved.",
 		Impact:           "The number of affected users is unknown.",
 		Detection:        "Needs human input.",
-		Timeline: []postmortem.TimelineEntry{
-			{At: resolved, Description: "Incident marked resolved."},
-			{At: started, Description: "Incident first recorded."},
+		Timeline: []postmortemMilestoneRef{
+			{MilestoneNumber: 2, Description: "Incident marked resolved."},
+			{MilestoneNumber: 1, Description: "Incident first recorded."},
 		},
 		RootCauses:          []postmortemFindingRef{},
 		ContributingFactors: []postmortemFindingRef{},
@@ -110,5 +110,46 @@ func TestPostmortemFindingsUseAssessedEvidence(t *testing.T) {
 	snapshot.Conclusions[0].Conclusion.Status = investigation.Inconclusive
 	if _, ok := resolvePostmortemFindings(snapshot, []postmortemFindingRef{ref}, investigation.FindingCause); ok {
 		t.Fatal("an inconclusive report established a root cause")
+	}
+}
+
+func TestPostmortemTimelineUsesRecordedProvenance(t *testing.T) {
+	at := time.Now().UTC()
+	id, runID := uuid.New(), uuid.New()
+	snapshot := postmortemSnapshot{
+		Timeline: []postmortem.TimelineEntry{
+			{At: at, Description: "Incident first recorded"},
+			{At: at.Add(time.Minute), InvestigationID: id.String(), Description: "Investigation concluded"},
+		},
+		Observations: []postmortemObservation{{
+			InvestigationID: id,
+			ToolRunID:       runID,
+			Outcome:         "succeeded",
+		}},
+	}
+	citation := investigation.EvidenceRef{ToolRunID: runID}
+	refs := []postmortemMilestoneRef{
+		{MilestoneNumber: 2, Description: "Investigation concluded.", EvidenceRefs: []investigation.EvidenceRef{citation}},
+		{MilestoneNumber: 1, Description: "Incident first recorded."},
+	}
+	timeline, ok := resolvePostmortemTimeline(snapshot, refs)
+	if !ok || len(timeline) != 2 || !timeline[0].At.Equal(at) ||
+		timeline[0].InvestigationID != "" || timeline[1].InvestigationID != id.String() ||
+		len(timeline[1].EvidenceRefs) != 1 || timeline[1].EvidenceRefs[0] != citation {
+		t.Fatalf("incorrect timeline provenance: %+v", timeline)
+	}
+	for _, invalid := range [][]postmortemMilestoneRef{
+		{{MilestoneNumber: 0, Description: "Unknown."}},
+		{{MilestoneNumber: 3, Description: "Unknown."}},
+		{refs[0], refs[0]},
+		{{MilestoneNumber: 1, Description: "Incident first recorded.", EvidenceRefs: []investigation.EvidenceRef{citation}}},
+	} {
+		if _, ok := resolvePostmortemTimeline(snapshot, invalid); ok {
+			t.Fatalf("invalid timeline selection accepted: %+v", invalid)
+		}
+	}
+	snapshot.Observations[0].Outcome = "failed"
+	if _, ok := resolvePostmortemTimeline(snapshot, refs); ok {
+		t.Fatal("failed read accepted as timeline evidence")
 	}
 }
