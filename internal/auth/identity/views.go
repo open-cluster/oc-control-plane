@@ -44,10 +44,6 @@ type refreshView struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
-type signOutView struct {
-	SignedOut bool `json:"signedOut"`
-}
-
 type memberView struct {
 	UserID      string    `json:"userId"`
 	Email       string    `json:"email"`

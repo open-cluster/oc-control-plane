@@ -110,7 +110,7 @@ func (h Handlers) bootstrapLocalAdmin(writer http.ResponseWriter, request *http.
 		return
 	}
 	session.Set(writer, token, issued.ExpiresAt)
-	writeJSON(writer, http.StatusCreated, map[string]bool{"bootstrapped": true})
+	writer.WriteHeader(http.StatusCreated)
 }
 
 func (h Handlers) localSignIn(writer http.ResponseWriter, request *http.Request) {
@@ -171,7 +171,7 @@ func (h Handlers) localSignIn(writer http.ResponseWriter, request *http.Request)
 		h.fail(writer, request, err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, map[string]bool{"signedIn": true})
+	writer.WriteHeader(http.StatusNoContent)
 }
 
 func (h Handlers) createMember(writer http.ResponseWriter, request *http.Request) {

@@ -58,7 +58,7 @@ func TestLocalUserChangesPasswordAndDeletesAllSessions(t *testing.T) {
 	if response := login(oldPassword); response.status != http.StatusForbidden {
 		t.Fatalf("old password = %d", response.status)
 	}
-	if response := login(newPassword); response.status != http.StatusOK {
+	if response := login(newPassword); response.status != http.StatusNoContent || response.body != "" {
 		t.Fatalf("new password = %d: %s", response.status, response.body)
 	}
 }
@@ -113,7 +113,7 @@ func TestPasswordRecoveryDoesNotReopenSignup(t *testing.T) {
 	login := restarted.call(t, http.MethodPost, base+"/auth/local/sign-in", map[string]any{
 		"email": "admin@example.test", "password": recoveredPassword,
 	})
-	if login.status != http.StatusOK {
+	if login.status != http.StatusNoContent || login.body != "" {
 		t.Fatalf("sign-in after recovery = %d: %s", login.status, login.body)
 	}
 	bootstrap := restarted.call(t, http.MethodPost, base+"/auth/local/bootstrap", map[string]any{

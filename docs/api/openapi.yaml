@@ -117,7 +117,7 @@ paths:
       x-opencluster-cookie-csrf: not-required
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
+        '204':
           $ref: '#/components/responses/SignIn'
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -198,7 +198,7 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
+        '204':
           $ref: '#/components/responses/SignOut'
         '403':
           $ref: '#/components/responses/Forbidden'
@@ -1740,30 +1740,18 @@ components:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/BootstrapResult'
     SignIn:
       description: Sign-in succeeded and the session cookie was issued.
       headers:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/SignInResult'
     SignOut:
       description: The idempotent sign-out operation completed and the browser cookie was cleared.
       headers:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/SignOut'
     Session:
       description: Current session facts.
       content:
@@ -2216,32 +2204,6 @@ components:
           $ref: '#/components/schemas/SessionUser'
         organization:
           $ref: '#/components/schemas/SessionOrganization'
-    SignOut:
-      type: object
-      additionalProperties: false
-      required:
-        - signedOut
-      properties:
-        signedOut:
-          type: boolean
-    BootstrapResult:
-      type: object
-      additionalProperties: false
-      required:
-        - bootstrapped
-      properties:
-        bootstrapped:
-          type: boolean
-          const: true
-    SignInResult:
-      type: object
-      additionalProperties: false
-      required:
-        - signedIn
-      properties:
-        signedIn:
-          type: boolean
-          const: true
     Member:
       type: object
       additionalProperties: false

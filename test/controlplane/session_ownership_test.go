@@ -24,7 +24,7 @@ func TestLogoutDeletesTheCurrentSessionAndClearsCookie(t *testing.T) {
 	}
 	cookie := sessionCookie(t, created)
 	ended := plane.call(t, http.MethodDelete, base+"/session", nil, asSession(cookie))
-	if ended.status != http.StatusOK {
+	if ended.status != http.StatusNoContent || ended.body != "" {
 		t.Fatalf("logout = %d: %s", ended.status, ended.body)
 	}
 	assertSessionCookieCleared(t, ended)
@@ -34,7 +34,7 @@ func TestLogoutDeletesTheCurrentSessionAndClearsCookie(t *testing.T) {
 	}
 	for _, credential := range []string{cookie, ""} {
 		repeated := plane.call(t, http.MethodDelete, base+"/session", nil, asSession(credential))
-		if repeated.status != http.StatusOK {
+		if repeated.status != http.StatusNoContent || repeated.body != "" {
 			t.Fatalf("repeated logout = %d: %s", repeated.status, repeated.body)
 		}
 		assertSessionCookieCleared(t, repeated)
@@ -149,7 +149,7 @@ func TestLogoutPreservesSessionForRetryOnDatabaseFailure(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	retried := plane.call(t, http.MethodDelete, "http://"+plane.api+"/api/v1/session", nil, asSession(cookie))
-	if retried.status != http.StatusOK {
+	if retried.status != http.StatusNoContent || retried.body != "" {
 		t.Fatalf("retry logout = %d: %s", retried.status, retried.body)
 	}
 	assertSessionCookieCleared(t, retried)

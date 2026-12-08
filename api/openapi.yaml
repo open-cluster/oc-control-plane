@@ -132,7 +132,7 @@ paths:
             schema: { $ref: "#/components/schemas/LocalSignInRequest" }
         required: true
       responses:
-        "200": { $ref: "#/components/responses/SignIn" }
+        "204": { $ref: "#/components/responses/SignIn" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -176,7 +176,7 @@ paths:
       description: Delete the current User's session and clear its cookie. Absent or expired cookies are cleared idempotently. Origin protection remains required; storage failure returns 503 without claiming sign-out succeeded.
       tags: [Sessions]
       responses:
-        "200": { $ref: "#/components/responses/SignOut" }
+        "204": { $ref: "#/components/responses/SignOut" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/Unavailable" }
   /api/v1/session/refresh:
@@ -1116,23 +1116,14 @@ components:
       description: First administrator account created and session cookie issued.
       headers:
         Set-Cookie: { schema: { type: string } }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/BootstrapResult" }
     SignIn:
       description: Sign-in succeeded and the session cookie was issued.
       headers:
         Set-Cookie: { schema: { type: string } }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/SignInResult" }
     SignOut:
       description: The idempotent sign-out operation completed and the browser cookie was cleared.
       headers:
         Set-Cookie: { schema: { type: string } }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/SignOut" }
     Session:
       description: Current session facts.
       content:
@@ -1271,21 +1262,6 @@ components:
       properties:
         user: { $ref: "#/components/schemas/SessionUser" }
         organization: { $ref: "#/components/schemas/SessionOrganization" }
-    SignOut:
-      type: object
-      additionalProperties: false
-      required: [signedOut]
-      properties: { signedOut: { type: boolean } }
-    BootstrapResult:
-      type: object
-      additionalProperties: false
-      required: [bootstrapped]
-      properties: { bootstrapped: { type: boolean, const: true } }
-    SignInResult:
-      type: object
-      additionalProperties: false
-      required: [signedIn]
-      properties: { signedIn: { type: boolean, const: true } }
     Member:
       type: object
       additionalProperties: false

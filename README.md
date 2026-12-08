@@ -180,7 +180,7 @@ applying migrations for a new release.
 
 Follow [Docker Compose setup](https://docs.open-cluster.io/self-hosting/docker-compose) for installation and private initial signup.
 Open the web console (`/auth` in oc-web) over a trusted private connection and choose
-**Set up** to create the first account and sign in. Keep the deployment private
+**Sign up** to create the first account and sign in. Keep the deployment private
 until the first Admin is created. A fresh or reset database allows the first caller to claim Admin.
 The standalone backend uses port `8081`. Its default local public origin is
 `http://localhost:8081`. A separately deployed frontend must provide its own verified routing.
