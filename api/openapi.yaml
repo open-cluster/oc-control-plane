@@ -110,8 +110,8 @@ paths:
               additionalProperties: false
               required: [currentPassword, newPassword]
               properties:
-                currentPassword: { type: string, minLength: 1, maxLength: 1024, writeOnly: true, description: "Your existing password (up to 1,024 UTF-8 bytes)." }
-                newPassword: { type: string, minLength: 1, maxLength: 1024, writeOnly: true, description: "Choose a unique password or passphrase (12–1,024 UTF-8 bytes)." }
+                currentPassword: { type: string, format: password, minLength: 1, writeOnly: true, description: Your current password. }
+                newPassword: { type: string, format: password, minLength: 12, maxLength: 64, writeOnly: true, description: Choose a unique password or passphrase. }
       responses:
         "204": { description: Password changed and all User sessions deleted. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -1239,7 +1239,7 @@ components:
         organizationName: { type: string, minLength: 1, maxLength: 256, example: Platform Team }
         email: { type: string, format: email, maxLength: 254, example: operator@example.invalid }
         displayName: { type: string, minLength: 1, maxLength: 256, example: On-call Operator }
-        password: { type: string, format: password, minLength: 1, maxLength: 1024, writeOnly: true, description: "Choose a unique password or passphrase (12–1,024 UTF-8 bytes)." }
+        password: { type: string, format: password, minLength: 12, maxLength: 64, writeOnly: true, description: "Choose a unique password or passphrase." }
     LocalSignInRequest:
       type: object
       additionalProperties: false
@@ -1334,7 +1334,7 @@ components:
       properties:
         email: { type: string, format: email, maxLength: 254 }
         displayName: { type: string, minLength: 1, maxLength: 256 }
-        password: { type: string, format: password, minLength: 1, maxLength: 1024, writeOnly: true, description: "Choose a unique password or passphrase (12–1,024 UTF-8 bytes)." }
+        password: { type: string, format: password, minLength: 12, maxLength: 64, writeOnly: true, description: "Choose a unique password or passphrase." }
         role: { type: string, enum: [admin, editor, viewer] }
     UpdateMemberRequest:
       type: object

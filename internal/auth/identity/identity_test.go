@@ -53,3 +53,34 @@ func TestOSSIdentityRoutesExcludeNativeEnterpriseProtocols(t *testing.T) {
 		}
 	}
 }
+
+func TestNewPasswordLength(t *testing.T) {
+	for _, character := range []string{"a", "界", "🔑"} {
+		for _, length := range []int{11, 12, 64, 65} {
+			password := strings.Repeat(character, length)
+			want := length >= 12 && length <= 64
+			if got := validateNewPassword(password) == nil; got != want {
+				t.Errorf("password length %d (%s): accepted=%v, want %v", length, character, got, want)
+			}
+		}
+	}
+	if validateNewPassword(strings.Repeat("a", 12)+"\xff") == nil {
+		t.Fatal("invalid UTF-8 password accepted")
+	}
+}
+
+func TestExistingPasswordCanBeRehashedOutsideNewLengthPolicy(t *testing.T) {
+	for _, password := range []string{strings.Repeat("界", 4), strings.Repeat("a", 65)} {
+		if validateNewPassword(password) == nil {
+			t.Fatal("fixture must be outside the new password policy")
+		}
+		encoded, err := newPasswordHash(password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valid, rehash, err := verifyPassword(encoded, password)
+		if err != nil || !valid || rehash {
+			t.Fatalf("verified existing credential did not survive rehash: %v", err)
+		}
+	}
+}

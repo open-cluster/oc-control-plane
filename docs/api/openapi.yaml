@@ -99,16 +99,17 @@ paths:
               properties:
                 currentPassword:
                   type: string
+                  format: password
                   minLength: 1
-                  maxLength: 1024
                   writeOnly: true
-                  description: Your existing password (up to 1,024 UTF-8 bytes).
+                  description: Your current password.
                 newPassword:
                   type: string
-                  minLength: 1
-                  maxLength: 1024
+                  format: password
+                  minLength: 12
+                  maxLength: 64
                   writeOnly: true
-                  description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+                  description: Choose a unique password or passphrase.
   /api/v1/auth/local/sign-in:
     post:
       security: []
@@ -2142,10 +2143,10 @@ components:
         password:
           type: string
           format: password
-          minLength: 1
-          maxLength: 1024
+          minLength: 12
+          maxLength: 64
           writeOnly: true
-          description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+          description: Choose a unique password or passphrase.
     LocalSignInRequest:
       type: object
       additionalProperties: false
@@ -2377,10 +2378,10 @@ components:
         password:
           type: string
           format: password
-          minLength: 1
-          maxLength: 1024
+          minLength: 12
+          maxLength: 64
           writeOnly: true
-          description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+          description: Choose a unique password or passphrase.
         role:
           type: string
           enum:

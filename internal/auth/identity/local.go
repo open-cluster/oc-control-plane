@@ -13,6 +13,7 @@ import (
 	"net/mail"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/argon2"
@@ -144,7 +145,7 @@ func (h Handlers) localSignIn(writer http.ResponseWriter, request *http.Request)
 		return
 	}
 	if rehash {
-		replacement, hashErr := hashPassword(body.Password)
+		replacement, hashErr := newPasswordHash(body.Password)
 		if hashErr != nil {
 			h.fail(writer, request, hashErr)
 			return
@@ -227,17 +228,31 @@ const (
 	passwordParallelism = 4
 	passwordSaltBytes   = 16
 	passwordKeyBytes    = 32
-	minPasswordBytes    = 12
-	maxPasswordBytes    = 1024
+	minPasswordLength   = 12
+	maxPasswordLength   = 64
 )
 
 var errPasswordFormat = errors.New("local password verifier has an unusable format")
 
-func hashPassword(password string) (string, error) {
-	if len(password) < minPasswordBytes || len(password) > maxPasswordBytes {
-		return "", fmt.Errorf("password must be between %d and %d bytes",
-			minPasswordBytes, maxPasswordBytes)
+var errPasswordLength = errors.New("password must be between 12 and 64 characters")
+
+func validateNewPassword(password string) error {
+	length := utf8.RuneCountInString(password)
+	if !utf8.ValidString(password) || length < minPasswordLength || length > maxPasswordLength {
+		return errPasswordLength
 	}
+	return nil
+}
+
+func hashPassword(password string) (string, error) {
+	if err := validateNewPassword(password); err != nil {
+		return "", err
+	}
+	return newPasswordHash(password)
+}
+
+// Rehashing a verified existing credential does not apply new-password rules.
+func newPasswordHash(password string) (string, error) {
 	salt := make([]byte, passwordSaltBytes)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("minting a password salt: %w", err)
@@ -321,8 +336,12 @@ func (h Handlers) changeLocalPassword(writer http.ResponseWriter, request *http.
 	if !decode(writer, request, &body) {
 		return
 	}
-	if body.CurrentPassword == "" || len(body.CurrentPassword) > maxPasswordBytes || len(body.NewPassword) < minPasswordBytes || len(body.NewPassword) > maxPasswordBytes {
-		writeJSON(writer, http.StatusBadRequest, errorView{Error: "invalid password length"})
+	if body.CurrentPassword == "" {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "current password is required"})
+		return
+	}
+	if err := validateNewPassword(body.NewPassword); err != nil {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
 		return
 	}
 	select {
@@ -348,7 +367,7 @@ func (h Handlers) changeLocalPassword(writer http.ResponseWriter, request *http.
 		writeJSON(writer, http.StatusForbidden, errorView{Error: "local password change refused"})
 		return
 	}
-	replacement, err := hashPassword(body.NewPassword)
+	replacement, err := newPasswordHash(body.NewPassword)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -366,17 +385,17 @@ func (h Handlers) changeLocalPassword(writer http.ResponseWriter, request *http.
 }
 
 func RecoverLocalPassword(ctx context.Context, database *storage.Database, user uuid.UUID, input io.Reader) error {
-	raw, err := io.ReadAll(io.LimitReader(input, maxPasswordBytes+3))
+	raw, err := io.ReadAll(io.LimitReader(input, maxPasswordLength*utf8.UTFMax+3))
 	if err != nil {
 		return errors.New("cannot read recovery password")
 	}
 	defer clear(raw)
 	password := bytes.TrimSuffix(raw, []byte("\n"))
 	password = bytes.TrimSuffix(password, []byte("\r"))
-	if len(password) < minPasswordBytes || len(password) > maxPasswordBytes {
-		return errors.New("recovery password must be between 12 and 1024 bytes")
+	if err := validateNewPassword(string(password)); err != nil {
+		return err
 	}
-	encoded, err := hashPassword(string(password))
+	encoded, err := newPasswordHash(string(password))
 	if err != nil {
 		return errors.New("cannot prepare recovery password")
 	}
