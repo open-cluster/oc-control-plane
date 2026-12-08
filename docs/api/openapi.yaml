@@ -52,7 +52,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: bootstrapLocalAdmin
       summary: Create initial account
-      description: Creates the first organization and administrator and starts a session. Only available before initialization.
+      description: Create the first Organization and Admin account and sign in. Available only before initialization.
       tags:
         - Authentication
       requestBody:
@@ -83,7 +83,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: changeLocalPassword
       summary: Change local password
-      description: Changes your local password and signs you out of all sessions.
+      description: Change your local password and sign out of all sessions.
       tags:
         - Authentication
       requestBody:
@@ -99,16 +99,17 @@ paths:
               properties:
                 currentPassword:
                   type: string
+                  format: password
                   minLength: 1
-                  maxLength: 1024
                   writeOnly: true
-                  description: Your existing password (up to 1,024 UTF-8 bytes).
+                  description: Your current password.
                 newPassword:
                   type: string
-                  minLength: 1
-                  maxLength: 1024
+                  format: password
+                  minLength: 12
+                  maxLength: 64
                   writeOnly: true
-                  description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+                  description: Choose a unique password or passphrase.
   /api/v1/auth/local/sign-in:
     post:
       security: []
@@ -116,7 +117,7 @@ paths:
       x-opencluster-cookie-csrf: not-required
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
+        '204':
           $ref: '#/components/responses/SignIn'
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -126,7 +127,7 @@ paths:
           $ref: '#/components/responses/RateLimited'
       operationId: signInLocal
       summary: Sign in
-      description: Sign in with your email and password. Use the returned session cookie for subsequent requests.
+      description: Sign in with your email and password. The session cookie authenticates subsequent requests.
       tags:
         - Authentication
       requestBody:
@@ -186,8 +187,11 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
       operationId: getSession
       summary: Get session
+      description: Return your account, Organization, and role for the current session.
       tags:
         - Sessions
     delete:
@@ -197,7 +201,7 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
+        '204':
           $ref: '#/components/responses/SignOut'
         '403':
           $ref: '#/components/responses/Forbidden'
@@ -205,7 +209,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: signOut
       summary: Sign out
-      description: Delete the current User's session and clear its cookie. Absent or expired cookies are cleared idempotently. Origin protection remains required; storage failure returns 503 without claiming sign-out succeeded.
+      description: End the current session and clear its cookie. Safe to repeat; storage failures return 503.
       tags:
         - Sessions
   /api/v1/session/refresh:
@@ -282,6 +286,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: createLocalUser
       summary: Create local user
+      description: Create a local account and assign its initial password and role.
       tags:
         - Members
       requestBody:
@@ -868,6 +873,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listInvestigations
       summary: List investigations
+      description: List investigation summaries. Use the detail endpoint for the full report and evidence.
       tags:
         - Investigations
       parameters:
@@ -958,7 +964,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getToolRunObservationByID
       summary: Inspect one retained Tool observation
-      description: Editors and Admins can read a Tool Run observation for an Investigation or live web Conversation in their Organization. The response includes the owning Investigation or the Chat execution and Conversation IDs. It returns bounded prepared text and current Integration display information. Legacy unavailable text is null. An empty string means retained empty text. Successful preparation does not prove remote provider delivery. The web API excludes Slack Chat observations. Conversation and Investigation snapshots expose metadata separately.
+      description: Read retained Investigation or web Chat evidence by Tool Run UUID. Requires Editor or Admin access in the same Organization. Slack Chat evidence is excluded.
       tags:
         - Investigations
   /api/v1/investigations/{investigation}/cancel:
@@ -1127,7 +1133,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listConversationMessages
       summary: List conversation messages
-      description: Returns visible Messages in ascending sequence order. Use the returned cursor with the same Conversation.
+      description: List visible messages in ascending sequence order. Reuse the cursor with the same conversation.
       tags:
         - Conversations
       parameters:
@@ -1278,6 +1284,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getPostmortem
       summary: Get postmortem
+      description: Read the Incident's saved Postmortem, even without a configured model.
       tags:
         - Postmortems
     post:
@@ -1295,10 +1302,13 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '502':
           $ref: '#/components/responses/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/PostmortemGenerationUnavailable'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: generatePostmortem
       summary: Generate postmortem
+      description: Save a draft for a resolved Incident using authorized evidence and the configured model.
       tags:
         - Postmortems
       requestBody:
@@ -1348,10 +1358,13 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '502':
           $ref: '#/components/responses/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/PostmortemGenerationUnavailable'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: regeneratePostmortem
       summary: Regenerate postmortem
+      description: Create a new draft revision and preserve prior corrections. A failed regeneration leaves the saved report intact.
       tags:
         - Postmortems
       requestBody:
@@ -1733,35 +1746,23 @@ components:
     NoContent:
       description: The operation completed and has no response body.
     BootstrapCreated:
-      description: First administrator account created and session cookie issued.
+      description: Account created and session cookie issued. No response body.
       headers:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/BootstrapResult'
     SignIn:
-      description: Sign-in succeeded and the session cookie was issued.
+      description: Session cookie issued. No response body.
       headers:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/SignInResult'
     SignOut:
-      description: The idempotent sign-out operation completed and the browser cookie was cleared.
+      description: Session ended and cookie cleared. No response body.
       headers:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/SignOut'
     Session:
       description: Current session facts.
       content:
@@ -2080,6 +2081,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    PostmortemGenerationUnavailable:
+      description: Postmortem generation requires a configured model.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Unavailable:
       description: A required configured capability is unavailable.
       content:
@@ -2142,10 +2149,10 @@ components:
         password:
           type: string
           format: password
-          minLength: 1
-          maxLength: 1024
+          minLength: 12
+          maxLength: 64
           writeOnly: true
-          description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+          description: Choose a unique password or passphrase.
     LocalSignInRequest:
       type: object
       additionalProperties: false
@@ -2214,32 +2221,6 @@ components:
           $ref: '#/components/schemas/SessionUser'
         organization:
           $ref: '#/components/schemas/SessionOrganization'
-    SignOut:
-      type: object
-      additionalProperties: false
-      required:
-        - signedOut
-      properties:
-        signedOut:
-          type: boolean
-    BootstrapResult:
-      type: object
-      additionalProperties: false
-      required:
-        - bootstrapped
-      properties:
-        bootstrapped:
-          type: boolean
-          const: true
-    SignInResult:
-      type: object
-      additionalProperties: false
-      required:
-        - signedIn
-      properties:
-        signedIn:
-          type: boolean
-          const: true
     Member:
       type: object
       additionalProperties: false
@@ -2377,10 +2358,10 @@ components:
         password:
           type: string
           format: password
-          minLength: 1
-          maxLength: 1024
+          minLength: 12
+          maxLength: 64
           writeOnly: true
-          description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+          description: Choose a unique password or passphrase.
         role:
           type: string
           enum:
@@ -3509,6 +3490,54 @@ components:
           $ref: '#/components/schemas/Timestamp'
         concludedAt:
           $ref: '#/components/schemas/Timestamp'
+    InvestigationSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - subject
+        - status
+        - windowFrom
+        - windowUntil
+        - createdAt
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        incidentId:
+          $ref: '#/components/schemas/UUID'
+        conversationId:
+          $ref: '#/components/schemas/UUID'
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - concluded
+            - failed
+            - cancelled
+        windowFrom:
+          $ref: '#/components/schemas/Timestamp'
+        windowUntil:
+          $ref: '#/components/schemas/Timestamp'
+        conclusionStatus:
+          type: string
+          enum:
+            - verified_cause
+            - supported_explanation
+            - inconclusive
+            - answer_only
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        concludedAt:
+          $ref: '#/components/schemas/Timestamp'
     InvestigationList:
       type: object
       additionalProperties: false
@@ -3530,7 +3559,7 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Investigation'
+            $ref: '#/components/schemas/InvestigationSummary'
     ToolRun:
       type: object
       additionalProperties: false
