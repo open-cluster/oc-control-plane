@@ -51,9 +51,9 @@ func TestPostmortemGenerationRequiresModelButSavedDraftRemainsEditable(t *testin
 	}
 	defer func() { _ = connection.Close(t.Context()) }()
 	if _, err := connection.Exec(t.Context(), `
-		INSERT INTO postmortem (org_id, incident_id, status, revision, document)
+		INSERT INTO postmortem (org_id, incident_id, status, revision, document, updated_at)
 		SELECT org_id, incident_id, 'draft', 1,
-		       '{"title":"Checkout review","impact":"Needs human input.","resolution":"Rollback recorded.","_manualFields":{}}'::jsonb
+		       '{"title":"Checkout review","impact":"Needs human input.","resolution":"Rollback recorded.","_manualFields":{}}'::jsonb, now()
 		  FROM incident WHERE incident_id = $1`, incidents.Items[0].ID); err != nil {
 		t.Fatal(err)
 	}
