@@ -79,7 +79,10 @@ paths:
       <<: *public-write
       operationId: bootstrapLocalAdmin
       summary: Create initial account
-      description: Creates the first organization and administrator and starts a session. Only available before initialization.
+      description: >
+        Create the first Organization and its Admin account. Send the configured public Origin.
+        The response sets the session cookie. Use it to call Get session for your Organization and role.
+        Once the initial account exists, use Sign in.
       tags: [Authentication]
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       requestBody:
@@ -99,7 +102,10 @@ paths:
       <<: *authenticated-write
       operationId: changeLocalPassword
       summary: Change local password
-      description: Changes your local password and signs you out of all sessions.
+      description: >
+        Change the password for your local account. Send the current session cookie and configured
+        public Origin. A successful change clears the cookie and ends all sessions for your account.
+        Sign in again with the new password.
       tags: [Authentication]
       requestBody:
         required: true
@@ -124,7 +130,11 @@ paths:
       <<: *public-write
       operationId: signInLocal
       summary: Sign in
-      description: Sign in with your email and password. Use the returned session cookie for subsequent requests.
+      description: >
+        Sign in with your email and password. The response sets the Secure, HttpOnly
+        session cookie. Keep it in the browser or a cookie jar and send it on subsequent
+        requests. Call Get session to read your current Organization and role. HTTP 403
+        means sign-in was refused.
       tags: [Authentication]
       requestBody:
         content:
@@ -164,11 +174,15 @@ paths:
       <<: *authenticated-read
       operationId: getSession
       summary: Get session
+      description: >
+        Send your session cookie to get your account, Organization and role. If the API
+        returns HTTP 401, sign in again.
       tags: [Sessions]
       responses:
         "200": { $ref: "#/components/responses/Session" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/Unavailable" }
     delete:
       <<: *authenticated-write
       operationId: signOut
@@ -227,6 +241,9 @@ paths:
       <<: *privileged-write
       operationId: createLocalUser
       summary: Create local user
+      description: >
+        Create a local account and assign a role in your Organization. The caller supplies the
+        initial password. The new member can sign in with that email and password.
       tags: [Members]
       requestBody:
         content:
@@ -643,7 +660,14 @@ paths:
       <<: *privileged-read
       operationId: getToolRunObservationByID
       summary: Inspect one retained Tool observation
-      description: Editors and Admins can read a Tool Run observation for an Investigation or live web Conversation in their Organization. The response includes the owning Investigation or the Chat execution and Conversation IDs. It returns bounded prepared text and current Integration display information. Legacy unavailable text is null. An empty string means retained empty text. Successful preparation does not prove remote provider delivery. The web API excludes Slack Chat observations. Conversation and Investigation snapshots expose metadata separately.
+      description: >
+        Use the Tool Run UUID from an authorized Investigation citation or execution snapshot.
+        Editors and Admins can read available observations for Investigations and web Conversations
+        in their Organization. The response identifies the owning Investigation, or the Chat
+        execution and Conversation, and contains bounded prepared text and Integration display information.
+        A null observation means the text is unavailable. An empty string means empty text was retained.
+        Successful preparation does not prove remote provider delivery. Slack Chat observations are
+        private to their source. Conversation and Investigation snapshots expose Tool Run metadata separately.
       tags: [Investigations]
       responses:
         "200": { $ref: "#/components/responses/ToolRunObservation" }
@@ -749,7 +773,10 @@ paths:
       <<: *privileged-read
       operationId: listConversationMessages
       summary: List conversation messages
-      description: Returns visible Messages in ascending sequence order. Use the returned cursor with the same Conversation.
+      description: >
+        Read visible Messages in this Conversation in ascending sequence order. Pass the returned cursor
+        to the same Conversation to continue. To inspect a cited Tool result, use its Tool Run UUID
+        with Inspect one retained Tool observation.
       tags: [Conversations]
       parameters:
         - { $ref: "#/components/parameters/Limit" }
@@ -839,6 +866,7 @@ paths:
       <<: *privileged-read
       operationId: getPostmortem
       summary: Get postmortem
+      description: Read the saved Postmortem for the Incident. A configured model is only required for drafting and regeneration.
       tags: [Postmortems]
       responses:
         "200": { $ref: "#/components/responses/Postmortem" }
@@ -847,6 +875,10 @@ paths:
       <<: *privileged-write
       operationId: generatePostmortem
       summary: Generate postmortem
+      description: >
+        Create a draft for a resolved Incident using the configured model and authorized evidence.
+        You can supply known impact, resolution and response notes. The response contains the saved
+        draft. If a Postmortem already exists, use Regenerate postmortem.
       tags: [Postmortems]
       requestBody:
         content:
@@ -858,6 +890,7 @@ paths:
         "409": { $ref: "#/components/responses/ErrorResponse" }
         "422": { $ref: "#/components/responses/ErrorResponse" }
         "502": { $ref: "#/components/responses/ErrorResponse" }
+        "503": { $ref: "#/components/responses/PostmortemGenerationUnavailable" }
         default: { $ref: "#/components/responses/ErrorResponse" }
     patch:
       <<: *privileged-write
@@ -879,6 +912,11 @@ paths:
       <<: *privileged-write
       operationId: regeneratePostmortem
       summary: Regenerate postmortem
+      description: >
+        Regenerate a saved Postmortem for a resolved Incident using the configured model. Previous
+        corrections carry forward unless you supply replacements for those fields. The response is
+        a new draft revision. A failed regeneration leaves the saved report intact. A historical
+        report that cannot safely carry forward edits returns HTTP 409 and remains available to read.
       tags: [Postmortems]
       requestBody:
         content:
@@ -890,6 +928,7 @@ paths:
         "409": { $ref: "#/components/responses/ErrorResponse" }
         "422": { $ref: "#/components/responses/ErrorResponse" }
         "502": { $ref: "#/components/responses/ErrorResponse" }
+        "503": { $ref: "#/components/responses/PostmortemGenerationUnavailable" }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/incidents/{incident}/postmortem/review:
     parameters: *incident-path
@@ -1215,6 +1254,11 @@ components:
       description: A bounded concurrency or request limit was reached.
       headers:
         Retry-After: { schema: { type: integer, minimum: 1 } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PostmortemGenerationUnavailable:
+      description: Postmortem generation is unavailable. Check that the deployment has a configured model.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
