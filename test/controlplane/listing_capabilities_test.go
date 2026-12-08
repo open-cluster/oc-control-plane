@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,6 +172,11 @@ func TestConversationAndInvestigationListingsApplyDocumentedCapabilities(t *test
 	}
 	var investigations investigationPage
 	decodeInto(t, body, &investigations)
+	for _, field := range []string{`"findings"`, `"hypotheses"`, `"actions"`, `"limitations"`, `"usage"`, `"runs"`} {
+		if strings.Contains(body, field+":") {
+			t.Errorf("list contains detail-only field %s", field)
+		}
+	}
 	if len(investigations.Items) == 0 {
 		t.Fatal("investigation incident filter returned no rows")
 	}

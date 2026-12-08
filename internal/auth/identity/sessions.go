@@ -108,7 +108,7 @@ func (h Handlers) refreshSession(writer http.ResponseWriter, request *http.Reque
 func (h Handlers) signOut(writer http.ResponseWriter, request *http.Request, principal authz.Principal) {
 	if principal.IsEmpty() {
 		session.Clear(writer)
-		writeJSON(writer, http.StatusOK, signOutView{SignedOut: true})
+		writer.WriteHeader(http.StatusNoContent)
 		return
 	}
 	ctx, cancel := contextWithTimeout(request, readTimeout)
@@ -119,5 +119,5 @@ func (h Handlers) signOut(writer http.ResponseWriter, request *http.Request, pri
 		return
 	}
 	session.Clear(writer)
-	writeJSON(writer, http.StatusOK, signOutView{SignedOut: true})
+	writer.WriteHeader(http.StatusNoContent)
 }

@@ -278,7 +278,10 @@ func (p *Database) QueryInvestigations(
 	}
 
 	rows, err := pool.Query(ctx, `
-		SELECT `+investigationColumns+`
+		SELECT i.investigation_id, i.incident_id, i.conversation_id, i.subject,
+		       i.window_from, i.window_until, `+investigationLifecycleStatus+`,
+		       coalesce(i.conclusion->>'status', ''), coalesce(i.conclusion->>'summary', ''),
+		       i.created_at, i.concluded_at, e.started_at IS NOT NULL
 		  FROM investigation i`+investigationExecutionJoin+`
 		 WHERE i.org_id = $1 AND `+webInvestigationSource+` `+cursor+` `+incident+`
 		 ORDER BY i.created_at DESC, i.investigation_id DESC
@@ -289,13 +292,25 @@ func (p *Database) QueryInvestigations(
 	defer rows.Close()
 
 	list := investigation.List{
-		Investigations: make([]investigation.Investigation, 0, limit),
+		Investigations: make([]investigation.Summary, 0, limit),
 	}
 	for rows.Next() {
-		found, scanErr := scanInvestigation(rows)
-		if scanErr != nil {
-			return investigation.List{}, scanErr
+		var found investigation.Summary
+		var stored dbgen.Investigation
+		var status investigation.Status
+		var claimed bool
+		if err := rows.Scan(&found.ID, &stored.IncidentID, &stored.ConversationID,
+			&found.Subject, &found.WindowFrom, &found.WindowUntil, &status,
+			&found.ConclusionStatus, &found.Summary, &found.CreatedAt, &stored.ConcludedAt, &claimed); err != nil {
+			return investigation.List{}, err
 		}
+		if err := checkFiniteTimestamps(stored.ConcludedAt); err != nil {
+			return investigation.List{}, err
+		}
+		found.IncidentID = uuid.UUID(stored.IncidentID.Bytes)
+		found.ConversationID = uuid.UUID(stored.ConversationID.Bytes)
+		found.Status = status.PublicStatus(claimed)
+		found.ConcludedAt = stored.ConcludedAt.Time
 		if len(list.Investigations) == limit {
 			last := list.Investigations[limit-1]
 			list.Next = encodeCursor("-createdAt", last.CreatedAt, last.ID)

@@ -99,16 +99,17 @@ paths:
               properties:
                 currentPassword:
                   type: string
+                  format: password
                   minLength: 1
-                  maxLength: 1024
                   writeOnly: true
-                  description: Your existing password (up to 1,024 UTF-8 bytes).
+                  description: Your current password.
                 newPassword:
                   type: string
-                  minLength: 1
-                  maxLength: 1024
+                  format: password
+                  minLength: 12
+                  maxLength: 64
                   writeOnly: true
-                  description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+                  description: Choose a unique password or passphrase.
   /api/v1/auth/local/sign-in:
     post:
       security: []
@@ -116,7 +117,7 @@ paths:
       x-opencluster-cookie-csrf: not-required
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
+        '204':
           $ref: '#/components/responses/SignIn'
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -197,7 +198,7 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
+        '204':
           $ref: '#/components/responses/SignOut'
         '403':
           $ref: '#/components/responses/Forbidden'
@@ -868,6 +869,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listInvestigations
       summary: List investigations
+      description: Returns investigation summaries. Open an investigation to read its full report and evidence.
       tags:
         - Investigations
       parameters:
@@ -1738,30 +1740,18 @@ components:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/BootstrapResult'
     SignIn:
       description: Sign-in succeeded and the session cookie was issued.
       headers:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/SignInResult'
     SignOut:
       description: The idempotent sign-out operation completed and the browser cookie was cleared.
       headers:
         Set-Cookie:
           schema:
             type: string
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/SignOut'
     Session:
       description: Current session facts.
       content:
@@ -2142,10 +2132,10 @@ components:
         password:
           type: string
           format: password
-          minLength: 1
-          maxLength: 1024
+          minLength: 12
+          maxLength: 64
           writeOnly: true
-          description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+          description: Choose a unique password or passphrase.
     LocalSignInRequest:
       type: object
       additionalProperties: false
@@ -2214,32 +2204,6 @@ components:
           $ref: '#/components/schemas/SessionUser'
         organization:
           $ref: '#/components/schemas/SessionOrganization'
-    SignOut:
-      type: object
-      additionalProperties: false
-      required:
-        - signedOut
-      properties:
-        signedOut:
-          type: boolean
-    BootstrapResult:
-      type: object
-      additionalProperties: false
-      required:
-        - bootstrapped
-      properties:
-        bootstrapped:
-          type: boolean
-          const: true
-    SignInResult:
-      type: object
-      additionalProperties: false
-      required:
-        - signedIn
-      properties:
-        signedIn:
-          type: boolean
-          const: true
     Member:
       type: object
       additionalProperties: false
@@ -2377,10 +2341,10 @@ components:
         password:
           type: string
           format: password
-          minLength: 1
-          maxLength: 1024
+          minLength: 12
+          maxLength: 64
           writeOnly: true
-          description: Choose a unique password or passphrase (12–1,024 UTF-8 bytes).
+          description: Choose a unique password or passphrase.
         role:
           type: string
           enum:
@@ -3509,6 +3473,54 @@ components:
           $ref: '#/components/schemas/Timestamp'
         concludedAt:
           $ref: '#/components/schemas/Timestamp'
+    InvestigationSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - subject
+        - status
+        - windowFrom
+        - windowUntil
+        - createdAt
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        incidentId:
+          $ref: '#/components/schemas/UUID'
+        conversationId:
+          $ref: '#/components/schemas/UUID'
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - concluded
+            - failed
+            - cancelled
+        windowFrom:
+          $ref: '#/components/schemas/Timestamp'
+        windowUntil:
+          $ref: '#/components/schemas/Timestamp'
+        conclusionStatus:
+          type: string
+          enum:
+            - verified_cause
+            - supported_explanation
+            - inconclusive
+            - answer_only
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        concludedAt:
+          $ref: '#/components/schemas/Timestamp'
     InvestigationList:
       type: object
       additionalProperties: false
@@ -3530,7 +3542,7 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Investigation'
+            $ref: '#/components/schemas/InvestigationSummary'
     ToolRun:
       type: object
       additionalProperties: false

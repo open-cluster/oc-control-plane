@@ -33,7 +33,7 @@ func TestIdentityRequestsRequireOneBoundedJSONValue(t *testing.T) {
 		{"second value", "sign-in", signIn + " {}", http.StatusBadRequest},
 		{"trailing garbage", "sign-in", signIn + " garbage", http.StatusBadRequest},
 		{"oversized whitespace", "sign-in", signIn + strings.Repeat(" ", 64<<10), http.StatusBadRequest},
-		{"valid sign-in", "sign-in", signIn + " \n", http.StatusOK},
+		{"valid sign-in", "sign-in", signIn + " \n", http.StatusNoContent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := plane.call(t, http.MethodPost, base+test.path, nil, func(r *http.Request) {
@@ -41,6 +41,9 @@ func TestIdentityRequestsRequireOneBoundedJSONValue(t *testing.T) {
 			})
 			if response.status != test.want {
 				t.Fatalf("%s = %d, want %d: %s", test.path, response.status, test.want, response.body)
+			}
+			if (response.status == http.StatusCreated || response.status == http.StatusNoContent) && response.body != "" {
+				t.Fatalf("authentication returned an unexpected body: %s", response.body)
 			}
 		})
 	}
@@ -97,7 +100,7 @@ func TestLocalBootstrapCreatesOrganizationAndAdmin(t *testing.T) {
 			"displayName":      "Ada Lovelace",
 			"password":         "correct horse battery staple",
 		})
-	if created.status != http.StatusCreated {
+	if created.status != http.StatusCreated || created.body != "" {
 		t.Fatalf("bootstrap = %d: %s", created.status, created.body)
 	}
 
@@ -307,7 +310,7 @@ func TestLocalAuthenticationBootstrapsOneAdminAndSignsIn(t *testing.T) {
 		"displayName":      "Ada Lovelace",
 		"password":         "correct horse battery staple",
 	})
-	if created.status != http.StatusCreated {
+	if created.status != http.StatusCreated || created.body != "" {
 		t.Fatalf("bootstrap = %d: %s", created.status, created.body)
 	}
 	bootstrapCookie := sessionCookie(t, created)
@@ -332,7 +335,7 @@ func TestLocalAuthenticationBootstrapsOneAdminAndSignsIn(t *testing.T) {
 		map[string]any{
 			"email": "ADA@example.test", "password": "correct horse battery staple",
 		})
-	if signedIn.status != http.StatusOK {
+	if signedIn.status != http.StatusNoContent || signedIn.body != "" {
 		t.Fatalf("local sign-in = %d: %s", signedIn.status, signedIn.body)
 	}
 	readSession(t, plane, sessionCookie(t, signedIn))
