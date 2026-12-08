@@ -869,6 +869,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listInvestigations
       summary: List investigations
+      description: Returns investigation summaries. Open an investigation to read its full report and evidence.
       tags:
         - Investigations
       parameters:
@@ -3510,6 +3511,54 @@ components:
           $ref: '#/components/schemas/Timestamp'
         concludedAt:
           $ref: '#/components/schemas/Timestamp'
+    InvestigationSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - subject
+        - status
+        - windowFrom
+        - windowUntil
+        - createdAt
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        incidentId:
+          $ref: '#/components/schemas/UUID'
+        conversationId:
+          $ref: '#/components/schemas/UUID'
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - concluded
+            - failed
+            - cancelled
+        windowFrom:
+          $ref: '#/components/schemas/Timestamp'
+        windowUntil:
+          $ref: '#/components/schemas/Timestamp'
+        conclusionStatus:
+          type: string
+          enum:
+            - verified_cause
+            - supported_explanation
+            - inconclusive
+            - answer_only
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        concludedAt:
+          $ref: '#/components/schemas/Timestamp'
     InvestigationList:
       type: object
       additionalProperties: false
@@ -3531,7 +3580,7 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Investigation'
+            $ref: '#/components/schemas/InvestigationSummary'
     ToolRun:
       type: object
       additionalProperties: false

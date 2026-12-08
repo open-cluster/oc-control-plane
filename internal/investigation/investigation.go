@@ -225,7 +225,22 @@ type Query struct {
 	IncidentID uuid.UUID
 }
 
+// Summary is the compact list representation; details contain the full Conclusion.
+type Summary struct {
+	ID               uuid.UUID        `json:"id"`
+	IncidentID       uuid.UUID        `json:"incidentId,omitzero"`
+	ConversationID   uuid.UUID        `json:"conversationId,omitzero"`
+	Subject          string           `json:"subject"`
+	Status           string           `json:"status"`
+	WindowFrom       time.Time        `json:"windowFrom"`
+	WindowUntil      time.Time        `json:"windowUntil"`
+	ConclusionStatus ConclusionStatus `json:"conclusionStatus,omitempty"`
+	Summary          string           `json:"summary,omitempty"`
+	CreatedAt        time.Time        `json:"createdAt"`
+	ConcludedAt      time.Time        `json:"concludedAt,omitzero"`
+}
+
 type List struct {
-	Investigations []Investigation
+	Investigations []Summary
 	Next           string
 }

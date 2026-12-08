@@ -240,11 +240,7 @@ func (h Handlers) list(writer http.ResponseWriter, request *http.Request) {
 		h.fail(writer, request, err)
 		return
 	}
-	views := make([]investigationView, 0, len(listed.Investigations))
-	for _, found := range listed.Investigations {
-		views = append(views, investigationViewOf(found))
-	}
-	writeJSON(writer, http.StatusOK, listing.NewPage(views, listed.Next, nil))
+	writeJSON(writer, http.StatusOK, listing.NewPage(listed.Investigations, listed.Next, nil))
 }
 
 func (h Handlers) read(writer http.ResponseWriter, request *http.Request) {
