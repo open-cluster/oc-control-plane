@@ -52,7 +52,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: bootstrapLocalAdmin
       summary: Create initial account
-      description: Create the first Organization and Admin account and start a session. Send the configured public Origin.
+      description: Create the first Organization and Admin account and sign in. Available only before initialization.
       tags:
         - Authentication
       requestBody:
@@ -127,7 +127,7 @@ paths:
           $ref: '#/components/responses/RateLimited'
       operationId: signInLocal
       summary: Sign in
-      description: Sign in with your email and password. Use the returned session cookie for subsequent requests.
+      description: Sign in with your email and password. The session cookie authenticates subsequent requests.
       tags:
         - Authentication
       requestBody:
@@ -209,7 +209,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: signOut
       summary: Sign out
-      description: Delete the current User's session and clear its cookie. Absent or expired cookies are cleared idempotently. Origin protection remains required; storage failure returns 503 without claiming sign-out succeeded.
+      description: End the current session and clear its cookie. Safe to repeat; storage failures return 503.
       tags:
         - Sessions
   /api/v1/session/refresh:
@@ -873,7 +873,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listInvestigations
       summary: List investigations
-      description: Returns investigation summaries. Open an investigation to read its full report and evidence.
+      description: List investigation summaries. Use the detail endpoint for the full report and evidence.
       tags:
         - Investigations
       parameters:
@@ -1133,7 +1133,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listConversationMessages
       summary: List conversation messages
-      description: List visible Messages in sequence order. Use the returned cursor with the same Conversation.
+      description: List visible messages in ascending sequence order. Reuse the cursor with the same conversation.
       tags:
         - Conversations
       parameters:
@@ -1746,19 +1746,19 @@ components:
     NoContent:
       description: The operation completed and has no response body.
     BootstrapCreated:
-      description: First administrator account created and session cookie issued.
+      description: Account created and session cookie issued. No response body.
       headers:
         Set-Cookie:
           schema:
             type: string
     SignIn:
-      description: Sign-in succeeded and the session cookie was issued.
+      description: Session cookie issued. No response body.
       headers:
         Set-Cookie:
           schema:
             type: string
     SignOut:
-      description: The idempotent sign-out operation completed and the browser cookie was cleared.
+      description: Session ended and cookie cleared. No response body.
       headers:
         Set-Cookie:
           schema:
