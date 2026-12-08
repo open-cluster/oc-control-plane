@@ -74,7 +74,7 @@ func TestExistingPasswordCanBeRehashedOutsideNewLengthPolicy(t *testing.T) {
 		if validateNewPassword(password) == nil {
 			t.Fatal("fixture must be outside the new password policy")
 		}
-		encoded, err := newPasswordHash(password)
+		encoded, err := hashPassword(password)
 		if err != nil {
 			t.Fatal(err)
 		}

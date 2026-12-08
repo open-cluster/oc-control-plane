@@ -81,9 +81,13 @@ func (h Handlers) bootstrapLocalAdmin(writer http.ResponseWriter, request *http.
 		writeJSON(writer, http.StatusTooManyRequests, errorView{Error: "password check capacity reached"})
 		return
 	}
+	if err := validateNewPassword(body.Password); err != nil {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
+		return
+	}
 	encoded, err := hashPassword(body.Password)
 	if err != nil {
-		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
+		h.fail(writer, request, err)
 		return
 	}
 
@@ -145,7 +149,7 @@ func (h Handlers) localSignIn(writer http.ResponseWriter, request *http.Request)
 		return
 	}
 	if rehash {
-		replacement, hashErr := newPasswordHash(body.Password)
+		replacement, hashErr := hashPassword(body.Password)
 		if hashErr != nil {
 			h.fail(writer, request, hashErr)
 			return
@@ -196,9 +200,13 @@ func (h Handlers) createMember(writer http.ResponseWriter, request *http.Request
 			errorView{Error: "role must be admin, editor, or viewer"})
 		return
 	}
+	if err := validateNewPassword(body.Password); err != nil {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
+		return
+	}
 	encoded, err := hashPassword(body.Password)
 	if err != nil {
-		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
+		h.fail(writer, request, err)
 		return
 	}
 	ctx, cancel := contextWithTimeout(request, signInTimeout)
@@ -245,14 +253,6 @@ func validateNewPassword(password string) error {
 }
 
 func hashPassword(password string) (string, error) {
-	if err := validateNewPassword(password); err != nil {
-		return "", err
-	}
-	return newPasswordHash(password)
-}
-
-// Rehashing a verified existing credential does not apply new-password rules.
-func newPasswordHash(password string) (string, error) {
 	salt := make([]byte, passwordSaltBytes)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("minting a password salt: %w", err)
@@ -367,7 +367,7 @@ func (h Handlers) changeLocalPassword(writer http.ResponseWriter, request *http.
 		writeJSON(writer, http.StatusForbidden, errorView{Error: "local password change refused"})
 		return
 	}
-	replacement, err := newPasswordHash(body.NewPassword)
+	replacement, err := hashPassword(body.NewPassword)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -395,7 +395,7 @@ func RecoverLocalPassword(ctx context.Context, database *storage.Database, user 
 	if err := validateNewPassword(string(password)); err != nil {
 		return err
 	}
-	encoded, err := newPasswordHash(string(password))
+	encoded, err := hashPassword(string(password))
 	if err != nil {
 		return errors.New("cannot prepare recovery password")
 	}
