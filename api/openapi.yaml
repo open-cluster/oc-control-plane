@@ -110,8 +110,8 @@ paths:
               additionalProperties: false
               required: [currentPassword, newPassword]
               properties:
-                currentPassword: { type: string, minLength: 1, maxLength: 1024, writeOnly: true, description: "Your existing password (up to 1,024 UTF-8 bytes)." }
-                newPassword: { type: string, minLength: 1, maxLength: 1024, writeOnly: true, description: "Choose a unique password or passphrase (12–1,024 UTF-8 bytes)." }
+                currentPassword: { type: string, format: password, minLength: 1, writeOnly: true, description: Your current password. }
+                newPassword: { type: string, format: password, minLength: 12, maxLength: 64, writeOnly: true, description: Choose a unique password or passphrase. }
       responses:
         "204": { description: Password changed and all User sessions deleted. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -132,7 +132,7 @@ paths:
             schema: { $ref: "#/components/schemas/LocalSignInRequest" }
         required: true
       responses:
-        "200": { $ref: "#/components/responses/SignIn" }
+        "204": { $ref: "#/components/responses/SignIn" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -178,7 +178,7 @@ paths:
       description: Delete the current User's session and clear its cookie. Absent or expired cookies are cleared idempotently. Origin protection remains required; storage failure returns 503 without claiming sign-out succeeded.
       tags: [Sessions]
       responses:
-        "200": { $ref: "#/components/responses/SignOut" }
+        "204": { $ref: "#/components/responses/SignOut" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/Unavailable" }
   /api/v1/session/refresh:
@@ -595,6 +595,7 @@ paths:
       <<: *privileged-read
       operationId: listInvestigations
       summary: List investigations
+      description: Returns investigation summaries. Open an investigation to read its full report and evidence.
       tags: [Investigations]
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
@@ -1123,23 +1124,14 @@ components:
       description: First administrator account created and session cookie issued.
       headers:
         Set-Cookie: { schema: { type: string } }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/BootstrapResult" }
     SignIn:
       description: Sign-in succeeded and the session cookie was issued.
       headers:
         Set-Cookie: { schema: { type: string } }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/SignInResult" }
     SignOut:
       description: The idempotent sign-out operation completed and the browser cookie was cleared.
       headers:
         Set-Cookie: { schema: { type: string } }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/SignOut" }
     Session:
       description: Current session facts.
       content:
@@ -1252,7 +1244,7 @@ components:
         organizationName: { type: string, minLength: 1, maxLength: 256, example: Platform Team }
         email: { type: string, format: email, maxLength: 254, example: operator@example.invalid }
         displayName: { type: string, minLength: 1, maxLength: 256, example: On-call Operator }
-        password: { type: string, format: password, minLength: 1, maxLength: 1024, writeOnly: true, description: "Choose a unique password or passphrase (12–1,024 UTF-8 bytes)." }
+        password: { type: string, format: password, minLength: 12, maxLength: 64, writeOnly: true, description: "Choose a unique password or passphrase." }
     LocalSignInRequest:
       type: object
       additionalProperties: false
@@ -1283,21 +1275,6 @@ components:
       properties:
         user: { $ref: "#/components/schemas/SessionUser" }
         organization: { $ref: "#/components/schemas/SessionOrganization" }
-    SignOut:
-      type: object
-      additionalProperties: false
-      required: [signedOut]
-      properties: { signedOut: { type: boolean } }
-    BootstrapResult:
-      type: object
-      additionalProperties: false
-      required: [bootstrapped]
-      properties: { bootstrapped: { type: boolean, const: true } }
-    SignInResult:
-      type: object
-      additionalProperties: false
-      required: [signedIn]
-      properties: { signedIn: { type: boolean, const: true } }
     Member:
       type: object
       additionalProperties: false
@@ -1347,7 +1324,7 @@ components:
       properties:
         email: { type: string, format: email, maxLength: 254 }
         displayName: { type: string, minLength: 1, maxLength: 256 }
-        password: { type: string, format: password, minLength: 1, maxLength: 1024, writeOnly: true, description: "Choose a unique password or passphrase (12–1,024 UTF-8 bytes)." }
+        password: { type: string, format: password, minLength: 12, maxLength: 64, writeOnly: true, description: "Choose a unique password or passphrase." }
         role: { type: string, enum: [admin, editor, viewer] }
     UpdateMemberRequest:
       type: object
@@ -1728,13 +1705,29 @@ components:
         usage: { type: object, additionalProperties: false, required: [inputTokens, outputTokens], properties: { inputTokens: { type: integer, format: int64, minimum: 0 }, outputTokens: { type: integer, format: int64, minimum: 0 } } }
         createdAt: { $ref: "#/components/schemas/Timestamp" }
         concludedAt: { $ref: "#/components/schemas/Timestamp" }
+    InvestigationSummary:
+      type: object
+      additionalProperties: false
+      required: [id, subject, status, windowFrom, windowUntil, createdAt]
+      properties:
+        id: { $ref: "#/components/schemas/UUID" }
+        incidentId: { $ref: "#/components/schemas/UUID" }
+        conversationId: { $ref: "#/components/schemas/UUID" }
+        subject: { type: string, minLength: 1, maxLength: 1024 }
+        status: { type: string, enum: [queued, running, concluded, failed, cancelled] }
+        windowFrom: { $ref: "#/components/schemas/Timestamp" }
+        windowUntil: { $ref: "#/components/schemas/Timestamp" }
+        conclusionStatus: { type: string, enum: [verified_cause, supported_explanation, inconclusive, answer_only] }
+        summary: { type: string, minLength: 1, maxLength: 4096 }
+        createdAt: { $ref: "#/components/schemas/Timestamp" }
+        concludedAt: { $ref: "#/components/schemas/Timestamp" }
     InvestigationList:
       type: object
       additionalProperties: false
       required: [items, next, total]
       properties:
         <<: *page-metadata
-        items: { type: array, items: { $ref: "#/components/schemas/Investigation" } }
+        items: { type: array, items: { $ref: "#/components/schemas/InvestigationSummary" } }
     ToolRun:
       type: object
       additionalProperties: false

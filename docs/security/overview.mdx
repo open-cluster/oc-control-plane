@@ -34,9 +34,8 @@ not send an invitation or let the recipient choose a password through an
 invitation link. Provide initial credentials securely and ask the User to
 change their password after signing in.
 
-Choose a long, unique password or passphrase. Password managers are supported.
-New passwords must be 12–1,024 UTF-8 bytes. Sign in with your existing password.
-The API reference describes the input limits.
+Use a unique password or passphrase of 12–64 characters when creating or changing
+a password. Password managers are supported. Sign in with your existing password.
 
 A User changes their own local password with `PUT /api/v1/auth/local/password`,
 sending `currentPassword` and `newPassword`. Success revokes all their

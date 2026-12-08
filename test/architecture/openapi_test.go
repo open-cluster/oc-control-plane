@@ -598,7 +598,7 @@ func successStatus(key string) string {
 	if strings.Contains(key, "bootstrap") {
 		return "201"
 	}
-	return "200"
+	return "204"
 }
 
 type operationEntry struct {
