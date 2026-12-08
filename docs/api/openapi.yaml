@@ -52,8 +52,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: bootstrapLocalAdmin
       summary: Create initial account
-      description: |
-        Create the first Organization and its Admin account. Send the configured public Origin. The response sets the session cookie. Use it to call Get session for your Organization and role. Once the initial account exists, use Sign in.
+      description: Create the first Organization and Admin account and start a session. Send the configured public Origin.
       tags:
         - Authentication
       requestBody:
@@ -84,8 +83,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: changeLocalPassword
       summary: Change local password
-      description: |
-        Change the password for your local account. Send the current session cookie and configured public Origin. A successful change clears the cookie and ends all sessions for your account. Sign in again with the new password.
+      description: Change your local password and sign out of all sessions.
       tags:
         - Authentication
       requestBody:
@@ -128,8 +126,7 @@ paths:
           $ref: '#/components/responses/RateLimited'
       operationId: signInLocal
       summary: Sign in
-      description: |
-        Sign in with your email and password. The response sets the Secure, HttpOnly session cookie. Keep it in the browser or a cookie jar and send it on subsequent requests. Call Get session to read your current Organization and role. HTTP 403 means sign-in was refused.
+      description: Sign in with your email and password. Use the returned session cookie for subsequent requests.
       tags:
         - Authentication
       requestBody:
@@ -193,8 +190,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: getSession
       summary: Get session
-      description: |
-        Send your session cookie to get your account, Organization and role. If the API returns HTTP 401, sign in again.
+      description: Return your account, Organization, and role for the current session.
       tags:
         - Sessions
     delete:
@@ -289,8 +285,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: createLocalUser
       summary: Create local user
-      description: |
-        Create a local account and assign a role in your Organization. The caller supplies the initial password. The new member can sign in with that email and password.
+      description: Create a local account and assign its initial password and role.
       tags:
         - Members
       requestBody:
@@ -967,8 +962,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getToolRunObservationByID
       summary: Inspect one retained Tool observation
-      description: |
-        Use the Tool Run UUID from an authorized Investigation citation or execution snapshot. Editors and Admins can read available observations for Investigations and web Conversations in their Organization. The response identifies the owning Investigation, or the Chat execution and Conversation, and contains bounded prepared text and Integration display information. A null observation means the text is unavailable. An empty string means empty text was retained. Successful preparation does not prove remote provider delivery. Slack Chat observations are private to their source. Conversation and Investigation snapshots expose Tool Run metadata separately.
+      description: Read retained Investigation or web Chat evidence by Tool Run UUID. Requires Editor or Admin access in the same Organization. Slack Chat evidence is excluded.
       tags:
         - Investigations
   /api/v1/investigations/{investigation}/cancel:
@@ -1137,8 +1131,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listConversationMessages
       summary: List conversation messages
-      description: |
-        Read visible Messages in this Conversation in ascending sequence order. Pass the returned cursor to the same Conversation to continue. To inspect a cited Tool result, use its Tool Run UUID with Inspect one retained Tool observation.
+      description: List visible Messages in sequence order. Use the returned cursor with the same Conversation.
       tags:
         - Conversations
       parameters:
@@ -1289,7 +1282,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getPostmortem
       summary: Get postmortem
-      description: Read the saved Postmortem for the Incident. A configured model is only required for drafting and regeneration.
+      description: Read the Incident's saved Postmortem, even without a configured model.
       tags:
         - Postmortems
     post:
@@ -1313,8 +1306,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: generatePostmortem
       summary: Generate postmortem
-      description: |
-        Create a draft for a resolved Incident using the configured model and authorized evidence. You can supply known impact, resolution and response notes. The response contains the saved draft. If a Postmortem already exists, use Regenerate postmortem.
+      description: Save a draft for a resolved Incident using authorized evidence and the configured model.
       tags:
         - Postmortems
       requestBody:
@@ -1370,8 +1362,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: regeneratePostmortem
       summary: Regenerate postmortem
-      description: |
-        Regenerate a saved Postmortem for a resolved Incident using the configured model. Previous corrections carry forward unless you supply replacements for those fields. The response is a new draft revision. A failed regeneration leaves the saved report intact. A historical report that cannot safely carry forward edits returns HTTP 409 and remains available to read.
+      description: Create a new draft revision and preserve prior corrections. A failed regeneration leaves the saved report intact.
       tags:
         - Postmortems
       requestBody:
@@ -2101,7 +2092,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     PostmortemGenerationUnavailable:
-      description: Postmortem generation is unavailable. Check that the deployment has a configured model.
+      description: Postmortem generation requires a configured model.
       content:
         application/json:
           schema:
