@@ -1268,7 +1268,7 @@ func TestAgentCoordinatorKeepsLeaseDuringToolCleanup(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 	defer stop()
 	chat := openConversation(t, db, org, "Lease during cleanup")
-	work, err := db.AdmitAgentChat(ctx, ownerOf(t, org), org, chat.ID, uuid.New(), conversation.NewMessage{Text: "read status"})
+	work, err := db.AdmitAgentChat(ctx, executionOwner(t, db, org), org, chat.ID, uuid.New(), conversation.NewMessage{Text: "read status"})
 	if err != nil {
 		t.Fatal(err)
 	}
