@@ -52,7 +52,7 @@ func TestInterruptedChatHistoryRechecksHistoricalAuthors(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE app_user SET disabled_at = now() WHERE user_id = $1`, disabled.UserID()); err != nil {
 		t.Fatal(err)
 	}
-	input, err := db.AgentChatInput(ctx, org, start(owner, "current input"))
+	input, err := db.AgentChatInput(ctx, org, start(owner, "current input"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

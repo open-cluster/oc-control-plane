@@ -140,7 +140,7 @@ func TestSlackChatRestoresNativeContextAndRechecksInstallation(t *testing.T) {
 	if err := database.DisconnectIntegration(ctx, ownerOf(t, org), org, integration.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.AgentChatInput(ctx, org, followUp); !errors.Is(err, storage.ErrAgentToolRunUnavailable) {
+	if _, err := database.AgentChatInput(ctx, org, followUp, 0); !errors.Is(err, storage.ErrAgentToolRunUnavailable) {
 		t.Fatalf("revoked Slack installation could read Chat input: %v", err)
 	}
 	if _, _, err := database.AgentToolScope(ctx, org, followUp); !errors.Is(err, storage.ErrAgentToolRunUnavailable) {
@@ -843,6 +843,117 @@ func TestCompactedConversationSurvivesProcessRestart(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT text FROM conversation_message
 		WHERE org_id = $1 AND conversation_id = $2 AND sequence = 1`, org, chat.ID).Scan(&visible); err != nil || visible != input {
 		t.Fatalf("compaction changed the visible Message: %v", err)
+	}
+}
+
+func TestLongInterruptedChatSurvivesCompactionAndRestart(t *testing.T) {
+	db, org, _ := twoOrganizationsInOneDatabase(t)
+	pool, err := poolForTest(db, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	owner := executionOwner(t, db, org)
+	chat := openConversation(t, db, org, "Long interrupted Chat")
+	admit := func(text string) storage.AgentExecution {
+		t.Helper()
+		work, err := db.AdmitAgentChat(ctx, owner, org, chat.ID, uuid.New(), conversation.NewMessage{Text: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return work
+	}
+	const padding = "diagnostic context "
+	markers := make([]string, 34)
+	for i := range markers {
+		markers[i] = fmt.Sprintf("accepted-gap-%02d", i)
+		queued := admit(markers[i] + " " + strings.Repeat(padding, 200))
+		claim, err := db.ClaimAgentExecution(ctx, org, queued.ID, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.FinishAgentExecution(ctx, org, claim, execution.Failed, "", nil, investigation.Usage{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := admit("Continue using all the accepted instructions.")
+	var generations atomic.Int32
+	var compactions atomic.Int32
+	firstRequest := make(chan int32, 1)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if bytes.Count(body, []byte(padding)) > 950 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"maximum context length exceeded","code":"context_length_exceeded"}}`)
+			return
+		}
+		if bytes.Contains(body, []byte("generate_structured_output")) {
+			compactions.Add(1)
+			var present []string
+			for _, marker := range markers {
+				if bytes.Contains(body, []byte(marker)) {
+					present = append(present, marker)
+				}
+			}
+			arguments, err := json.Marshal(map[string]string{
+				"task_overview":         strings.Join(present, " "),
+				"current_state":         "",
+				"important_discoveries": "",
+				"next_steps":            "",
+				"context_to_preserve":   "",
+			})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"compact","type":"function","function":{"name":"generate_structured_output","arguments":%s}}]},"finish_reason":"tool_calls"}]}`, strconv.Quote(string(arguments)))
+			return
+		}
+		for _, marker := range markers {
+			if !bytes.Contains(body, []byte(marker)) {
+				t.Errorf("final model context lost %s", marker)
+			}
+		}
+		if generations.Add(1) == 1 {
+			firstRequest <- compactions.Load()
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeAgentAnswer(w, "Instructions retained.")
+	}))
+	t.Cleanup(provider.Close)
+	path := filepath.Join(t.TempDir(), "long-chat-recovery.json")
+	data, err := json.Marshal(struct {
+		DSN, Provider string
+		ContextSize   int
+	}{DSN: pool.Config().ConnString(), Provider: provider.URL, ContextSize: 2048})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop := startAgentRecoveryProcess(t, path)
+	var before int32
+	select {
+	case before = <-firstRequest:
+	case <-ctx.Done():
+		t.Fatal("the reconciled reply did not reach the provider")
+	}
+	stop()
+	expireAgentClaim(t, pool, org, next.ID)
+	startAgentRecoveryProcess(t, path)
+	awaitAgentResult(t, ctx, pool, org, next.ID, "Instructions retained.", &generations, 2)
+	if before == 0 || compactions.Load() != before {
+		t.Fatal("recovery did not reuse the native checkpoint containing compacted Chat history")
 	}
 }
 

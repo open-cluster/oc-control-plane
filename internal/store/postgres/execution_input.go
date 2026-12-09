@@ -456,8 +456,9 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 }
 
 type ChatInput struct {
-	Text        string
-	Interrupted []InterruptedChatInput
+	Text         string
+	Interrupted  []InterruptedChatInput
+	NextSequence int64
 }
 
 type InterruptedChatInput struct {
@@ -465,7 +466,8 @@ type InterruptedChatInput struct {
 	Status execution.Status
 }
 
-func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim AgentExecution) (ChatInput, error) {
+func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim AgentExecution, after int64) (ChatInput, error) {
+	const pageSize = 32
 	var input ChatInput
 	err := p.withAgentLease(ctx, org, claim, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
@@ -499,9 +501,14 @@ func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim Agen
 			ConversationID:  claim.ConversationID,
 			MessageSequence: claim.MessageSequence,
 			UserRole:        int16(conversation.RoleUser),
+			AfterSequence:   after,
+			PageSize:        pageSize,
 		})
 		if err != nil {
 			return err
+		}
+		if len(rows) == pageSize {
+			input.NextSequence = rows[len(rows)-1].Sequence
 		}
 		for _, row := range rows {
 			allowed := authz.Role(row.AuthorRole).Grants(authz.ConversationWrite)

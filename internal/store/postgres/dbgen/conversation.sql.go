@@ -257,7 +257,7 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 }
 
 const interruptedConversationInputs = `-- name: InterruptedConversationInputs :many
-SELECT m.text, e.status, m.provider_message_id,
+SELECT m.sequence, m.text, e.status, m.provider_message_id,
        coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
   FROM agent_execution e
   JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
@@ -269,13 +269,14 @@ SELECT m.text, e.status, m.provider_message_id,
    AND m.role = $3
    AND e.status IN ('failed', 'cancelled')
    AND m.sequence < $4
-   AND m.sequence > coalesce((
+   AND m.sequence > greatest($5::bigint, coalesce((
        SELECT latest.message_sequence FROM agent_execution latest
         WHERE latest.org_id = $1 AND latest.conversation_id = $2
           AND latest.status = 'completed' AND latest.message_sequence < $4
         ORDER BY latest.message_sequence DESC LIMIT 1
-   ), 0)
+   ), 0))
  ORDER BY m.sequence
+ LIMIT $6
 `
 
 type InterruptedConversationInputsParams struct {
@@ -283,9 +284,12 @@ type InterruptedConversationInputsParams struct {
 	ConversationID  uuid.UUID
 	UserRole        int16
 	MessageSequence int64
+	AfterSequence   int64
+	PageSize        int32
 }
 
 type InterruptedConversationInputsRow struct {
+	Sequence          int64
 	Text              string
 	Status            string
 	ProviderMessageID string
@@ -298,6 +302,8 @@ func (q *Queries) InterruptedConversationInputs(ctx context.Context, arg Interru
 		arg.ConversationID,
 		arg.UserRole,
 		arg.MessageSequence,
+		arg.AfterSequence,
+		arg.PageSize,
 	)
 	if err != nil {
 		return nil, err
@@ -307,6 +313,7 @@ func (q *Queries) InterruptedConversationInputs(ctx context.Context, arg Interru
 	for rows.Next() {
 		var i InterruptedConversationInputsRow
 		if err := rows.Scan(
+			&i.Sequence,
 			&i.Text,
 			&i.Status,
 			&i.ProviderMessageID,
