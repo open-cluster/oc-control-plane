@@ -10,7 +10,9 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID, claim storage.AgentExecution, runtime *agent.UnifiedAgent) (string, error) {
+func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
+	claim storage.AgentExecution, runtime *agent.UnifiedAgent,
+) (string, error) {
 	input, err := db.AgentChatInput(ctx, org, claim)
 	if err != nil {
 		return "", err
