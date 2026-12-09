@@ -44,3 +44,13 @@ func chatTitleWorker(db *storage.Database, chatModel model.ChatModel, modelSecre
 		return nil
 	})
 }
+
+func postmortemGenerationWorker(db *storage.Database, chatModel model.ChatModel, modelSecret string) river.Worker[storage.PostmortemGenerationJob] {
+	generate := agent.PostmortemDraft(chatModel, modelSecret)
+	return river.WorkFunc(func(ctx context.Context, job *river.Job[storage.PostmortemGenerationJob]) error {
+		if err := db.RunPostmortemGeneration(ctx, job.Args.OrgID, job, generate); err != nil {
+			return errors.New("could not process postmortem generation")
+		}
+		return nil
+	})
+}
