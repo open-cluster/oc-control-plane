@@ -88,6 +88,8 @@ Chat and Investigations run on AgentScope, which handles model calls, Tool sched
 and context management. PostgreSQL stores checkpoints and fences Tool authorization,
 evidence recording, and result acceptance. Slack reply delivery retries are tied to the
 Chat execution. Web and Slack admit ordinary questions as Chat.
+River runs session cleanup, audit retention, and change retention through the same
+PostgreSQL pool. The migration command installs both schemas before startup.
 After the investigative reply completes, AgentScope makes a separate structured report request.
 OpenCluster validates the Conclusion and commits it with the Investigation execution outcome.
 Chat commits the assistant Message and Conversation checkpoint together.

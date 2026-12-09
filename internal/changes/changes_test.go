@@ -74,7 +74,9 @@ func TestPruner_StopsWhenABatchComesBackShort(t *testing.T) {
 		Days:      90,
 		Now:       func() time.Time { return time.Date(2026, 8, 5, 3, 40, 0, 0, time.UTC) },
 	}
-	pruner.Sweep(context.Background())
+	if err := pruner.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	if retention.calls != 2 {
 		t.Fatalf("a short batch is the backlog gone; got %d calls", retention.calls)
@@ -89,7 +91,9 @@ func TestPruner_StopsWhenABatchComesBackShort(t *testing.T) {
 func TestPruner_AFailedSweepStopsRatherThanRetryingForever(t *testing.T) {
 	retention := &fakeRetention{err: errors.New("database unreachable")}
 	pruner := Pruner{Retention: retention, Logger: slog.Default(), Days: 90}
-	pruner.Sweep(context.Background())
+	if err := pruner.Sweep(context.Background()); err == nil {
+		t.Fatal("a failed retention batch must fail the sweep")
+	}
 	if retention.calls != 1 {
 		t.Fatalf("a failed batch must end the sweep, got %d calls", retention.calls)
 	}
