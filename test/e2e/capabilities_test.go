@@ -184,8 +184,8 @@ func TestProof_ThePreviousContainerIsWhatExplainsTheFailure(t *testing.T) {
 	if logs.GetOutcome() != relayv1.KubernetesLogsOutcome_KUBERNETES_LOGS_OUTCOME_SUCCESS {
 		t.Fatalf("the previous-container read reported %v, want SUCCESS", logs.GetOutcome())
 	}
-	if !containsMarker(logs.GetLines(), dyingMarker) {
-		t.Fatalf("the dead container's last words did not arrive: %+v", logs.GetLines())
+	if !containsMarker(logs.GetLines(), dyingMarker) || containsMarker(logs.GetLines(), restartedMarker) {
+		t.Fatalf("the log read did not return only the predecessor's output: %+v", logs.GetLines())
 	}
 }
 
