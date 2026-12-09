@@ -23,6 +23,7 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 
 	// Observe between replies so the next recovery checkpoint records the
 	// reconciled Messages with the new reply's input and recovery state.
+	// Each interrupted turn contributes its original input and a separate outcome marker.
 	history := make([]*message.Msg, 0, 2*len(input.Interrupted))
 	for _, previous := range input.Interrupted {
 		history = append(history,

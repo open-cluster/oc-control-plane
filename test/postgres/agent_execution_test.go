@@ -110,6 +110,9 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 		WHERE org_id = $1 AND user_id = $2`, org, principal.UserID()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := database.AgentChatInput(ctx, org, recovered); !errors.Is(err, authz.ErrNotAMember) {
+		t.Fatalf("reading Chat input after author lost permission = %v", err)
+	}
 	if err := database.SaveChatDraft(ctx, org, recovered, "Unauthorized text"); !errors.Is(err, authz.ErrNotAMember) {
 		t.Fatalf("draft write after author lost permission = %v", err)
 	}
