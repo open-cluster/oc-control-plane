@@ -256,6 +256,72 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 	return i, err
 }
 
+const interruptedConversationInputs = `-- name: InterruptedConversationInputs :many
+SELECT m.text, e.status, m.provider_message_id,
+       coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
+  FROM agent_execution e
+  JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
+                             AND m.sequence = e.message_sequence
+  LEFT JOIN organization_membership membership ON membership.org_id = m.org_id
+                                               AND membership.user_id::text = m.author_id
+  LEFT JOIN app_user person ON person.user_id = membership.user_id
+ WHERE m.org_id = $1 AND m.conversation_id = $2
+   AND m.role = $3
+   AND e.status IN ('failed', 'cancelled')
+   AND m.sequence < $4
+   AND m.sequence > coalesce((
+       SELECT latest.message_sequence FROM agent_execution latest
+        WHERE latest.org_id = $1 AND latest.conversation_id = $2
+          AND latest.status = 'completed' AND latest.message_sequence < $4
+        ORDER BY latest.message_sequence DESC LIMIT 1
+   ), 0)
+ ORDER BY m.sequence
+`
+
+type InterruptedConversationInputsParams struct {
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	UserRole        int16
+	MessageSequence int64
+}
+
+type InterruptedConversationInputsRow struct {
+	Text              string
+	Status            string
+	ProviderMessageID string
+	AuthorRole        string
+}
+
+func (q *Queries) InterruptedConversationInputs(ctx context.Context, arg InterruptedConversationInputsParams) ([]InterruptedConversationInputsRow, error) {
+	rows, err := q.db.Query(ctx, interruptedConversationInputs,
+		arg.OrgID,
+		arg.ConversationID,
+		arg.UserRole,
+		arg.MessageSequence,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InterruptedConversationInputsRow
+	for rows.Next() {
+		var i InterruptedConversationInputsRow
+		if err := rows.Scan(
+			&i.Text,
+			&i.Status,
+			&i.ProviderMessageID,
+			&i.AuthorRole,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRevocableConversationExecutions = `-- name: ListRevocableConversationExecutions :many
 SELECT execution_id
 FROM agent_execution

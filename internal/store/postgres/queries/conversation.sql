@@ -148,6 +148,27 @@ SELECT m.text, m.author_id, c.source, CASE WHEN i.incident_id IS NULL OR c.sourc
   LEFT JOIN incident i ON i.org_id = c.org_id AND i.incident_id = c.incident_id
  WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id) AND m.sequence = sqlc.arg(message_sequence);
 
+-- name: InterruptedConversationInputs :many
+SELECT m.text, e.status, m.provider_message_id,
+       coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
+  FROM agent_execution e
+  JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
+                             AND m.sequence = e.message_sequence
+  LEFT JOIN organization_membership membership ON membership.org_id = m.org_id
+                                               AND membership.user_id::text = m.author_id
+  LEFT JOIN app_user person ON person.user_id = membership.user_id
+ WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id)
+   AND m.role = sqlc.arg(user_role)
+   AND e.status IN ('failed', 'cancelled')
+   AND m.sequence < sqlc.arg(message_sequence)
+   AND m.sequence > coalesce((
+       SELECT latest.message_sequence FROM agent_execution latest
+        WHERE latest.org_id = sqlc.arg(org_id) AND latest.conversation_id = sqlc.arg(conversation_id)
+          AND latest.status = 'completed' AND latest.message_sequence < sqlc.arg(message_sequence)
+        ORDER BY latest.message_sequence DESC LIMIT 1
+   ), 0)
+ ORDER BY m.sequence;
+
 -- name: ChatExecutionReplyWindow :one
 SELECT window_from, window_until
 FROM conversation_message

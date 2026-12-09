@@ -185,7 +185,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		case execution.InvestigationID != uuid.Nil:
 			input, inputErr = db.AgentInvestigationInput(runCtx, org, execution)
 		default:
-			input, inputErr = db.AgentChatInput(runCtx, org, execution)
+			input, inputErr = prepareChatInput(runCtx, db, org, execution, runtime)
 		}
 		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) {
 			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
