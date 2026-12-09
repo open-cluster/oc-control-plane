@@ -55,7 +55,7 @@ func TestTokenlessSignupThroughSameOriginProxyIssuesUsableCookie(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.StatusCode != http.StatusCreated || strings.TrimSpace(string(raw)) != `{"bootstrapped":true}` {
+	if created.StatusCode != http.StatusCreated || len(raw) != 0 {
 		t.Fatalf("signup = %d: %s", created.StatusCode, raw)
 	}
 	cookies := created.Cookies()
