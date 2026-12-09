@@ -46,12 +46,12 @@ type ExecutionProfile struct {
 type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (ExecutionProfile, error)
 
 func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare PrepareExecution,
-	logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
+	logger *slog.Logger, modelSecret string,
 ) {
 	for ctx.Err() == nil {
 		org, execution, err := db.ClaimNextAgentExecution(ctx, executionLease)
 		if err == nil {
-			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, suggestTitle, modelSecret)
+			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, modelSecret)
 			if err == nil || errors.Is(err, storage.ErrAgentLeaseLost) {
 				continue
 			}
@@ -74,7 +74,7 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 }
 
 func runClaimedExecution(processCtx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
-	prepare PrepareExecution, logger *slog.Logger, suggestTitle func(uuid.UUID, uuid.UUID), modelSecret string,
+	prepare PrepareExecution, logger *slog.Logger, modelSecret string,
 ) error {
 	ctx, revoke := context.WithCancelCause(processCtx)
 	monitored := make(chan struct{})
@@ -125,8 +125,10 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
 
-	if !recovering && execution.ConversationID != uuid.Nil && execution.MessageSequence == 1 && suggestTitle != nil {
-		suggestTitle(org, execution.ConversationID)
+	if !recovering && execution.MessageSequence == 1 {
+		titleCtx, cancel := context.WithTimeout(runCtx, time.Second)
+		_ = db.ScheduleChatTitle(titleCtx, org, execution.ConversationID)
+		cancel()
 	}
 	profile, err := prepare(runCtx, org, execution)
 	if err != nil {

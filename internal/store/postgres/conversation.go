@@ -264,6 +264,31 @@ func (p *Database) PrepareChatTitle(ctx context.Context, org, id uuid.UUID) (str
 		if err != nil {
 			return err
 		}
+		if input.Title == conversation.FallbackTitle(input.Text) {
+			text = input.Text
+		}
+		return nil
+	})
+	return text, err
+}
+
+func (p *Database) ScheduleChatTitle(ctx context.Context, org, id uuid.UUID) error {
+	if p.river == nil {
+		return nil
+	}
+	pool, err := p.poolAfterOrganizationValidation(org)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		input, err := lockChatTitle(ctx, queries, org, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		fallback := conversation.FallbackTitle(input.Text)
 		if input.Title == "" {
 			if err := queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{
@@ -277,13 +302,9 @@ func (p *Database) PrepareChatTitle(ctx context.Context, org, id uuid.UUID) (str
 		} else if input.Title != fallback {
 			return nil
 		}
-		text = input.Text
-		return nil
+		_, err = p.river.InsertTx(ctx, tx, ChatTitleJob{OrgID: org, ConversationID: id}, nil)
+		return err
 	})
-	if err != nil {
-		return "", err
-	}
-	return text, nil
 }
 
 func (p *Database) SetAutomaticChatTitle(ctx context.Context, org, id uuid.UUID, fallback, title string) error {

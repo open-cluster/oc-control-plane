@@ -20,6 +20,24 @@ func serve(ctx context.Context, process assembled) error {
 	if err != nil {
 		return err
 	}
+	jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelJobs()
+	stopStartupCancel := context.AfterFunc(ctx, cancelJobs)
+	stopJobs, err := jobs.Start(jobCtx, process.database, logger, defaultChangeRetentionDays,
+		process.chatModel, cfg.ModelAPIKey, cfg.ExecutionWorkers)
+	stopStartupCancel()
+	if err != nil {
+		return fmt.Errorf("starting background jobs: %w", err)
+	}
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultShutdownTimeout)
+		defer cancel()
+		if err := stopJobs(shutdown); err != nil {
+			logger.Error("background jobs did not drain", slog.String("error", err.Error()))
+			cancelJobs()
+		}
+	}()
+
 	httpServer, err := server.Start(ctx, cfg.HTTPListenAddress, handler)
 	if err != nil {
 		return err
@@ -33,23 +51,6 @@ func serve(ctx context.Context, process assembled) error {
 		return err
 	}
 	defer relays.stop(defaultShutdownTimeout, logger)
-
-	jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelJobs()
-	stopStartupCancel := context.AfterFunc(ctx, cancelJobs)
-	stopMaintenance, err := jobs.StartMaintenance(jobCtx, process.database, logger, defaultChangeRetentionDays)
-	stopStartupCancel()
-	if err != nil {
-		return fmt.Errorf("starting maintenance jobs: %w", err)
-	}
-	defer func() {
-		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultShutdownTimeout)
-		defer cancel()
-		if err := stopMaintenance(shutdown); err != nil {
-			logger.Error("maintenance jobs did not drain", slog.String("error", err.Error()))
-			cancelJobs()
-		}
-	}()
 
 	if process.onListen != nil {
 		process.onListen(httpServer.Addr())

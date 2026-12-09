@@ -14,7 +14,6 @@ func startWorkers(ctx context.Context, group *errgroup.Group, process assembled)
 		workers := agent.Workers{
 			Database:    process.database,
 			Prepare:     process.prepareExecution,
-			Model:       process.chatModel,
 			Logger:      process.logger,
 			Count:       process.config.ExecutionWorkers,
 			Wake:        process.executionWake,
