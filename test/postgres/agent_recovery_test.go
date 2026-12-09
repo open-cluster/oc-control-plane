@@ -925,6 +925,7 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 			defer cancel()
 			chat := openConversation(t, database, org, fault)
 			const firstInput = "attempt failing diagnostic"
+			const nextInput = "next queued question"
 			admit := func(text string) storage.AgentExecution {
 				t.Helper()
 				execution, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, uuid.New(), conversation.NewMessage{Text: text})
@@ -933,7 +934,7 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 				}
 				return execution
 			}
-			first, next := admit(firstInput), admit("next queued question")
+			first, next := admit(firstInput), admit(nextInput)
 			var requests atomic.Int32
 			var forced atomic.Bool
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -944,7 +945,10 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				if !bytes.Contains(body, []byte(firstInput)) {
+				if bytes.Contains(body, []byte(nextInput)) {
+					if bytes.Count(body, []byte(firstInput)) != 1 {
+						t.Error("the queued turn should see the failed turn's user input once")
+					}
 					writeAgentAnswer(w, "next answer")
 					return
 				}
