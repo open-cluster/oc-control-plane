@@ -91,6 +91,7 @@ Chat execution. Web and Slack admit ordinary questions as Chat.
 After the investigative reply completes, AgentScope makes a separate structured report request.
 OpenCluster validates the Conclusion and commits it with the Investigation execution outcome.
 Chat commits the assistant Message and Conversation checkpoint together.
+Later turns retain authorized Messages from cancelled or failed replies and their outcomes.
 A crash before commit can regenerate the report from the completed checkpoint without resuming
 the investigative reply.
 Slack delivery has its own lease and retries updates to the same provider message. When Slack

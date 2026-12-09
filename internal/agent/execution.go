@@ -185,9 +185,10 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		case execution.InvestigationID != uuid.Nil:
 			input, inputErr = db.AgentInvestigationInput(runCtx, org, execution)
 		default:
-			input, inputErr = db.AgentChatInput(runCtx, org, execution)
+			input, inputErr = prepareChatInput(runCtx, db, org, execution, runtime, profile.Model)
 		}
-		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) {
+		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) ||
+			errors.Is(inputErr, errChatHistoryCompaction) {
 			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 		}
 		if inputErr != nil {
@@ -489,6 +490,11 @@ func (r *executionReply) AfterModelCall(_ protocol.LoopState, _ int, err error) 
 func (r *executionReply) OnLoopEnd(error) { close(r.done) }
 
 func (r *executionReply) SaveState(ctx context.Context, session string, state *agent.AgentState) error {
+	// An idle compaction has no active reply to resume. Admission remains
+	// durable in Messages until the next native reply saves its checkpoint.
+	if ctx.Value(chatHistoryCompaction{}) != nil {
+		return nil
+	}
 	// The native inactive flag also covers errors and forced budget summaries.
 	completed := state.ReplyRecovery != nil && !state.ReplyRecovery.Active && r.completed.Load()
 	if state.MiddlewareState == nil && (r.modelIdentity != "" || completed) {

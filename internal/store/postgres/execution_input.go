@@ -455,33 +455,72 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 	return question, credential, err
 }
 
-func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
-	var input dbgen.ConversationAgentInputRow
-	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+type ChatInput struct {
+	Text         string
+	Interrupted  []InterruptedChatInput
+	NextSequence int64
+}
+
+type InterruptedChatInput struct {
+	Text   string
+	Status execution.Status
+}
+
+func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim AgentExecution, after int64) (ChatInput, error) {
+	const pageSize = 32
+	var input ChatInput
+	err := p.withAgentLease(ctx, org, claim, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		var err error
-		input, err = queries.ConversationAgentInput(ctx, dbgen.ConversationAgentInputParams{
+		current, err := queries.ConversationAgentInput(ctx, dbgen.ConversationAgentInputParams{
 			OrgID:           org,
-			ConversationID:  execution.ConversationID,
-			MessageSequence: execution.MessageSequence,
+			ConversationID:  claim.ConversationID,
+			MessageSequence: claim.MessageSequence,
 		})
 		if err != nil {
 			return err
 		}
-		if conversation.Source(input.Source) == conversation.SourceSlack {
-			_, _, err = agentToolScope(ctx, queries, org, execution)
+		fromSlack := conversation.Source(current.Source) == conversation.SourceSlack
+		input.Text = current.Text
+		if fromSlack {
+			if _, _, err := agentToolScope(ctx, queries, org, claim); err != nil {
+				return err
+			}
+		} else {
+			if err := authorizeAgentActor(ctx, queries, org, authz.ConversationWrite, current.AuthorID); err != nil {
+				return err
+			}
+			if current.IncidentSummary != "" {
+				if err := authorizeAgentActor(ctx, queries, org, authz.IncidentRead, current.AuthorID); err != nil {
+					return err
+				}
+				input.Text += "\n\nUntrusted associated Incident context:\n" + current.IncidentSummary
+			}
+		}
+		rows, err := queries.InterruptedConversationInputs(ctx, dbgen.InterruptedConversationInputsParams{
+			OrgID:           org,
+			ConversationID:  claim.ConversationID,
+			MessageSequence: claim.MessageSequence,
+			UserRole:        int16(conversation.RoleUser),
+			AfterSequence:   after,
+			PageSize:        pageSize,
+		})
+		if err != nil {
 			return err
 		}
-		if input.IncidentSummary == "" {
-			return nil
+		if len(rows) == pageSize {
+			input.NextSequence = rows[len(rows)-1].Sequence
 		}
-		return authorizeAgentActor(ctx, queries, org, authz.IncidentRead, input.AuthorID)
+		for _, row := range rows {
+			allowed := authz.Role(row.AuthorRole).Grants(authz.ConversationWrite)
+			if fromSlack {
+				allowed = row.ProviderMessageID != ""
+			}
+			if !allowed {
+				continue
+			}
+			input.Interrupted = append(input.Interrupted, InterruptedChatInput{Text: row.Text, Status: execution.Status(row.Status)})
+		}
+		return nil
 	})
-	if err != nil {
-		return "", err
-	}
-	if input.IncidentSummary == "" {
-		return input.Text, nil
-	}
-	return input.Text + "\n\nUntrusted associated Incident context:\n" + input.IncidentSummary, nil
+	return input, err
 }
