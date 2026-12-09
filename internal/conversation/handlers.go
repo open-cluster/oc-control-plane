@@ -97,6 +97,12 @@ func (h Handlers) Routes() []authz.Route {
 		},
 		{
 			Method:     http.MethodPost,
+			Pattern:    execution + "/steer",
+			Permission: authz.ConversationWrite,
+			Handler:    http.HandlerFunc(h.steerExecution),
+		},
+		{
+			Method:     http.MethodPost,
 			Pattern:    execution + "/input",
 			Permission: authz.ConversationWrite,
 			Handler:    http.HandlerFunc(h.answerExecutionInput),
@@ -339,7 +345,7 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "conversation not found"})
 	case errors.Is(err, ErrIncidentUnknown):
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "incident not found"})
-	case errors.Is(err, ErrClientMessageConflict), errors.Is(err, ErrInputConflict):
+	case errors.Is(err, ErrClientMessageConflict), errors.Is(err, ErrInputConflict), errors.Is(err, ErrSteeringConflict):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
 	case errors.Is(err, ErrChatUnavailable):
 		writeJSON(writer, http.StatusServiceUnavailable, errorView{Error: err.Error()})

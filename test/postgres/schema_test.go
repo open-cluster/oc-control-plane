@@ -55,7 +55,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle"}) {
+	if !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering"}) {
 		t.Fatalf("fresh migration applied %v, want the current migration history", applied)
 	}
 	if applied, err := migrateTestDatabase(database, ctx); err != nil || len(applied) != 0 {
@@ -105,7 +105,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		`SELECT array_agg(column_name::text ORDER BY ordinal_position) =
 			ARRAY['conversation_id','org_id','sequence','role','author_id','author_name','text',
 			      'investigation_id','created_at','provider_message_id','source_reference','window_from','window_until',
-			      'client_message_id']
+			      'client_message_id','steering_execution_id','steering_applied']
 			FROM information_schema.columns WHERE table_schema='public' AND table_name='conversation_message'`,
 		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns
 			WHERE table_schema='public' AND table_name='conversation_message' AND column_name='actor_kind')`,
@@ -263,7 +263,7 @@ func TestLifecycleMigrationPreservesRetainedInvestigationWithoutExecution(t *tes
 	}
 	database := openDatabaseForTest(t, dsn)
 	applied, err := migrateTestDatabase(database, ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{"0002_investigation_lifecycle"}) {
+	if err != nil || !reflect.DeepEqual(applied, []string{"0002_investigation_lifecycle", "0003_chat_steering"}) {
 		t.Fatalf("forward migration = %v: %v", applied, err)
 	}
 	report, err := database.Investigation(ctx, org, retained)
@@ -428,7 +428,7 @@ func TestBaselineFailureRollsBackCompletely(t *testing.T) {
 	if _, err := connection.Exec(ctx, `DROP TRIGGER reject_migration_commit ON public.schema_migration`); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle"}) {
+	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering"}) {
 		t.Fatalf("retry after failed migration = %v, %v", applied, err)
 	}
 }

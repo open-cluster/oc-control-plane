@@ -56,6 +56,29 @@ func (q *Queries) AcceptedConversationMessage(ctx context.Context, arg AcceptedC
 	return i, err
 }
 
+const attachChatSteering = `-- name: AttachChatSteering :exec
+UPDATE conversation_message SET steering_execution_id = $1::uuid
+WHERE org_id = $2 AND conversation_id = $3
+  AND sequence = $4
+`
+
+type AttachChatSteeringParams struct {
+	ExecutionID     uuid.UUID
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	MessageSequence int64
+}
+
+func (q *Queries) AttachChatSteering(ctx context.Context, arg AttachChatSteeringParams) error {
+	_, err := q.db.Exec(ctx, attachChatSteering,
+		arg.ExecutionID,
+		arg.OrgID,
+		arg.ConversationID,
+		arg.MessageSequence,
+	)
+	return err
+}
+
 const chatExecutionReplyWindow = `-- name: ChatExecutionReplyWindow :one
 SELECT window_from, window_until
 FROM conversation_message
@@ -79,6 +102,57 @@ func (q *Queries) ChatExecutionReplyWindow(ctx context.Context, arg ChatExecutio
 	var i ChatExecutionReplyWindowRow
 	err := row.Scan(&i.WindowFrom, &i.WindowUntil)
 	return i, err
+}
+
+const chatSteeringInput = `-- name: ChatSteeringInput :many
+SELECT m.sequence, m.text,
+       coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
+FROM conversation_message m
+LEFT JOIN organization_membership membership ON membership.org_id = m.org_id
+                                             AND membership.user_id::text = m.author_id
+LEFT JOIN app_user person ON person.user_id = membership.user_id
+WHERE m.org_id = $1 AND m.conversation_id = $2
+  AND m.steering_execution_id = $3
+  AND m.sequence > $4
+ORDER BY m.sequence LIMIT 32
+`
+
+type ChatSteeringInputParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+	ExecutionID    pgtype.UUID
+	AfterSequence  int64
+}
+
+type ChatSteeringInputRow struct {
+	Sequence   int64
+	Text       string
+	AuthorRole string
+}
+
+func (q *Queries) ChatSteeringInput(ctx context.Context, arg ChatSteeringInputParams) ([]ChatSteeringInputRow, error) {
+	rows, err := q.db.Query(ctx, chatSteeringInput,
+		arg.OrgID,
+		arg.ConversationID,
+		arg.ExecutionID,
+		arg.AfterSequence,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChatSteeringInputRow
+	for rows.Next() {
+		var i ChatSteeringInputRow
+		if err := rows.Scan(&i.Sequence, &i.Text, &i.AuthorRole); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const clearConversationPendingInput = `-- name: ClearConversationPendingInput :exec
@@ -186,6 +260,44 @@ func (q *Queries) DeleteConversationCheckpoints(ctx context.Context, arg DeleteC
 	return err
 }
 
+const findChatSteering = `-- name: FindChatSteering :one
+SELECT sequence, steering_applied,
+       coalesce(steering_execution_id = $1::uuid AND
+       author_id = $2::text AND text = $3::text, false)::boolean AS matches
+FROM conversation_message
+WHERE org_id = $4 AND conversation_id = $5
+  AND client_message_id = $6::uuid
+`
+
+type FindChatSteeringParams struct {
+	ExecutionID     uuid.UUID
+	AuthorID        string
+	MessageText     string
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	ClientMessageID uuid.UUID
+}
+
+type FindChatSteeringRow struct {
+	Sequence        int64
+	SteeringApplied bool
+	Matches         bool
+}
+
+func (q *Queries) FindChatSteering(ctx context.Context, arg FindChatSteeringParams) (FindChatSteeringRow, error) {
+	row := q.db.QueryRow(ctx, findChatSteering,
+		arg.ExecutionID,
+		arg.AuthorID,
+		arg.MessageText,
+		arg.OrgID,
+		arg.ConversationID,
+		arg.ClientMessageID,
+	)
+	var i FindChatSteeringRow
+	err := row.Scan(&i.Sequence, &i.SteeringApplied, &i.Matches)
+	return i, err
+}
+
 const insertConversationMessage = `-- name: InsertConversationMessage :one
 INSERT INTO conversation_message (
     conversation_id, org_id, sequence, role, author_id, author_name, text,
@@ -257,34 +369,40 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 }
 
 const interruptedConversationInputs = `-- name: InterruptedConversationInputs :many
-SELECT m.sequence, m.text, e.status, m.provider_message_id,
-       coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
-  FROM agent_execution e
-  JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
-                             AND m.sequence = e.message_sequence
-  LEFT JOIN organization_membership membership ON membership.org_id = m.org_id
-                                               AND membership.user_id::text = m.author_id
-  LEFT JOIN app_user person ON person.user_id = membership.user_id
- WHERE m.org_id = $1 AND m.conversation_id = $2
-   AND m.role = $3
-   AND e.status IN ('failed', 'cancelled')
-   AND m.sequence < $4
-   AND m.sequence > greatest($5::bigint, coalesce((
-       SELECT latest.message_sequence FROM agent_execution latest
+WITH last_reply AS (
+    SELECT coalesce((
+        SELECT latest.message_sequence FROM agent_execution latest
         WHERE latest.org_id = $1 AND latest.conversation_id = $2
-          AND latest.status = 'completed' AND latest.message_sequence < $4
+          AND latest.status = 'completed' AND latest.message_sequence < $5
         ORDER BY latest.message_sequence DESC LIMIT 1
-   ), 0))
- ORDER BY m.sequence
- LIMIT $6
+    ), 0)::bigint AS sequence
+)
+SELECT m.sequence, m.text, e.status, m.provider_message_id,
+       (e.status = 'completed')::boolean AS unapplied_steering,
+       coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
+FROM agent_execution e
+JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
+    AND (m.sequence = e.message_sequence OR m.steering_execution_id = e.execution_id)
+CROSS JOIN last_reply
+LEFT JOIN organization_membership membership ON membership.org_id = m.org_id
+                                             AND membership.user_id::text = m.author_id
+LEFT JOIN app_user person ON person.user_id = membership.user_id
+WHERE m.org_id = $1 AND m.conversation_id = $2
+  AND m.role = $3
+  AND m.sequence > $4::bigint
+  AND e.message_sequence < $5
+  AND (e.message_sequence > last_reply.sequence AND e.status IN ('failed', 'cancelled')
+       OR e.message_sequence = last_reply.sequence AND e.status = 'completed'
+          AND m.steering_execution_id IS NOT NULL AND NOT m.steering_applied)
+ORDER BY m.sequence LIMIT $6
 `
 
 type InterruptedConversationInputsParams struct {
 	OrgID           uuid.UUID
 	ConversationID  uuid.UUID
 	UserRole        int16
-	MessageSequence int64
 	AfterSequence   int64
+	MessageSequence pgtype.Int8
 	PageSize        int32
 }
 
@@ -293,6 +411,7 @@ type InterruptedConversationInputsRow struct {
 	Text              string
 	Status            string
 	ProviderMessageID string
+	UnappliedSteering bool
 	AuthorRole        string
 }
 
@@ -301,8 +420,8 @@ func (q *Queries) InterruptedConversationInputs(ctx context.Context, arg Interru
 		arg.OrgID,
 		arg.ConversationID,
 		arg.UserRole,
-		arg.MessageSequence,
 		arg.AfterSequence,
+		arg.MessageSequence,
 		arg.PageSize,
 	)
 	if err != nil {
@@ -317,6 +436,7 @@ func (q *Queries) InterruptedConversationInputs(ctx context.Context, arg Interru
 			&i.Text,
 			&i.Status,
 			&i.ProviderMessageID,
+			&i.UnappliedSteering,
 			&i.AuthorRole,
 		); err != nil {
 			return nil, err
@@ -361,6 +481,35 @@ func (q *Queries) ListRevocableConversationExecutions(ctx context.Context, arg L
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockChatSteering = `-- name: LockChatSteering :one
+SELECT m.window_from, m.window_until
+FROM agent_execution e
+JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
+                           AND m.sequence = e.message_sequence
+WHERE e.org_id = $1 AND e.conversation_id = $2
+  AND e.execution_id = $3 AND e.status = 'running'
+  AND e.lease_expires_at > clock_timestamp()
+FOR UPDATE OF e
+`
+
+type LockChatSteeringParams struct {
+	OrgID          uuid.UUID
+	ConversationID pgtype.UUID
+	ExecutionID    uuid.UUID
+}
+
+type LockChatSteeringRow struct {
+	WindowFrom  time.Time
+	WindowUntil time.Time
+}
+
+func (q *Queries) LockChatSteering(ctx context.Context, arg LockChatSteeringParams) (LockChatSteeringRow, error) {
+	row := q.db.QueryRow(ctx, lockChatSteering, arg.OrgID, arg.ConversationID, arg.ExecutionID)
+	var i LockChatSteeringRow
+	err := row.Scan(&i.WindowFrom, &i.WindowUntil)
+	return i, err
 }
 
 const lockChatTitleInput = `-- name: LockChatTitleInput :one
@@ -455,6 +604,30 @@ func (q *Queries) LockWebConversation(ctx context.Context, arg LockWebConversati
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const markChatSteeringApplied = `-- name: MarkChatSteeringApplied :exec
+UPDATE conversation_message SET steering_applied = true
+WHERE org_id = $1 AND conversation_id = $2
+  AND steering_execution_id = $3
+  AND sequence = ANY($4::bigint[]) AND NOT steering_applied
+`
+
+type MarkChatSteeringAppliedParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+	ExecutionID    pgtype.UUID
+	Sequences      []int64
+}
+
+func (q *Queries) MarkChatSteeringApplied(ctx context.Context, arg MarkChatSteeringAppliedParams) error {
+	_, err := q.db.Exec(ctx, markChatSteeringApplied,
+		arg.OrgID,
+		arg.ConversationID,
+		arg.ExecutionID,
+		arg.Sequences,
+	)
+	return err
 }
 
 const openConversation = `-- name: OpenConversation :one

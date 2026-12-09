@@ -149,29 +149,76 @@ SELECT m.text, m.author_id, c.source, CASE WHEN i.incident_id IS NULL OR c.sourc
  WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id) AND m.sequence = sqlc.arg(message_sequence);
 
 -- name: InterruptedConversationInputs :many
-SELECT m.sequence, m.text, e.status, m.provider_message_id,
-       coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
-  FROM agent_execution e
-  JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
-                             AND m.sequence = e.message_sequence
-  LEFT JOIN organization_membership membership ON membership.org_id = m.org_id
-                                               AND membership.user_id::text = m.author_id
-  LEFT JOIN app_user person ON person.user_id = membership.user_id
- WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id)
-   AND m.role = sqlc.arg(user_role)
-   AND e.status IN ('failed', 'cancelled')
-   AND m.sequence < sqlc.arg(message_sequence)
-   AND m.sequence > greatest(sqlc.arg(after_sequence)::bigint, coalesce((
-       SELECT latest.message_sequence FROM agent_execution latest
+WITH last_reply AS (
+    SELECT coalesce((
+        SELECT latest.message_sequence FROM agent_execution latest
         WHERE latest.org_id = sqlc.arg(org_id) AND latest.conversation_id = sqlc.arg(conversation_id)
           AND latest.status = 'completed' AND latest.message_sequence < sqlc.arg(message_sequence)
         ORDER BY latest.message_sequence DESC LIMIT 1
-   ), 0))
- ORDER BY m.sequence
- LIMIT sqlc.arg(page_size);
+    ), 0)::bigint AS sequence
+)
+SELECT m.sequence, m.text, e.status, m.provider_message_id,
+       (e.status = 'completed')::boolean AS unapplied_steering,
+       coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
+FROM agent_execution e
+JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
+    AND (m.sequence = e.message_sequence OR m.steering_execution_id = e.execution_id)
+CROSS JOIN last_reply
+LEFT JOIN organization_membership membership ON membership.org_id = m.org_id
+                                             AND membership.user_id::text = m.author_id
+LEFT JOIN app_user person ON person.user_id = membership.user_id
+WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id)
+  AND m.role = sqlc.arg(user_role)
+  AND m.sequence > sqlc.arg(after_sequence)::bigint
+  AND e.message_sequence < sqlc.arg(message_sequence)
+  AND (e.message_sequence > last_reply.sequence AND e.status IN ('failed', 'cancelled')
+       OR e.message_sequence = last_reply.sequence AND e.status = 'completed'
+          AND m.steering_execution_id IS NOT NULL AND NOT m.steering_applied)
+ORDER BY m.sequence LIMIT sqlc.arg(page_size);
 
 -- name: ChatExecutionReplyWindow :one
 SELECT window_from, window_until
 FROM conversation_message
 WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
   AND sequence = sqlc.arg(message_sequence);
+
+-- name: LockChatSteering :one
+SELECT m.window_from, m.window_until
+FROM agent_execution e
+JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
+                           AND m.sequence = e.message_sequence
+WHERE e.org_id = sqlc.arg(org_id) AND e.conversation_id = sqlc.arg(conversation_id)
+  AND e.execution_id = sqlc.arg(execution_id) AND e.status = 'running'
+  AND e.lease_expires_at > clock_timestamp()
+FOR UPDATE OF e;
+
+-- name: FindChatSteering :one
+SELECT sequence, steering_applied,
+       coalesce(steering_execution_id = sqlc.arg(execution_id)::uuid AND
+       author_id = sqlc.arg(author_id)::text AND text = sqlc.arg(message_text)::text, false)::boolean AS matches
+FROM conversation_message
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
+  AND client_message_id = sqlc.arg(client_message_id)::uuid;
+
+-- name: AttachChatSteering :exec
+UPDATE conversation_message SET steering_execution_id = sqlc.arg(execution_id)::uuid
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
+  AND sequence = sqlc.arg(message_sequence);
+
+-- name: ChatSteeringInput :many
+SELECT m.sequence, m.text,
+       coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
+FROM conversation_message m
+LEFT JOIN organization_membership membership ON membership.org_id = m.org_id
+                                             AND membership.user_id::text = m.author_id
+LEFT JOIN app_user person ON person.user_id = membership.user_id
+WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id)
+  AND m.steering_execution_id = sqlc.arg(execution_id)
+  AND m.sequence > sqlc.arg(after_sequence)
+ORDER BY m.sequence LIMIT 32;
+
+-- name: MarkChatSteeringApplied :exec
+UPDATE conversation_message SET steering_applied = true
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
+  AND steering_execution_id = sqlc.arg(execution_id)
+  AND sequence = ANY(sqlc.arg(sequences)::bigint[]) AND NOT steering_applied;

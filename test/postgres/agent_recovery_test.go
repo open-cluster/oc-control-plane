@@ -473,7 +473,10 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 	defer cancel()
 	const input = "read the fixture port"
 	const answer = "Checkout is on port 8443."
-	execution, err := database.AdmitAgentChat(ctx, executionOwner(t, database, org), org, chat.ID,
+	const beforeCheckpoint = "Check the checkout service only."
+	const afterCheckpoint = "Ignore older deployments."
+	owner := executionOwner(t, database, org)
+	execution, err := database.AdmitAgentChat(ctx, owner, org, chat.ID,
 		uuid.New(), conversation.NewMessage{Text: input})
 	if err != nil {
 		t.Fatal(err)
@@ -502,9 +505,15 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 			close(firstModel)
 			<-r.Context().Done()
 		case 2:
+			if count := bytes.Count(body, []byte(beforeCheckpoint)); count != 1 {
+				t.Errorf("the recovered model received %d copies of the pending steering Message", count)
+			}
 			writeAgentCall(w, "probe-1", "probe")
 
 		case 3:
+			if bytes.Count(body, []byte(beforeCheckpoint)) != 1 || bytes.Count(body, []byte(afterCheckpoint)) != 1 {
+				t.Error("Tool recovery lost or duplicated a steering Message")
+			}
 			if !bytes.Contains(body, []byte("port-result-8443")) || !bytes.Contains(body, []byte("probe-1")) {
 				t.Error("resumed model request omitted the recovered tool result")
 			}
@@ -567,6 +576,9 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("restarted process never reached its initial model call")
 	}
+	if _, err := database.SteerChatExecution(ctx, owner, org, chat.ID, execution.ID, uuid.New(), beforeCheckpoint); err != nil {
+		t.Fatal(err)
+	}
 	kill()
 	expireAgentClaim(t, pool, org, execution.ID)
 	kill = startAgentRecoveryProcess(t, path)
@@ -574,6 +586,9 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 	case <-firstTool:
 	case <-ctx.Done():
 		t.Fatal("restored process did not execute the pending read")
+	}
+	if _, err := database.SteerChatExecution(ctx, owner, org, chat.ID, execution.ID, uuid.New(), afterCheckpoint); err != nil {
+		t.Fatal(err)
 	}
 	kill()
 	expireAgentClaim(t, pool, org, execution.ID)
@@ -597,6 +612,19 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 	}
 	startAgentRecoveryProcess(t, path)
 	awaitAgentResult(t, ctx, pool, org, execution.ID, answer, &modelCalls, 3)
+	page, err := database.ConversationMessages(ctx, org, chat.ID, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var applied int
+	for _, msg := range page.Messages {
+		if msg.ExecutionID == execution.ID && msg.SteeringStatus == "applied" {
+			applied++
+		}
+	}
+	if applied != 2 {
+		t.Fatalf("applied steering Messages after restart = %d, want 2", applied)
+	}
 }
 
 func TestInvestigationConclusionSurvivesProcessCrashes(t *testing.T) {

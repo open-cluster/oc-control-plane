@@ -25,6 +25,7 @@ type Config struct {
 	Permissions     *permission.Context
 	ToolConcurrency int
 	Hooks           []loop.Hook
+	boundaryInput   agent.BoundaryInput
 }
 
 // NewAgent builds a native streaming agent from the host-selected checkpoint.
@@ -60,6 +61,7 @@ func NewAgent(config Config, checkpoint *agent.AgentState) (*agent.UnifiedAgent,
 		agent.WithContextConfig(&config.Context),
 		agent.WithToolConcurrencyLimit(config.ToolConcurrency),
 		agent.WithLoopHooks(config.Hooks...),
+		agent.WithBoundaryInput(config.boundaryInput),
 	}
 	if config.Toolkit != nil {
 		options = append(options, agent.WithToolkit(config.Toolkit))
