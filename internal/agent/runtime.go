@@ -55,6 +55,13 @@ func NewAgent(config Config, checkpoint *agent.AgentState) (*agent.UnifiedAgent,
 		checkpoint = &restored
 	}
 
+	// ThreadView reports zero for an unknown model window, whereas the pinned
+	// SDK's automatic compression uses 128,000 tokens. Use that same fallback
+	// for interrupted-input reconciliation, never overriding a known window.
+	if config.Context.ContextSize <= 0 && model.ResolveContextSize(config.Model, 0) <= 0 {
+		config.Context.ContextSize = 128_000
+	}
+
 	options := []agent.AgentOption{
 		agent.WithState(checkpoint),
 		agent.WithContextConfig(&config.Context),
