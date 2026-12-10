@@ -26,7 +26,7 @@ var errModelToolChoice = errors.New("AI provider rejected tool_choice")
 
 // NewChatModel assembles a model from the deployment's AI configuration.
 // Ollama uses the host profile's context size for both requests and compaction.
-func NewChatModel(settings config.Config, baseURL string, contextSize int) (model.ChatModel, error) {
+func NewChatModel(ctx context.Context, settings config.Config, baseURL string, contextSize int) (model.ChatModel, error) {
 	name := strings.TrimSpace(settings.ModelName)
 	key := strings.TrimSpace(settings.ModelAPIKey)
 	provider := settings.ModelProvider
@@ -63,7 +63,11 @@ func NewChatModel(settings config.Config, baseURL string, contextSize int) (mode
 	var err error
 	switch provider {
 	case "openrouter":
-		return newOpenRouterChatModel(name, key, baseURL, client), nil
+		chat := newOpenRouterChatModel(name, key, baseURL, client)
+		if baseURL == "" {
+			chat.resolveContextWindow(ctx)
+		}
+		return chat, nil
 	case "anthropic":
 		maxTokens = anthropicOutputLimit(name)
 		native, err = model.NewAnthropicChatModel(&model.AnthropicConfig{

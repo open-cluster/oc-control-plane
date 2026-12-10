@@ -409,7 +409,7 @@ func TestAgentRecoveryProcessFixture(t *testing.T) {
 	if fixture.Unidentified {
 		m, err = model.NewOpenAIChatModel(model.OpenAIConfig{APIKey: "fixture", BaseURL: fixture.Provider, Model: name})
 	} else {
-		m, err = ocagent.NewChatModel(config.Config{
+		m, err = ocagent.NewChatModel(t.Context(), config.Config{
 			ModelProvider: provider, ModelName: name, ModelAPIKey: "fixture",
 		}, fixture.Provider, 0)
 	}
