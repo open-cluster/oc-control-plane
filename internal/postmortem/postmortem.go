@@ -317,3 +317,6 @@ func ApplyCorrections(document Postmortem, corrections Corrections) Postmortem {
 	}
 	return document
 }
+
+// CanRegenerate reports whether the draft tracks which fields an operator edited.
+func (document Postmortem) CanRegenerate() bool { return document.manualFields != nil }

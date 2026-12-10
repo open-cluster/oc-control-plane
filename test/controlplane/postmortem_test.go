@@ -233,20 +233,19 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		return string(result)
 	}
 	firstDraft := report("Checkout ran out of database connections.", successfulRead, 1)
-	providerDelay := time.AfterFunc(31*time.Second, func() { agent.results <- firstDraft })
-	defer providerDelay.Stop()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url,
 		strings.NewReader(`{"resolution":"Rolled back the deployment."}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Idempotency-Key", uuid.NewString())
 	request.Header.Set("Origin", "http://"+plane.api)
 	request.AddCookie(&http.Cookie{Name: session.CookieName, Value: plane.sessionCookie})
 	client := &http.Client{Timeout: 50 * time.Second}
 	response, err := client.Do(request)
 	if err != nil {
-		t.Fatalf("native draft did not survive the ordinary HTTP write timeout: %v", err)
+		t.Fatalf("the generation admission did not return: %v", err)
 	}
 	document, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
@@ -254,7 +253,33 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, body := response.StatusCode, string(document)
-	if status != http.StatusCreated || !strings.Contains(body, "Did retry traffic delay recovery?") {
+	if status != http.StatusAccepted {
+		t.Fatalf("generation admission = %d: %s", status, body)
+	}
+	retry := request.Clone(t.Context())
+	retry.Body, err = request.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := client.Do(retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicateBody, err := io.ReadAll(duplicate.Body)
+	_ = duplicate.Body.Close()
+	var first, second postmortem.Generation
+	decodeInto(t, body, &first)
+	decodeInto(t, string(duplicateBody), &second)
+	if err != nil || duplicate.StatusCode != http.StatusAccepted || first.OperationID != second.OperationID {
+		t.Fatalf("idempotent generation retry = %d: %s, %v", duplicate.StatusCode, duplicateBody, err)
+	}
+	if code, _ := plane.call(t, http.MethodGet, url, nil); code != http.StatusNotFound {
+		t.Fatalf("draft became visible before the model returned: %d", code)
+	}
+	agent.results <- firstDraft
+	awaitPostmortemGeneration(t, plane, url, body, "completed")
+	status, body = plane.call(t, http.MethodGet, url, nil)
+	if status != http.StatusOK || !strings.Contains(body, "Did retry traffic delay recovery?") {
 		t.Fatalf("native draft = %d: %s", status, body)
 	}
 	var draft postmortem.Postmortem
@@ -296,6 +321,11 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	}
 	agent.results <- report("Seven minutes of checkout failures in Europe.", successfulRead, 1)
 	status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil)
+	if status != http.StatusAccepted {
+		t.Fatalf("regeneration admission = %d: %s", status, body)
+	}
+	awaitPostmortemGeneration(t, plane, url, body, "completed")
+	status, body = plane.call(t, http.MethodGet, url, nil)
 	decodeInto(t, body, &draft)
 	if status != http.StatusOK || draft.Impact != correctedImpact || draft.Resolution != "Rolled back the deployment." {
 		t.Fatalf("regenerate = %d: %s", status, body)
@@ -311,11 +341,22 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	default:
 		t.Fatal("the model did not receive the regeneration snapshot")
 	}
+	status, pending := plane.call(t, http.MethodPost, url+"/regenerate", nil)
+	if status != http.StatusAccepted {
+		t.Fatalf("admit generation before concurrent review = %d: %s", status, pending)
+	}
+	select {
+	case <-agent.requests:
+	case <-time.After(8 * time.Second):
+		t.Fatal("regeneration did not start before review")
+	}
 	if status, body = plane.call(t, http.MethodPost, url+"/review", nil); status != http.StatusOK {
 		t.Fatalf("review = %d: %s", status, body)
 	}
 	var reviewed postmortem.Postmortem
 	decodeInto(t, body, &reviewed)
+	agent.results <- report("A stale generation completed after review.", successfulRead, 1)
+	awaitPostmortemGeneration(t, plane, url, pending, "failed")
 	for _, result := range []string{
 		"",
 		report("", successfulRead, 1),
@@ -330,9 +371,10 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 			`"milestoneNumber":1`, `"milestoneNumber":1,"investigationId":"invented"`, 1),
 	} {
 		agent.results <- result
-		if status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil); status != http.StatusBadGateway {
-			t.Fatalf("invalid draft replaced a review: %d: %s", status, body)
+		if status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil); status != http.StatusAccepted {
+			t.Fatalf("invalid generation admission: %d: %s", status, body)
 		}
+		awaitPostmortemGeneration(t, plane, url, body, "failed")
 	}
 	requests := len(agent.requests)
 	status, body = plane.call(t, http.MethodPost, url+"/regenerate", map[string]string{
@@ -348,5 +390,34 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		saved.Revision != reviewed.Revision || !saved.ReviewedAt.Equal(reviewed.ReviewedAt) ||
 		saved.Resolution != reviewed.Resolution || !strings.Contains(body, "Did retry traffic delay recovery?") {
 		t.Fatalf("failed regenerations changed the reviewed Postmortem: %d: %s", status, body)
+	}
+}
+
+func awaitPostmortemGeneration(t *testing.T, plane *integrationPlane, path, admission, want string) {
+	t.Helper()
+	var accepted struct{ OperationID uuid.UUID }
+	decodeInto(t, admission, &accepted)
+	if accepted.OperationID == uuid.Nil {
+		t.Fatalf("admission did not return an operation ID: %s", admission)
+	}
+	end := time.Now().Add(15 * time.Second)
+	for {
+		status, body := plane.call(t, http.MethodGet, path+"/operations/"+accepted.OperationID.String(), nil)
+		if status != http.StatusOK {
+			t.Fatalf("read generation operation = %d: %s", status, body)
+		}
+		var operation struct{ Status string }
+		decodeInto(t, body, &operation)
+		switch operation.Status {
+		case "completed", "failed":
+			if operation.Status != want {
+				t.Fatalf("operation ended with %s, want %s: %s", operation.Status, want, body)
+			}
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("operation did not reach %s: %s", want, body)
+		}
+		time.Sleep(40 * time.Millisecond)
 	}
 }

@@ -28,6 +28,7 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 ) (func(context.Context) error, error) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, chatTitleWorker(db, chatModel, modelSecret))
+	river.AddWorker(workers, postmortemGenerationWorker(db, chatModel, modelSecret))
 	auditPruner := audit.Pruner{Retentions: db, Logger: logger}
 	changePruner := changes.Pruner{Retention: db, Logger: logger, Days: changeRetentionDays}
 
@@ -52,8 +53,9 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 		MaxAttempts: 3,
 		Workers:     workers,
 		Queues: map[string]river.QueueConfig{
-			river.QueueDefault:     {MaxWorkers: 3},
-			storage.ChatTitleQueue: {MaxWorkers: max(1, titleWorkers)},
+			river.QueueDefault:                {MaxWorkers: 3},
+			storage.ChatTitleQueue:            {MaxWorkers: max(1, titleWorkers)},
+			storage.PostmortemGenerationQueue: {MaxWorkers: 1},
 		},
 		PeriodicJobs: []*river.PeriodicJob{
 			sweepEvery(sessionCleanup{}, time.Minute),

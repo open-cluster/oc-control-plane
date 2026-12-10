@@ -295,38 +295,45 @@ func (p *Database) CreateDraft(
 	}
 	var result postmortem.Postmortem
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		document, err := postmortem.MarshalStored(draft)
-		if err != nil {
-			return err
-		}
-		if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
-			return err
-		}
-		if err := checkPostmortemTestimony(ctx, tx, organization, draft.IncidentID, sourceIDs); err != nil {
-			return err
-		}
-		queries := p.queries.WithTx(tx)
-		row, err := queries.CreatePostmortemDraft(ctx, dbgen.CreatePostmortemDraftParams{
-			OrgID: organization, IncidentID: draft.IncidentID, Status: string(postmortem.StatusDraft), Document: document,
-		})
-		if isUniqueViolation(err, "postmortem_pkey") {
-			return postmortem.ErrAlreadyExists
-		}
-		if err != nil {
-			return err
-		}
-		created, err := postmortemFromRow(row)
-		if err != nil {
-			return err
-		}
-		result = created
-		return recordMutationAudit(ctx, queries, principal, audit.ActionPostmortemCreated,
-			audit.Target{Kind: audit.TargetPostmortem, ID: created.IncidentID.String()}, audit.Detail{"revision": created.Revision})
+		var err error
+		result, err = p.createPostmortemDraft(ctx, tx, principal, organization, draft, sourceIDs)
+		return err
 	})
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
 	return result, nil
+}
+func (p *Database) createPostmortemDraft(
+	ctx context.Context, tx pgx.Tx, principal authz.Principal, organization uuid.UUID,
+	draft postmortem.Postmortem, sourceIDs []uuid.UUID,
+) (postmortem.Postmortem, error) {
+	document, err := postmortem.MarshalStored(draft)
+	if err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	if err := checkPostmortemTestimony(ctx, tx, organization, draft.IncidentID, sourceIDs); err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	queries := p.queries.WithTx(tx)
+	row, err := queries.CreatePostmortemDraft(ctx, dbgen.CreatePostmortemDraftParams{
+		OrgID: organization, IncidentID: draft.IncidentID, Status: string(postmortem.StatusDraft), Document: document,
+	})
+	if isUniqueViolation(err, "postmortem_pkey") {
+		return postmortem.Postmortem{}, postmortem.ErrAlreadyExists
+	}
+	if err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	created, err := postmortemFromRow(row)
+	if err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	return created, recordMutationAudit(ctx, queries, principal, audit.ActionPostmortemCreated,
+		audit.Target{Kind: audit.TargetPostmortem, ID: created.IncidentID.String()}, audit.Detail{"revision": created.Revision})
 }
 
 func (p *Database) ReplaceDraft(
@@ -342,44 +349,51 @@ func (p *Database) ReplaceDraft(
 	}
 	var result postmortem.Postmortem
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		current, err := readWebPostmortem(ctx, tx, organization, draft.IncidentID, true)
-		if err != nil {
-			return err
-		}
-		if current.Revision+1 != draft.Revision || current.Status != currentStatus {
-			return postmortem.ErrRevisionChanged
-		}
-		draft.ReviewedAt = time.Time{}
-		draft.ReviewedByUserID = nil
-		document, err := postmortem.MarshalStored(draft)
-		if err != nil {
-			return err
-		}
-		if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
-			return err
-		}
-		if err := checkPostmortemTestimony(ctx, tx, organization, draft.IncidentID, sourceIDs); err != nil {
-			return err
-		}
-		written, err := scanPostmortem(tx.QueryRow(ctx, `
-				UPDATE postmortem p
-				   SET status = $3, revision = $4, document = $5, updated_at = now(),
-				       reviewed_at = NULL, reviewed_by_user_id = NULL
-				 WHERE incident_id = $1 AND org_id = $2 AND `+webPostmortemSource+`
-				RETURNING `+postmortemColumns,
-			draft.IncidentID, organization, postmortem.StatusDraft,
-			draft.Revision, document))
-		if err != nil {
-			return err
-		}
-		result = written
-		return recordMutationAudit(ctx, p.queries.WithTx(tx), principal, audit.ActionPostmortemRegenerated,
-			audit.Target{Kind: audit.TargetPostmortem, ID: written.IncidentID.String()}, audit.Detail{"revision": written.Revision})
+		var err error
+		result, err = p.replacePostmortemDraft(ctx, tx, principal, organization, currentStatus, draft, sourceIDs)
+		return err
 	})
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
 	return result, nil
+}
+func (p *Database) replacePostmortemDraft(
+	ctx context.Context, tx pgx.Tx, principal authz.Principal, organization uuid.UUID,
+	currentStatus postmortem.Status, draft postmortem.Postmortem, sourceIDs []uuid.UUID,
+) (postmortem.Postmortem, error) {
+	current, err := readWebPostmortem(ctx, tx, organization, draft.IncidentID, true)
+	if err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	if current.Revision+1 != draft.Revision || current.Status != currentStatus {
+		return postmortem.Postmortem{}, postmortem.ErrRevisionChanged
+	}
+	draft.ReviewedAt = time.Time{}
+	draft.ReviewedByUserID = nil
+	document, err := postmortem.MarshalStored(draft)
+	if err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	if err := checkPostmortemTestimony(ctx, tx, organization, draft.IncidentID, sourceIDs); err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	written, err := scanPostmortem(tx.QueryRow(ctx, `
+			UPDATE postmortem p
+			   SET status = $3, revision = $4, document = $5, updated_at = now(),
+			       reviewed_at = NULL, reviewed_by_user_id = NULL
+			 WHERE incident_id = $1 AND org_id = $2 AND `+webPostmortemSource+`
+			RETURNING `+postmortemColumns,
+		draft.IncidentID, organization, postmortem.StatusDraft,
+		draft.Revision, document))
+	if err != nil {
+		return postmortem.Postmortem{}, err
+	}
+	return written, recordMutationAudit(ctx, p.queries.WithTx(tx), principal, audit.ActionPostmortemRegenerated,
+		audit.Target{Kind: audit.TargetPostmortem, ID: written.IncidentID.String()}, audit.Detail{"revision": written.Revision})
 }
 
 // Keep source Conversations locked until the new draft commits. Otherwise a

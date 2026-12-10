@@ -1343,13 +1343,11 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '201':
-          $ref: '#/components/responses/Postmortem'
+        '202':
+          $ref: '#/components/responses/PostmortemGenerationAccepted'
         '409':
           $ref: '#/components/responses/ErrorResponse'
         '422':
-          $ref: '#/components/responses/ErrorResponse'
-        '502':
           $ref: '#/components/responses/ErrorResponse'
         '503':
           $ref: '#/components/responses/PostmortemGenerationUnavailable'
@@ -1357,9 +1355,15 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: generatePostmortem
       summary: Generate postmortem
-      description: Save a draft for a resolved Incident using authorized evidence and the configured model.
+      description: Schedule a draft for a resolved Incident. Follow the returned operation before reading the saved report.
       tags:
         - Postmortems
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          description: Optional UUID to reuse when retrying the same generation request.
+          schema:
+            $ref: '#/components/schemas/UUID'
       requestBody:
         content:
           application/json:
@@ -1399,13 +1403,11 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
-          $ref: '#/components/responses/Postmortem'
+        '202':
+          $ref: '#/components/responses/PostmortemGenerationAccepted'
         '409':
           $ref: '#/components/responses/ErrorResponse'
         '422':
-          $ref: '#/components/responses/ErrorResponse'
-        '502':
           $ref: '#/components/responses/ErrorResponse'
         '503':
           $ref: '#/components/responses/PostmortemGenerationUnavailable'
@@ -1413,15 +1415,49 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: regeneratePostmortem
       summary: Regenerate postmortem
-      description: Create a new draft revision and preserve prior corrections. A failed regeneration leaves the saved report intact.
+      description: Schedule a new draft revision with the existing corrections. A failed operation leaves the saved report intact.
       tags:
         - Postmortems
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          description: Optional UUID to reuse when retrying the same generation request.
+          schema:
+            $ref: '#/components/schemas/UUID'
       requestBody:
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/PostmortemHumanInput'
         required: false
+  /api/v1/incidents/{incident}/postmortem/operations/{operation}:
+    parameters:
+      - $ref: '#/components/parameters/IncidentID'
+      - name: operation
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/UUID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          description: The current generation outcome.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostmortemGeneration'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: getPostmortemGeneration
+      summary: Get postmortem generation status
+      description: Check whether the draft generation is queued, running, completed, or failed.
+      tags:
+        - Postmortems
   /api/v1/incidents/{incident}/postmortem/review:
     parameters:
       - $ref: '#/components/parameters/IncidentID'
@@ -2130,6 +2166,17 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    PostmortemGenerationAccepted:
+      description: The generation request was durably accepted.
+      headers:
+        Location:
+          description: Poll this operation to follow generation.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PostmortemGeneration'
     PostmortemGenerationUnavailable:
       description: Postmortem generation requires a configured model.
       content:
@@ -4182,6 +4229,29 @@ components:
         eventsUrl:
           type: string
           description: Path to the Chat execution snapshot stream.
+    PostmortemGeneration:
+      type: object
+      additionalProperties: false
+      required:
+        - operationId
+        - status
+      properties:
+        operationId:
+          $ref: '#/components/schemas/UUID'
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - completed
+            - failed
+        revision:
+          type: integer
+          minimum: 1
+          description: Revision saved by a completed operation.
+        error:
+          type: string
+          description: Reason a generation operation failed.
     PostmortemHumanInput:
       type: object
       additionalProperties: false

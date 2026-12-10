@@ -6,7 +6,6 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
-	"github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/api"
 	"github.com/open-cluster/oc-control-plane/internal/auth/identity"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
@@ -65,7 +64,7 @@ func apiRouter(process assembled) (http.Handler, error) {
 		WebhookTypes:             webhookTypes(webhookAdapters()),
 		Sealer:                   process.sealer,
 		AgentAvailable:           process.prepareExecution != nil,
-		PostmortemDraft:          agent.PostmortemDraft(process.chatModel, cfg.ModelAPIKey),
+		PostmortemAvailable:      process.chatModel != nil,
 		StreamContext:            process.streamContext,
 		InvestigationWindowLead:  defaultInvestigationWindowLead,
 		MaxPendingInvestigations: cfg.MaxPendingInvestigations,
