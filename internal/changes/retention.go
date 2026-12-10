@@ -2,6 +2,7 @@ package changes
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -19,36 +20,22 @@ type Pruner struct {
 	Retention Retention
 	Logger    *slog.Logger
 	Days      int
-	Interval  time.Duration
 	Now       func() time.Time
 }
 
-func (p Pruner) Run(ctx context.Context) {
-	ticker := time.NewTicker(p.Interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			p.Sweep(ctx)
-		}
-	}
-}
-
-func (p Pruner) Sweep(ctx context.Context) {
+func (p Pruner) Sweep(ctx context.Context) error {
 	horizon := p.now().AddDate(0, 0, -p.Days).UTC()
 	var removed int64
 	for range maxBatchesPerSweep {
-		if ctx.Err() != nil {
-			return
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		batch, err := p.Retention.PruneChangesBefore(ctx, horizon, pruneBatch)
 		removed += batch
 		if err != nil {
 			p.Logger.ErrorContext(ctx, "change retention could not be applied",
 				slog.String("error", err.Error()))
-			return
+			return errors.New("could not apply change retention")
 		}
 		if batch < pruneBatch {
 			break
@@ -59,6 +46,7 @@ func (p Pruner) Sweep(ctx context.Context) {
 			slog.Int("retention_days", p.Days),
 			slog.Int64("removed", removed))
 	}
+	return nil
 }
 
 func (p Pruner) now() time.Time {

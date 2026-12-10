@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
 )
 
 //go:embed migrations/*.sql
@@ -26,13 +28,13 @@ func Apply(ctx context.Context, dsn string) ([]string, error) {
 	if err != nil {
 		return nil, errors.New("database has an unusable connection string")
 	}
-	conn, err := pgx.ConnectConfig(ctx, config.ConnConfig)
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, databaseError("connecting to the database", err)
 	}
-	defer func() { _ = conn.Close(ctx) }()
+	defer pool.Close()
 
-	tx, err := conn.Begin(ctx)
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, databaseError("starting the migration transaction", err)
 	}
@@ -63,6 +65,14 @@ func Apply(ctx context.Context, dsn string) ([]string, error) {
 	if err := tx.Commit(ctx); err != nil {
 		return nil, databaseError("committing migrations", err)
 	}
+	migrator, err := rivermigrate.New(riverpgxv5.New(pool), nil)
+	if err != nil {
+		return installed, databaseError("initializing River migrations", err)
+	}
+	// Later River migrations use enum values committed by earlier migrations.
+	if _, err := migrator.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return installed, databaseError("applying River migrations", err)
+	}
 	return installed, nil
 }
 
@@ -88,6 +98,17 @@ func Check(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	if len(pending) != 0 {
 		return fmt.Errorf("schema migration %s is pending; run the migration command", migrationVersion(pending[0]))
+	}
+	migrator, err := rivermigrate.New(riverpgxv5.New(pool), nil)
+	if err != nil {
+		return databaseError("initializing River schema check", err)
+	}
+	result, err := migrator.ValidateTx(ctx, tx, nil)
+	if err != nil {
+		return databaseError("checking River migrations", err)
+	}
+	if !result.OK {
+		return errors.New("incompatible River schema; run the migration command")
 	}
 	return nil
 }
