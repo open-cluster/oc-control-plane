@@ -8,6 +8,7 @@ import (
 
 	"github.com/exaring/otelpgx"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
@@ -21,6 +22,7 @@ var ErrUnknownOrganization = errors.New("organization names no tenant")
 type Database struct {
 	pool    *pgxpool.Pool
 	queries *dbgen.Queries
+	river   *river.Client[pgx.Tx]
 }
 
 func OpenDatabase(ctx context.Context, dsn string) (*Database, error) {
@@ -75,5 +77,6 @@ func (d *Database) StartRiver(ctx context.Context, config *river.Config) (func(c
 	if err := client.Start(ctx); err != nil {
 		return nil, err
 	}
+	d.river = client
 	return client.Stop, nil
 }

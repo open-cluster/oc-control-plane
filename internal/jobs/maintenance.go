@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -22,8 +23,11 @@ func (sessionCleanup) Kind() string  { return "session_cleanup" }
 func (auditRetention) Kind() string  { return "audit_retention" }
 func (changeRetention) Kind() string { return "change_retention" }
 
-func StartMaintenance(ctx context.Context, db *storage.Database, logger *slog.Logger, changeRetentionDays int) (func(context.Context) error, error) {
+func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, changeRetentionDays int,
+	chatModel model.ChatModel, modelSecret string, titleWorkers int,
+) (func(context.Context) error, error) {
 	workers := river.NewWorkers()
+	river.AddWorker(workers, chatTitleWorker(db, chatModel, modelSecret))
 	auditPruner := audit.Pruner{Retentions: db, Logger: logger}
 	changePruner := changes.Pruner{Retention: db, Logger: logger, Days: changeRetentionDays}
 
@@ -48,7 +52,8 @@ func StartMaintenance(ctx context.Context, db *storage.Database, logger *slog.Lo
 		MaxAttempts: 3,
 		Workers:     workers,
 		Queues: map[string]river.QueueConfig{
-			river.QueueDefault: {MaxWorkers: 3},
+			river.QueueDefault:     {MaxWorkers: 3},
+			storage.ChatTitleQueue: {MaxWorkers: max(1, titleWorkers)},
 		},
 		PeriodicJobs: []*river.PeriodicJob{
 			sweepEvery(sessionCleanup{}, time.Minute),
