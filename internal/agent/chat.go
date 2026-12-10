@@ -32,7 +32,7 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 		for _, previous := range input.Interrupted {
 			history = append(history,
 				message.UserMsg("user", previous.Text),
-				message.UserMsg("user", "The reply to the preceding Message ended with status "+string(previous.Status)+"."),
+				message.UserMsg("user", "Reply to previous msg ended with status "+string(previous.Status)),
 			)
 		}
 		if len(history) != 0 {
