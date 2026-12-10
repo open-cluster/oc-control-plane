@@ -385,6 +385,18 @@ func TestChatTitleUsesFullFirstMessageBeforeReplyAndSurvivesCancellation(t *test
 	var accepted struct{ ExecutionID string }
 	decodeInto(t, body, &accepted)
 	request := model.awaitTitle(t)
+	conn, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	var jobs int
+	if err := conn.QueryRow(t.Context(), `SELECT count(*) FROM river_job
+		WHERE kind = 'chat_title' AND state = 'running'
+		  AND args = jsonb_build_object('orgId', $1::text, 'conversationId', $2::text)`,
+		surfaceOrg, id).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("running Chat title jobs with ID-only arguments = %d: %v", jobs, err)
+	}
 	if len(request.prompt) != 2 || request.prompt[0].Role != message.RoleSystem || request.prompt[1].Role != message.RoleUser {
 		t.Fatalf("title request did not separate instructions and input: %+v", request.prompt)
 	}
@@ -535,7 +547,7 @@ func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *te
 		busy bool
 	}{
 		{name: "model-fails"},
-		{name: "title-slot-busy", busy: true},
+		{name: "title-worker-busy", busy: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			address := freeAddress(t)
@@ -586,9 +598,9 @@ func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *te
 				close(release)
 			}
 			model := titleModel{
-				started: make(chan titleRequest, 1),
-				release: release,
-				fails:   !scenario.busy,
+				started:       make(chan titleRequest, 1),
+				release:       release,
+				responseError: errors.New("title provider failed after release"),
 			}
 			address = freeAddress(t)
 			restarted := startControlPlaneRunning(t, func(cfg *config.Config) {
@@ -608,11 +620,14 @@ func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *te
 			awaitChatMessages(t, plane, path+"/messages", 2)
 			if scenario.busy {
 				if len(model.started) != 0 {
-					t.Fatal("a queued Chat bypassed the occupied title slot")
+					t.Fatal("a queued Chat bypassed the occupied title worker")
 				}
 				close(release)
 			}
 			request.wait(t)
+			if scenario.busy {
+				model.awaitTitle(t).wait(t)
+			}
 			status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
 			if status != http.StatusOK || !strings.Contains(body, `"title":"Checkout latency"`) {
 				t.Fatalf("previously queued Chat lost its title fallback: %d %s", status, body)
@@ -652,8 +667,8 @@ func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
 	}
 	send("Any other changes?")
 	awaitChatMessages(t, plane, path+"/messages", 4)
-	status, body = plane.call(t, http.MethodPatch, plane.base(surfaceOrg)+path, map[string]string{"title": "My title"})
-	if status != http.StatusOK || !strings.Contains(body, `"title":"My title"`) {
+	status, body = plane.call(t, http.MethodPatch, plane.base(surfaceOrg)+path, map[string]string{"title": "What changed? In checkout?"})
+	if status != http.StatusOK || !strings.Contains(body, `"title":"What changed? In checkout?"`) {
 		t.Fatalf("rename = %d: %s", status, body)
 	}
 	close(model.release)
@@ -668,7 +683,7 @@ func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
 	var title string
 	err = conn.QueryRow(t.Context(), `SELECT title FROM conversation
 		WHERE org_id = $1 AND conversation_id = $2`, surfaceOrg, opened.ID).Scan(&title)
-	if err != nil || title != "My title" {
+	if err != nil || title != "What changed? In checkout?" {
 		t.Fatalf("stored title after generation = %q: %v", title, err)
 	}
 	if len(model.started) != 0 {
