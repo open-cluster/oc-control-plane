@@ -469,7 +469,7 @@ type InterruptedChatInput struct {
 }
 
 func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim AgentExecution, after int64) (ChatInput, error) {
-	const pageSize = 32
+	const historyPageSize = 32
 	var input ChatInput
 	err := p.withAgentLease(ctx, org, claim, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
@@ -504,12 +504,12 @@ func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim Agen
 			MessageSequence: pgtype.Int8{Int64: claim.MessageSequence, Valid: true},
 			UserRole:        int16(conversation.RoleUser),
 			AfterSequence:   after,
-			PageSize:        pageSize,
+			PageSize:        historyPageSize,
 		})
 		if err != nil {
 			return err
 		}
-		if len(rows) == pageSize {
+		if len(rows) == historyPageSize {
 			input.NextSequence = rows[len(rows)-1].Sequence
 		}
 		for _, row := range rows {

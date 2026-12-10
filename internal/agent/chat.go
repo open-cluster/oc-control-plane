@@ -60,30 +60,22 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 			return "", err
 		}
 
-		// Each interrupted turn contributes its original input and a separate outcome marker.
-		history := make([]*message.Msg, 0, 2*len(input.Interrupted))
-		for _, previous := range input.Interrupted {
-			marker := "The reply to the preceding Message ended with status " + string(previous.Status) + "."
-			if previous.UnappliedSteering {
-				marker = "The preceding steering Message belonged to an earlier completed turn and was not applied to that reply."
-			}
-			history = append(history,
-				message.UserMsg("user", previous.Text),
-				message.UserMsg("user", marker),
-			)
-		}
-		if len(history) != 0 {
+		if len(input.Interrupted) > 0 {
 			currentTokens := chatModel.CountTokens([]*message.Msg{message.UserMsg("user", input.Text)}, nil)
-			for i := 0; i < len(history); i += 2 {
-				if err := runtime.Observe(ctx, history[i:i+2]); err != nil {
+			for _, previous := range input.Interrupted {
+				marker := "The reply to the preceding Message ended with status " + string(previous.Status) + "."
+				if previous.UnappliedSteering {
+					marker = "The preceding steering Message belonged to an earlier completed turn and was not applied to that reply."
+				}
+				history := []*message.Msg{
+					message.UserMsg("user", previous.Text),
+					message.UserMsg("user", marker),
+				}
+				if err := runtime.Observe(ctx, history); err != nil {
 					return "", err
 				}
 				view := runtime.ThreadView()
-				compactAt := view.CompactAt
-				if compactAt == 0 {
-					compactAt = 8192
-				}
-				if view.InputTokens+currentTokens >= compactAt {
+				if view.InputTokens+currentTokens >= view.CompactAt {
 					if _, err := runtime.CompactStrict(compactCtx, agent.CompactStrictOptions{}); err != nil {
 						return "", errChatHistoryCompaction
 					}
