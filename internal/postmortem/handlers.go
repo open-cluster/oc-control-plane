@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,13 +17,13 @@ import (
 
 const (
 	requestTimeout  = 30 * time.Second
-	draftTimeout    = time.Minute
 	maxRequestBytes = 64 * 1024
 )
 
 type Handlers struct {
-	Service Service
-	Logger  *slog.Logger
+	Store               handlerStore
+	GenerationAvailable bool
+	Logger              *slog.Logger
 }
 
 func (h Handlers) Routes() []authz.Route {
@@ -47,6 +48,12 @@ func (h Handlers) Routes() []authz.Route {
 			Handler:    http.HandlerFunc(h.regenerate),
 		},
 		{
+			Method:     http.MethodGet,
+			Pattern:    base + "/operations/{operation}",
+			Permission: authz.PostmortemRead,
+			Handler:    http.HandlerFunc(h.generation),
+		},
+		{
 			Method:     http.MethodPatch,
 			Pattern:    base,
 			Permission: authz.PostmortemWrite,
@@ -68,7 +75,7 @@ func (h Handlers) get(writer http.ResponseWriter, request *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
 	defer cancel()
-	found, err := h.Service.Store.Postmortem(ctx, organization, incident)
+	found, err := h.Store.Postmortem(ctx, organization, incident)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -77,26 +84,15 @@ func (h Handlers) get(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (h Handlers) generate(writer http.ResponseWriter, request *http.Request) {
-	organization, incident, principal, ok := h.addressed(writer, request)
-	if !ok {
-		return
-	}
-	var human HumanInput
-	if !decodeOptional(writer, request, &human) {
-		return
-	}
-	ctx, cancel := draftContext(writer, request)
-	defer cancel()
-	found, err := h.Service.Generate(ctx, principal, organization, incident, human)
-	if err != nil {
-		h.fail(writer, request, err)
-		return
-	}
-	writeJSON(writer, http.StatusCreated, found)
+	h.queueGeneration(writer, request, false)
 }
 
 func (h Handlers) regenerate(writer http.ResponseWriter, request *http.Request) {
-	organization, incident, principal, ok := h.addressed(writer, request)
+	h.queueGeneration(writer, request, true)
+}
+
+func (h Handlers) queueGeneration(writer http.ResponseWriter, request *http.Request, regenerate bool) {
+	org, incident, principal, ok := h.addressed(writer, request)
 	if !ok {
 		return
 	}
@@ -104,21 +100,49 @@ func (h Handlers) regenerate(writer http.ResponseWriter, request *http.Request) 
 	if !decodeOptional(writer, request, &human) {
 		return
 	}
-	ctx, cancel := draftContext(writer, request)
+	if !h.GenerationAvailable {
+		h.fail(writer, request, ErrGenerationUnavailable)
+		return
+	}
+	id := uuid.New()
+	if key := strings.TrimSpace(request.Header.Get("Idempotency-Key")); key != "" {
+		parsed, err := uuid.Parse(key)
+		if err != nil || parsed == uuid.Nil {
+			writeJSON(writer, http.StatusBadRequest, errorView{Error: "Idempotency-Key must be a UUID"})
+			return
+		}
+		id = parsed
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
 	defer cancel()
-	found, err := h.Service.Regenerate(ctx, principal, organization, incident, human)
+	found, err := h.Store.QueuePostmortemGeneration(ctx, principal, org, incident, id, regenerate, human)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, found)
+	writer.Header().Set("Location", "/api/v1/incidents/"+incident.String()+"/postmortem/operations/"+id.String())
+	writeJSON(writer, http.StatusAccepted, found)
 }
 
-func draftContext(writer http.ResponseWriter, request *http.Request) (context.Context, context.CancelFunc) {
-	deadline := time.Now().Add(draftTimeout)
-	// Leave time to write the response after the draft deadline expires.
-	_ = http.NewResponseController(writer).SetWriteDeadline(deadline.Add(5 * time.Second))
-	return context.WithDeadline(request.Context(), deadline)
+func (h Handlers) generation(writer http.ResponseWriter, request *http.Request) {
+	org, incident, _, ok := h.addressed(writer, request)
+	if !ok {
+		return
+	}
+	operation, err := uuid.Parse(request.PathValue("operation"))
+	if err != nil || operation == uuid.Nil {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "operation is not an identity"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
+	defer cancel()
+	found, err := h.Store.PostmortemGeneration(ctx, org, incident, operation)
+	if err != nil {
+		h.fail(writer, request, err)
+		return
+	}
+	writer.Header().Set("Cache-Control", "no-store")
+	writeJSON(writer, http.StatusOK, found)
 }
 
 func (h Handlers) correct(writer http.ResponseWriter, request *http.Request) {
@@ -132,7 +156,7 @@ func (h Handlers) correct(writer http.ResponseWriter, request *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
 	defer cancel()
-	found, err := h.Service.Store.Correct(ctx, principal, organization, incident, corrections)
+	found, err := h.Store.Correct(ctx, principal, organization, incident, corrections)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -147,7 +171,7 @@ func (h Handlers) review(writer http.ResponseWriter, request *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), requestTimeout)
 	defer cancel()
-	found, err := h.Service.Store.Review(ctx, principal, organization, incident)
+	found, err := h.Store.Review(ctx, principal, organization, incident)
 	if err != nil {
 		h.fail(writer, request, err)
 		return
@@ -171,6 +195,8 @@ func (h Handlers) addressed(
 
 func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err error) {
 	switch {
+	case errors.Is(err, authz.ErrNotAMember):
+		writeJSON(writer, http.StatusForbidden, errorView{Error: "postmortem access is forbidden"})
 	case errors.Is(err, ErrUnknown):
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "postmortem not found"})
 	case errors.Is(err, ErrUnavailableEvidence):
@@ -183,7 +209,7 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusUnprocessableEntity, errorView{Error: err.Error()})
 	case errors.Is(err, ErrNotEligible), errors.Is(err, ErrLegacyDocument):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
-	case errors.Is(err, ErrAlreadyExists), errors.Is(err, ErrAlreadyReviewed), errors.Is(err, ErrRevisionChanged), errors.Is(err, ErrSourceChanged):
+	case errors.Is(err, ErrGenerationConflict), errors.Is(err, ErrAlreadyExists), errors.Is(err, ErrAlreadyReviewed), errors.Is(err, ErrRevisionChanged), errors.Is(err, ErrSourceChanged):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
 	default:
 		if h.Logger != nil {
