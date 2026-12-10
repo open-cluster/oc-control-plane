@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
@@ -19,7 +18,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
-	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
@@ -110,7 +108,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 				return failAgentExecution(ctx, db, org, execution, checkpointUsage(checkpoint))
 			}
 			if execution.InvestigationID == uuid.Nil {
-				return finishAgentReply(ctx, db, org, execution, checkpoint, checkpointUsage(checkpoint), modelSecret)
+				return finishChatReply(ctx, db, org, execution, checkpoint, checkpointUsage(checkpoint), modelSecret)
 			}
 		}
 		recoveredUsage = checkpointUsage(checkpoint)
@@ -166,139 +164,112 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	if err != nil {
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
-	if recovering && completedReply(checkpoint) {
-		return finishInvestigation(runCtx, ctx, db, org, execution, runtime, recoveredUsage)
+	reply := claimedReply{
+		db:             db,
+		org:            org,
+		execution:      execution,
+		runtime:        runtime,
+		lifecycle:      lifecycle,
+		recovering:     recovering,
+		recoveredUsage: recoveredUsage,
+		modelSecret:    modelSecret,
 	}
+	if execution.ConversationID != uuid.Nil {
+		return reply.runChat(processCtx, ctx, runCtx, stop, profile)
+	}
+	return reply.runInvestigator(processCtx, ctx, runCtx, stop, profile.Input, checkpoint)
+}
 
-	var stream <-chan event.Event
-	if recovering {
-		if err := db.RenewAgentExecution(runCtx, org, execution, executionLease); err != nil {
-			return err
+type claimedReply struct {
+	db             *storage.Database
+	org            uuid.UUID
+	execution      storage.AgentExecution
+	runtime        *agent.UnifiedAgent
+	lifecycle      *executionReply
+	recovering     bool
+	recoveredUsage investigation.Usage
+	modelSecret    string
+}
+
+// runNativeReply returns a terminal checkpoint for product publication. A nil
+// checkpoint with no error means that the execution parked or committed failure.
+func (r claimedReply) runNativeReply(
+	processCtx, leaseCtx, runCtx context.Context,
+	stop context.CancelFunc,
+	input func(context.Context) (string, error),
+	saveDraft func(context.Context, string) error,
+	askUser func(event.RequireExternalExecutionEvent) (bool, error),
+) (*agent.AgentState, investigation.Usage, error) {
+	var (
+		stream <-chan event.Event
+		err    error
+		usage  investigation.Usage
+	)
+	if r.recovering {
+		if err := r.db.RenewAgentExecution(runCtx, r.org, r.execution, executionLease); err != nil {
+			return nil, usage, err
 		}
-		stream, err = runtime.ResumeReplyStream(runCtx)
+		stream, err = r.runtime.ResumeReplyStream(runCtx)
 	} else {
-		var input string
-		var inputErr error
-		switch {
-		case profile.Input != nil:
-			input, inputErr = profile.Input(runCtx)
-		case execution.InvestigationID != uuid.Nil:
-			input, inputErr = db.AgentInvestigationInput(runCtx, org, execution)
-		default:
-			input, inputErr = prepareChatInput(runCtx, db, org, execution, runtime, profile.Model)
-		}
+		text, inputErr := input(runCtx)
 		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) ||
 			errors.Is(inputErr, errChatHistoryCompaction) {
-			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
+			return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 		}
 		if inputErr != nil {
-			return inputErr
+			return nil, usage, inputErr
 		}
-		stream, err = runtime.ReplyStream(runCtx, input)
+		stream, err = r.runtime.ReplyStream(runCtx, text)
 	}
 	if err != nil {
-		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
+		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 	}
-	var saveDraft func(context.Context, string) error
-	if execution.ConversationID != uuid.Nil {
-		saveDraft = func(ctx context.Context, text string) error {
-			return db.SaveChatDraft(ctx, org, execution, text)
-		}
-	}
-	var askUser func(event.RequireExternalExecutionEvent) (bool, error)
-	if profile.Toolkit != nil && profile.Toolkit.Get("AskUser") != nil {
-		secretForms := modelSecretForms(modelSecret)
-		askUser = func(request event.RequireExternalExecutionEvent) (bool, error) {
-			return handleAskUser(runCtx, runtime, saver, request, secretForms)
-		}
-	}
-	outcome, runErr := drainExecution(runCtx, stream, saveDraft, askUser, modelSecret)
-	outcome.usage = recoveredUsage.Add(outcome.usage)
+
+	outcome, runErr := drainExecution(runCtx, stream, saveDraft, askUser, r.modelSecret)
+	usage = r.recoveredUsage.Add(outcome.usage)
 	if outcome.unsupportedInput || outcome.parked || runErr != nil {
 		stop()
 	}
 	// The outward stream can close while native workers still own Tool calls.
 	select {
 	case <-processCtx.Done():
-		return processCtx.Err()
-	case <-lifecycle.done:
+		return nil, usage, processCtx.Err()
+	case <-r.lifecycle.done:
 	}
 	if outcome.parked {
 		for range stream {
 		}
-		return nil
+		return nil, usage, nil
 	}
-	if ctx.Err() != nil {
-		return context.Cause(ctx)
+	if leaseCtx.Err() != nil {
+		return nil, usage, context.Cause(leaseCtx)
 	}
 	if outcome.unsupportedInput || errors.Is(runErr, context.DeadlineExceeded) ||
 		errors.Is(runErr, storage.ErrAgentCheckpoint) || errors.Is(runErr, authz.ErrNotAMember) {
-		return failAgentExecution(ctx, db, org, execution, outcome.usage)
+		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 	}
 	if runErr != nil {
-		return runErr
+		return nil, usage, runErr
 	}
-	checkpoint, writer, err = saver.Restore(ctx)
+	checkpoint, writer, err := r.lifecycle.Restore(leaseCtx)
 	if err != nil {
 		if errors.Is(err, storage.ErrAgentCheckpoint) {
-			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
+			return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, investigation.Usage{})
 		}
-		return err
+		return nil, usage, err
 	}
-	if writer != execution.ID || checkpoint.ReplyRecovery == nil || checkpoint.ReplyRecovery.Active {
-		return errors.New("agent stream closed before its terminal checkpoint")
+	if writer != r.execution.ID || checkpoint.ReplyRecovery == nil || checkpoint.ReplyRecovery.Active {
+		return nil, usage, errors.New("agent stream closed before its terminal checkpoint")
 	}
 	if !outcome.completed || !completedReply(checkpoint) {
-		return failAgentExecution(ctx, db, org, execution, outcome.usage)
+		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 	}
-	if execution.InvestigationID != uuid.Nil {
-		return finishInvestigation(runCtx, ctx, db, org, execution, runtime, outcome.usage)
-	}
-	return finishAgentReply(ctx, db, org, execution, checkpoint, outcome.usage, modelSecret)
+	return checkpoint, usage, nil
 }
 
 func completedReply(state *agent.AgentState) bool {
 	return state.ReplyRecovery != nil && !state.ReplyRecovery.Active &&
 		state.MiddlewareState[completedReplyMarker] == state.ReplyID
-}
-
-func finishInvestigation(runCtx, leaseCtx context.Context, db *storage.Database, org uuid.UUID,
-	execution storage.AgentExecution, runtime *agent.UnifiedAgent, usage investigation.Usage,
-) error {
-	if err := db.AuthorizeInvestigationReport(runCtx, org, execution); err != nil {
-		if errors.Is(err, authz.ErrNotAMember) || errors.Is(err, conversation.ErrUnknown) ||
-			errors.Is(err, storage.ErrAgentToolRunUnavailable) || errors.Is(err, context.DeadlineExceeded) {
-			return failAgentExecution(leaseCtx, db, org, execution, usage)
-		}
-		return err
-	}
-	instruction := message.UserMsg("operator", ConclusionInstructions)
-	if err := runtime.Observe(runCtx, []*message.Msg{instruction}); err != nil {
-		return failAgentExecution(leaseCtx, db, org, execution, usage)
-	}
-	report, err := runtime.GenerateStructuredResponseWithUsage(runCtx, investigation.ConclusionSchema())
-	if leaseCtx.Err() != nil {
-		return context.Cause(leaseCtx)
-	}
-	if report != nil && report.Usage != nil {
-		usage.InputTokens += int64(report.Usage.EffectiveInputTokens())
-		usage.OutputTokens += int64(report.Usage.OutputTokens)
-	}
-	if err != nil {
-		return failAgentExecution(leaseCtx, db, org, execution, usage)
-	}
-	conclusion, err := investigation.ParseConclusion(report.Output)
-	if err != nil {
-		return failAgentExecution(leaseCtx, db, org, execution, usage)
-	}
-
-	err = db.FinishAgentExecution(leaseCtx, org, execution, executionstate.Completed,
-		"", &conclusion, usage)
-	if errors.Is(err, storage.ErrAgentEvidenceUnavailable) || errors.Is(err, investigation.ErrInvalidConclusion) ||
-		errors.Is(err, authz.ErrNotAMember) || errors.Is(err, storage.ErrAgentToolRunUnavailable) {
-		return failAgentExecution(leaseCtx, db, org, execution, usage)
-	}
-	return err
 }
 
 func renewExecution(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution, revoke context.CancelCauseFunc) {
@@ -379,91 +350,10 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, saveDraft fu
 	}
 }
 
-func finishAgentReply(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
-	checkpoint *agent.AgentState, usage investigation.Usage, modelSecret string,
-) error {
-	index, start := terminalReply(checkpoint)
-	if index < 0 {
-		return failAgentExecution(ctx, db, org, execution, usage)
-	}
-	nativeMessage := checkpoint.Context[index]
-	var text strings.Builder
-	for _, block := range nativeMessage.Content[start:] {
-		if part, ok := block.(message.TextBlock); ok {
-			text.WriteString(part.Text)
-		}
-	}
-	native := text.String()
-	reply := redactModelSecret(strings.ReplaceAll(native, "\x00", ""), modelSecretForms(modelSecret))
-	if strings.TrimSpace(reply) == "" || utf8.RuneCountInString(reply) > conversation.MaxMessageTextLength {
-		return failAgentExecution(ctx, db, org, execution, usage)
-	}
-	var promoted []*agent.AgentState
-	if reply != native {
-		checkpoint.Context[index] = replaceFinalReply(nativeMessage, start, reply)
-		promoted = append(promoted, checkpoint)
-	}
-	err := db.FinishAgentExecution(ctx, org, execution, executionstate.Completed, reply, nil, usage, promoted...)
-	if errors.Is(err, authz.ErrNotAMember) || errors.Is(err, storage.ErrAgentToolRunUnavailable) {
-		return failAgentExecution(ctx, db, org, execution, usage)
-	}
-	return err
-}
-
 func failAgentExecution(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
 	usage investigation.Usage,
 ) error {
 	return db.FinishAgentExecution(ctx, org, execution, executionstate.Failed, "", nil, usage)
-}
-
-func terminalReply(state *agent.AgentState) (int, int) {
-	for index, msg := range slices.Backward(state.Context) {
-		if msg == nil || msg.Role != message.RoleAssistant || msg.ID != state.ReplyID {
-			continue
-		}
-		// Earlier Tool rounds share this Message.
-		start := 0
-		for i, block := range msg.Content {
-			switch block.(type) {
-			case message.ToolCallBlock, message.ToolResultBlock:
-				start = i + 1
-			}
-		}
-		return index, start
-	}
-	return -1, 0
-}
-
-func replaceFinalReply(native *message.Msg, start int, answer string) *message.Msg {
-	// Keep native block identities and opaque provider continuation blocks intact.
-	reply := *native
-	reply.Content = slices.Clone(native.Content)
-	lastText := -1
-	for i := start; i < len(reply.Content); i++ {
-		if _, ok := reply.Content[i].(message.TextBlock); ok {
-			lastText = i
-		}
-	}
-	if lastText < 0 {
-		reply.Content = append(reply.Content, message.TextBlock{Type: "text", Text: answer})
-		return &reply
-	}
-
-	remaining := []rune(answer)
-	for i := start; i <= lastText; i++ {
-		block, ok := reply.Content[i].(message.TextBlock)
-		if !ok {
-			continue
-		}
-		count := min(utf8.RuneCountInString(block.Text), len(remaining))
-		if i == lastText {
-			count = len(remaining)
-		}
-		block.Text = string(remaining[:count])
-		remaining = remaining[count:]
-		reply.Content[i] = block
-	}
-	return &reply
 }
 
 type executionReply struct {
