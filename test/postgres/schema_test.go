@@ -55,7 +55,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle", "0003_postmortem_generation"}) {
+	if !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle", "0004_postmortem_generation"}) {
 		t.Fatalf("fresh migration applied %v, want the current migration history", applied)
 	}
 	if applied, err := migrateTestDatabase(database, ctx); err != nil || len(applied) != 0 {
@@ -265,7 +265,7 @@ func TestLifecycleMigrationPreservesRetainedInvestigationWithoutExecution(t *tes
 	}
 	database := openDatabaseForTest(t, dsn)
 	applied, err := migrateTestDatabase(database, ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{"0002_investigation_lifecycle", "0003_postmortem_generation"}) {
+	if err != nil || !reflect.DeepEqual(applied, []string{"0002_investigation_lifecycle", "0004_postmortem_generation"}) {
 		t.Fatalf("forward migration = %v: %v", applied, err)
 	}
 	report, err := database.Investigation(ctx, org, retained)
@@ -430,7 +430,7 @@ func TestBaselineFailureRollsBackCompletely(t *testing.T) {
 	if _, err := connection.Exec(ctx, `DROP TRIGGER reject_migration_commit ON public.schema_migration`); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle", "0003_postmortem_generation"}) {
+	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle", "0004_postmortem_generation"}) {
 		t.Fatalf("retry after failed migration = %v, %v", applied, err)
 	}
 }
