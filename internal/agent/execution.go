@@ -158,6 +158,9 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	}
 	profile.SessionID = execution.SessionID()
 	profile.StateSaver = lifecycle
+	if execution.ConversationID != uuid.Nil {
+		profile.boundaryInput = chatSteeringBoundary(db, org, execution, saver)
+	}
 	profile.Hooks = append(slices.Clone(profile.Hooks), lifecycle)
 
 	runtime, err := NewAgent(profile.Config, checkpoint)

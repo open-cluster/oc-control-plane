@@ -41,6 +41,7 @@ func (r claimedReply) runChat(processCtx, leaseCtx, runCtx context.Context, stop
 			return handleAskUser(runCtx, r.runtime, r.lifecycle.AgentStateSaver, request, secretForms)
 		}
 	}
+	runCtx = agent.WithThreadInput(runCtx, uint64(r.execution.MessageSequence))
 	checkpoint, usage, err := r.runNativeReply(processCtx, leaseCtx, runCtx, stop, input, saveDraft, askUser)
 	if checkpoint == nil {
 		return err
@@ -63,6 +64,9 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 			currentTokens := chatModel.CountTokens([]*message.Msg{message.UserMsg("user", input.Text)}, nil)
 			for _, previous := range input.Interrupted {
 				marker := "The reply to the preceding Message ended with status " + string(previous.Status) + "."
+				if previous.UnappliedSteering {
+					marker = "The preceding steering Message belonged to an earlier completed turn and was not applied to that reply."
+				}
 				history := []*message.Msg{
 					message.UserMsg("user", previous.Text),
 					message.UserMsg("user", marker),

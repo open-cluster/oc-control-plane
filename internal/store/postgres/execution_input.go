@@ -15,6 +15,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -462,8 +463,9 @@ type ChatInput struct {
 }
 
 type InterruptedChatInput struct {
-	Text   string
-	Status execution.Status
+	Text              string
+	Status            execution.Status
+	UnappliedSteering bool
 }
 
 func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim AgentExecution, after int64) (ChatInput, error) {
@@ -499,7 +501,7 @@ func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim Agen
 		rows, err := queries.InterruptedConversationInputs(ctx, dbgen.InterruptedConversationInputsParams{
 			OrgID:           org,
 			ConversationID:  claim.ConversationID,
-			MessageSequence: claim.MessageSequence,
+			MessageSequence: pgtype.Int8{Int64: claim.MessageSequence, Valid: true},
 			UserRole:        int16(conversation.RoleUser),
 			AfterSequence:   after,
 			PageSize:        historyPageSize,
@@ -518,7 +520,9 @@ func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim Agen
 			if !allowed {
 				continue
 			}
-			input.Interrupted = append(input.Interrupted, InterruptedChatInput{Text: row.Text, Status: execution.Status(row.Status)})
+			input.Interrupted = append(input.Interrupted, InterruptedChatInput{
+				Text: row.Text, Status: execution.Status(row.Status), UnappliedSteering: row.UnappliedSteering,
+			})
 		}
 		return nil
 	})
