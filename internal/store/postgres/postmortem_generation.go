@@ -15,9 +15,11 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 const PostmortemGenerationQueue = "postmortem_generation"
+const failedPostmortemGeneration = "postmortem generation could not be completed"
 
 type PostmortemGenerationJob struct {
 	OrgID       uuid.UUID `json:"orgId"`
@@ -56,26 +58,20 @@ func (p *Database) QueuePostmortemGeneration(
 
 	var operation postmortem.Generation
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := authorizeAgentActor(ctx, p.queries.WithTx(tx), org, authz.PostmortemWrite, actor.UserID().String()); err != nil {
+		queries := p.queries.WithTx(tx)
+		if err := authorizeAgentActor(ctx, queries, org, authz.PostmortemWrite, actor.UserID().String()); err != nil {
 			return err
 		}
-		var eligible bool
-		err := tx.QueryRow(ctx, `SELECT status = $3 AND resolved_at IS NOT NULL
-			FROM incident WHERE org_id = $1 AND incident_id = $2 FOR UPDATE`,
-			org, incidentID, int16(incident.StatusResolved)).Scan(&eligible)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return postmortem.ErrUnknown
-		}
+		eligible, err := lockPostmortemIncident(ctx, queries, org, incidentID)
 		if err != nil {
 			return err
 		}
 
-		var user uuid.UUID
-		var savedDigest []byte
-		err = tx.QueryRow(ctx, `SELECT user_id, input_digest FROM postmortem_generation
-			WHERE org_id = $1 AND incident_id = $2 AND operation_id = $3`, org, incidentID, id).Scan(&user, &savedDigest)
+		existing, err := queries.GetPostmortemRequest(ctx, dbgen.GetPostmortemRequestParams{
+			OrgID: org, IncidentID: incidentID, OperationID: id,
+		})
 		if err == nil {
-			if user != actor.UserID() || !bytes.Equal(savedDigest, digest[:]) {
+			if existing.UserID != actor.UserID() || !bytes.Equal(existing.InputDigest, digest[:]) {
 				return postmortem.ErrGenerationConflict
 			}
 			operation, err = readPostmortemOperation(ctx, tx, org, incidentID, id)
@@ -87,6 +83,7 @@ func (p *Database) QueuePostmortemGeneration(
 		if !eligible {
 			return postmortem.ErrNotEligible
 		}
+		// River owns the job schema and applies its migrations separately from sqlc.
 		var pending bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (
 			SELECT 1 FROM postmortem_generation g JOIN river_job j ON j.id = g.job_id
@@ -119,18 +116,28 @@ func (p *Database) QueuePostmortemGeneration(
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO postmortem_generation (
-			org_id, incident_id, operation_id, user_id, session_id, source_address, request_id,
-			expected_revision, expected_status, human_input, input_digest, job_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-			org, incidentID, id, actor.UserID(), actor.SessionID(), actor.SourceAddress(), actor.RequestID(),
-			current.Revision, string(current.Status), input, digest[:], job.Job.ID)
+		err = queries.InsertPostmortemGeneration(ctx, dbgen.InsertPostmortemGenerationParams{
+			OrgID: org, IncidentID: incidentID, OperationID: id, UserID: actor.UserID(),
+			SessionID: actor.SessionID(), SourceAddress: actor.SourceAddress(), RequestID: actor.RequestID(),
+			ExpectedRevision: int32(current.Revision), ExpectedStatus: string(current.Status),
+			HumanInput: input, InputDigest: digest[:], JobID: job.Job.ID,
+		})
 		if err == nil {
 			operation = postmortem.Generation{OperationID: id, Status: "queued"}
 		}
 		return err
 	})
 	return operation, err
+}
+
+func lockPostmortemIncident(ctx context.Context, queries *dbgen.Queries, org, incidentID uuid.UUID) (bool, error) {
+	eligible, err := queries.LockPostmortemIncident(ctx, dbgen.LockPostmortemIncidentParams{
+		OrgID: org, IncidentID: incidentID, ResolvedStatus: int16(incident.StatusResolved),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, postmortem.ErrUnknown
+	}
+	return eligible, err
 }
 
 func (p *Database) PostmortemGeneration(ctx context.Context, org, incidentID, id uuid.UUID) (postmortem.Generation, error) {
@@ -156,7 +163,7 @@ func readPostmortemOperation(ctx context.Context, queries querier, org, incident
 		return postmortem.Generation{}, postmortem.ErrUnknown
 	}
 	if operation.Status == "failed" && operation.Error == "" {
-		operation.Error = "postmortem generation could not be completed"
+		operation.Error = failedPostmortemGeneration
 	}
 	return operation, err
 }
@@ -182,14 +189,16 @@ func (p *Database) RunPostmortemGeneration(
 		if err := store.lockAttempt(ctx, tx); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `SELECT expected_revision, expected_status, human_input
-			FROM postmortem_generation WHERE org_id = $1 AND incident_id = $2 AND operation_id = $3
-			  AND job_id = $4 AND outcome = ''`, args.OrgID, args.IncidentID, args.OperationID, job.ID).
-			Scan(&store.expectedRevision, &store.expectedStatus, &input); err != nil {
+		queries := p.queries.WithTx(tx)
+		intent, err := queries.GetPendingPostmortemGeneration(ctx, dbgen.GetPendingPostmortemGenerationParams{
+			OrgID: org, IncidentID: args.IncidentID, OperationID: args.OperationID, JobID: job.ID,
+		})
+		if err != nil {
 			return err
 		}
-		var err error
-		actor, err = store.generationActor(ctx, tx)
+		store.expectedRevision, store.expectedStatus = int(intent.ExpectedRevision), postmortem.Status(intent.ExpectedStatus)
+		input = intent.HumanInput
+		actor, err = store.generationActor(ctx, queries)
 		return err
 	})
 	if err == nil {
@@ -248,9 +257,18 @@ func (s postmortemGenerationStore) publish(
 		if err := s.lockAttempt(ctx, tx); err != nil {
 			return err
 		}
-		actor, err := s.generationActor(ctx, tx)
+		queries := s.queries.WithTx(tx)
+		actor, err := s.generationActor(ctx, queries)
 		if err != nil {
 			return err
+		}
+		args := s.job.Args
+		eligible, err := lockPostmortemIncident(ctx, queries, args.OrgID, args.IncidentID)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			return postmortem.ErrNotEligible
 		}
 		result, err = save(tx, actor)
 		if err != nil {
@@ -261,26 +279,24 @@ func (s postmortemGenerationStore) publish(
 	return result, err
 }
 
-func (s postmortemGenerationStore) generationActor(ctx context.Context, tx pgx.Tx) (authz.Principal, error) {
+func (s postmortemGenerationStore) generationActor(ctx context.Context, queries *dbgen.Queries) (authz.Principal, error) {
 	args := s.job.Args
-	var user, session uuid.UUID
-	var address, request, name, email, role string
-	err := tx.QueryRow(ctx, `SELECT g.user_id, g.session_id, g.source_address, g.request_id,
-		u.display_name, u.email, membership.role
-	FROM postmortem_generation g
-	JOIN organization_membership membership ON membership.org_id = g.org_id AND membership.user_id = g.user_id
-	JOIN app_user u ON u.user_id = g.user_id AND u.disabled_at IS NULL
-	WHERE g.org_id = $1 AND g.incident_id = $2 AND g.operation_id = $3
-	FOR SHARE OF membership, u`, args.OrgID, args.IncidentID, args.OperationID).
-		Scan(&user, &session, &address, &request, &name, &email, &role)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !authz.Role(role).Grants(authz.PostmortemWrite) {
+	requester, err := queries.LockPostmortemRequester(ctx, dbgen.LockPostmortemRequesterParams{
+		OrgID: args.OrgID, IncidentID: args.IncidentID, OperationID: args.OperationID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return authz.Principal{}, authz.ErrNotAMember
 	}
 	if err != nil {
 		return authz.Principal{}, err
 	}
-	actor, err := authz.NewPrincipal(user, session, name, email, authz.Membership{Organization: args.OrgID, Role: authz.Role(role)})
-	return actor.WithRequest(address, request), err
+	role := authz.Role(requester.Role)
+	if !role.Grants(authz.PostmortemWrite) {
+		return authz.Principal{}, authz.ErrNotAMember
+	}
+	actor, err := authz.NewPrincipal(requester.UserID, requester.SessionID, requester.DisplayName, requester.Email,
+		authz.Membership{Organization: args.OrgID, Role: role})
+	return actor.WithRequest(requester.SourceAddress, requester.RequestID), err
 }
 
 func (s postmortemGenerationStore) lockAttempt(ctx context.Context, tx pgx.Tx) error {
@@ -298,17 +314,35 @@ func (s postmortemGenerationStore) lockAttempt(ctx context.Context, tx pgx.Tx) e
 
 func (s postmortemGenerationStore) complete(ctx context.Context, tx pgx.Tx, status string, revision int, note string) error {
 	args := s.job.Args
-	result, err := tx.Exec(ctx, `UPDATE postmortem_generation
-		SET outcome = $5, revision = $6, error_message = $7, human_input = '{}'::jsonb
-		WHERE org_id = $1 AND incident_id = $2 AND operation_id = $3 AND job_id = $4 AND outcome = ''`,
-		args.OrgID, args.IncidentID, args.OperationID, s.job.ID, status, revision, note)
+	rows, err := s.queries.WithTx(tx).FinishPostmortemGeneration(ctx, dbgen.FinishPostmortemGenerationParams{
+		OrgID: args.OrgID, IncidentID: args.IncidentID, OperationID: args.OperationID,
+		JobID: s.job.ID, Outcome: status, Revision: int32(revision), ErrorMessage: note,
+	})
 	if err != nil {
 		return err
 	}
-	if result.RowsAffected() != 1 {
+	if rows != 1 {
 		return postmortem.ErrGenerationConflict
 	}
 	_, err = river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, s.job)
+	return err
+}
+
+// PruneAbandonedPostmortemInput settles operations whose River job can no longer run.
+func (p *Database) PruneAbandonedPostmortemInput(ctx context.Context) error {
+	_, err := p.pool.Exec(ctx, `WITH abandoned AS (
+		SELECT g.org_id, g.incident_id, g.operation_id
+		FROM postmortem_generation g
+		WHERE g.outcome = '' AND NOT EXISTS (
+			SELECT 1 FROM river_job j WHERE j.id = g.job_id
+			AND j.state IN ('available', 'pending', 'running', 'scheduled', 'retryable')
+		)
+		ORDER BY g.org_id, g.incident_id, g.operation_id
+		LIMIT 1000 FOR UPDATE OF g SKIP LOCKED
+	)
+	UPDATE postmortem_generation g SET outcome = 'failed', error_message = $1, human_input = '{}'::jsonb
+	FROM abandoned a
+	WHERE (g.org_id, g.incident_id, g.operation_id) = (a.org_id, a.incident_id, a.operation_id)`, failedPostmortemGeneration)
 	return err
 }
 

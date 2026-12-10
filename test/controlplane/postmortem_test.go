@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/auth/session"
+	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
 
@@ -143,7 +144,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 			t.Fatalf("delivery = %d: %s", status, body)
 		}
 	}
-	incident := plane.incidentByTitle(t, name)
+	incidentID := plane.incidentByTitle(t, name)
 	connection, err := pgx.Connect(t.Context(), plane.dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +170,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		UNION ALL
 		SELECT org_id, conversation_id, 2, 1, 'author', 'On call',
 		       'Web testimony linked to a private Investigation.', now()-interval '1 hour', now(), investigation_id
-		  FROM sources CROSS JOIN private_investigation WHERE source = 'web'`, surfaceOrg, incident)
+		  FROM sources CROSS JOIN private_investigation WHERE source = 'web'`, surfaceOrg, incidentID)
 	if err != nil || seeded.RowsAffected() != 3 {
 		t.Fatalf("seeding Web and Slack testimony: %d rows, %v", seeded.RowsAffected(), err)
 	}
@@ -181,7 +182,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		    jsonb_build_object('status', 'supported_explanation', 'summary', 'Checkout exhausted its connections.',
 		        'findings', jsonb_build_array(jsonb_build_object('kind', 'cause', 'statement', 'The pool exhausted its connections.',
 		            'evidenceRefs', jsonb_build_array(jsonb_build_object('toolRunId', $4::uuid))))))`,
-		surfaceOrg, incident, assessment, successfulRead); err != nil {
+		surfaceOrg, incidentID, assessment, successfulRead); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := connection.Exec(t.Context(), `
@@ -192,11 +193,11 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		surfaceOrg, assessment, successfulRead, failedRead); err != nil {
 		t.Fatal(err)
 	}
-	url := plane.base(surfaceOrg) + "/incidents/" + incident + "/postmortem"
+	url := plane.base(surfaceOrg) + "/incidents/" + incidentID + "/postmortem"
 	var firstSeenAt time.Time
 	if err := connection.QueryRow(t.Context(), `
 		SELECT first_seen_at FROM incident
-		WHERE org_id = $1 AND incident_id = $2`, surfaceOrg, incident).Scan(&firstSeenAt); err != nil {
+		WHERE org_id = $1 AND incident_id = $2`, surfaceOrg, incidentID).Scan(&firstSeenAt); err != nil {
 		t.Fatal(err)
 	}
 	report := func(summary string, citation uuid.UUID, milestone int) string {
@@ -302,7 +303,7 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 			t.Fatalf("expected one prepared snapshot, got %d messages", len(captured))
 		}
 		snapshot := *captured[1].GetTextContent("")
-		for _, fact := range []string{incident, name, "On call", "Observed the rollback.", "Rolled back the deployment.",
+		for _, fact := range []string{incidentID, name, "On call", "Observed the rollback.", "Rolled back the deployment.",
 			assessment.String(), successfulRead.String()} {
 			if !strings.Contains(snapshot, fact) {
 				t.Errorf("snapshot omitted %q", fact)
@@ -357,6 +358,23 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	decodeInto(t, body, &reviewed)
 	agent.results <- report("A stale generation completed after review.", successfulRead, 1)
 	awaitPostmortemGeneration(t, plane, url, pending, "failed")
+	status, pending = plane.call(t, http.MethodPost, url+"/regenerate", nil)
+	if status != http.StatusAccepted {
+		t.Fatalf("admit generation before Incident reopening = %d: %s", status, pending)
+	}
+	select {
+	case <-agent.requests:
+	case <-time.After(8 * time.Second):
+		t.Fatal("regeneration did not start before Incident reopening")
+	}
+	if _, err := connection.Exec(t.Context(), "UPDATE incident SET status = $3, resolved_at = NULL WHERE org_id = $1 AND incident_id = $2", surfaceOrg, incidentID, int16(incident.StatusOpen)); err != nil {
+		t.Fatal(err)
+	}
+	agent.results <- report("An Incident reopened during inference.", successfulRead, 1)
+	awaitPostmortemGeneration(t, plane, url, pending, "failed")
+	if _, err := connection.Exec(t.Context(), "UPDATE incident SET status = $3, resolved_at = $4 WHERE org_id = $1 AND incident_id = $2", surfaceOrg, incidentID, int16(incident.StatusResolved), started.Add(20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	for _, result := range []string{
 		"",
 		report("", successfulRead, 1),
@@ -375,6 +393,69 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 			t.Fatalf("invalid generation admission: %d: %s", status, body)
 		}
 		awaitPostmortemGeneration(t, plane, url, body, "failed")
+	}
+	if _, err := connection.Exec(t.Context(), `
+		CREATE FUNCTION break_postmortem_input() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			NEW.human_input := to_jsonb(NEW.human_input::text);
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER break_postmortem_input BEFORE INSERT ON postmortem_generation
+		FOR EACH ROW EXECUTE FUNCTION break_postmortem_input();`); err != nil {
+		t.Fatal(err)
+	}
+	status, pending = plane.call(t, http.MethodPost, url+"/regenerate", map[string]string{"impact": "Discarded input"})
+	if status != http.StatusAccepted {
+		t.Fatalf("admit generation before retry exhaustion = %d: %s", status, pending)
+	}
+	var exhausted postmortem.Generation
+	decodeInto(t, pending, &exhausted)
+	settle := time.Now().Add(25 * time.Second)
+	for {
+		var state string
+		var attempt, maxAttempts int
+		if err := connection.QueryRow(t.Context(), `SELECT j.state, j.attempt, j.max_attempts
+			FROM postmortem_generation g JOIN river_job j ON j.id = g.job_id
+			WHERE g.org_id = $1 AND g.incident_id = $2 AND g.operation_id = $3`,
+			surfaceOrg, incidentID, exhausted.OperationID).Scan(&state, &attempt, &maxAttempts); err != nil {
+			t.Fatal(err)
+		}
+		if state == "discarded" && attempt == maxAttempts && attempt == 3 {
+			break
+		}
+		if time.Now().After(settle) {
+			t.Fatalf("River operation did not exhaust its retry budget: %s attempt %d/%d", state, attempt, maxAttempts)
+		}
+		if state == "retryable" {
+			if _, err := connection.Exec(t.Context(), `UPDATE river_job j SET scheduled_at = now()
+				FROM postmortem_generation g WHERE g.job_id = j.id AND j.state = 'retryable'
+				AND g.org_id = $1 AND g.incident_id = $2 AND g.operation_id = $3`,
+				surfaceOrg, incidentID, exhausted.OperationID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, err := connection.Exec(t.Context(), `INSERT INTO river_job (kind, args, max_attempts)
+		VALUES ('postmortem_input_retention', '{}', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	awaitPostmortemGeneration(t, plane, url, pending, "failed")
+	settle = time.Now().Add(10 * time.Second)
+	for {
+		var scrubbed bool
+		if err := connection.QueryRow(t.Context(), `SELECT outcome = 'failed' AND human_input = '{}'::jsonb
+			FROM postmortem_generation WHERE org_id = $1 AND incident_id = $2 AND operation_id = $3`,
+			surfaceOrg, incidentID, exhausted.OperationID).Scan(&scrubbed); err != nil {
+			t.Fatal(err)
+		}
+		if scrubbed {
+			break
+		}
+		if time.Now().After(settle) {
+			t.Fatal("exhausted generation retained private input")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	requests := len(agent.requests)
 	status, body = plane.call(t, http.MethodPost, url+"/regenerate", map[string]string{

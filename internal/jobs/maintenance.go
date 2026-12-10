@@ -18,10 +18,13 @@ import (
 type sessionCleanup struct{}
 type auditRetention struct{}
 type changeRetention struct{}
+type postmortemInputRetention struct{}
 
 func (sessionCleanup) Kind() string  { return "session_cleanup" }
 func (auditRetention) Kind() string  { return "audit_retention" }
 func (changeRetention) Kind() string { return "change_retention" }
+
+func (postmortemInputRetention) Kind() string { return "postmortem_input_retention" }
 
 func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, changeRetentionDays int,
 	chatModel model.ChatModel, modelSecret string, titleWorkers int,
@@ -48,6 +51,13 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 		return changePruner.Sweep(ctx)
 	}))
 
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[postmortemInputRetention]) error {
+		if err := db.PruneAbandonedPostmortemInput(ctx); err != nil {
+			return errors.New("could not prune abandoned Postmortem input")
+		}
+		return nil
+	}))
+
 	return db.StartRiver(ctx, &river.Config{
 		Logger:      logger,
 		MaxAttempts: 3,
@@ -61,6 +71,7 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 			sweepEvery(sessionCleanup{}, time.Minute),
 			sweepEvery(auditRetention{}, time.Hour),
 			sweepEvery(changeRetention{}, time.Hour),
+			sweepEvery(postmortemInputRetention{}, time.Hour),
 		},
 	})
 }
