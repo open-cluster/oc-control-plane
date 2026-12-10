@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
@@ -363,6 +364,10 @@ func insertConversationMessage(
 		ClientMessageID: clientID, ProviderMessageID: providerMessageID,
 	})
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "conversation_message_client_id_unique" {
+			return conversation.Message{}, conversation.ErrClientMessageConflict
+		}
 		return conversation.Message{}, fmt.Errorf("appending a Message: %w", err)
 	}
 	if err := queries.TouchConversation(ctx, dbgen.TouchConversationParams{

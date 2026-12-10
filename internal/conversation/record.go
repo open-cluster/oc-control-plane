@@ -60,6 +60,7 @@ var (
 	ErrIncidentUnknown       = errors.New("incident unknown")
 	ErrBadCursor             = errors.New("after is not a page position from a previous response")
 	ErrQueueFull             = errors.New("this organization has too much work waiting")
+	ErrSteeringConflict      = errors.New("the Chat execution is not accepting steering")
 	ErrClientMessageConflict = errors.New("client message ID already names different input")
 	ErrChatUnavailable       = errors.New("this deployment has no model provider configured for Chat")
 	ErrInputConflict         = errors.New("the question is no longer pending or already has a different answer")
@@ -85,6 +86,7 @@ type Message struct {
 	Text                    string
 	SourceReference         string
 	ExecutionID             uuid.UUID
+	SteeringStatus          string
 	CreatedAt               time.Time
 }
 
@@ -146,6 +148,7 @@ type Store interface {
 	DeleteConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID) error
 	ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (MessagePage, error)
 	AdmitConversationMessage(ctx context.Context, who authz.Principal, org, id, clientMessageID uuid.UUID, input NewMessage, replayOnly bool) (AcceptedMessage, error)
+	SteerChatExecution(ctx context.Context, who authz.Principal, org, chat, id, clientMessageID uuid.UUID, text string) (Message, error)
 	ChatExecutionSnapshot(ctx context.Context, viewer authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
 	AnswerChatInput(ctx context.Context, who authz.Principal, org, chat, id, occurrence uuid.UUID, answer tool.AskUserMetadata) error
 	CancelChatExecution(ctx context.Context, who authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)

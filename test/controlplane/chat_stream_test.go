@@ -117,6 +117,9 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 
 	response := openSnapshotStream(t, &proxied, accepted.EventsURL)
 	defer func() { _ = response.Body.Close() }()
+	if got := response.Header.Get("Cache-Control"); got != "no-store, no-transform" {
+		t.Fatalf("stream cache control = %q; transforming proxies can buffer execution updates", got)
+	}
 	close(start)
 	scanner := bufio.NewScanner(response.Body)
 	readSnapshot := func(scanner *bufio.Scanner) (execution.Snapshot, bool) {

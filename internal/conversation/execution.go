@@ -3,6 +3,8 @@ package conversation
 import (
 	"context"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
@@ -93,4 +95,32 @@ func (h Handlers) answerExecutionInput(writer http.ResponseWriter, request *http
 	}
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.WriteHeader(http.StatusAccepted)
+}
+
+func (h Handlers) steerExecution(writer http.ResponseWriter, request *http.Request) {
+	principal, org, chat, execution, ok := h.executionAddress(writer, request)
+	if !ok {
+		return
+	}
+	var input struct {
+		ClientMessageID uuid.UUID `json:"clientMessageId"`
+		Text            string    `json:"text"`
+	}
+	if !h.decode(writer, request, &input) {
+		return
+	}
+	text := strings.TrimSpace(input.Text)
+	if input.ClientMessageID == uuid.Nil || text == "" || strings.ContainsRune(text, 0) || utf8.RuneCountInString(text) > MaxMessageTextLength {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a clientMessageId and a message of up to 8192 characters"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
+	defer cancel()
+	message, err := h.Store.SteerChatExecution(ctx, principal, org, chat, execution, input.ClientMessageID, text)
+	if err != nil {
+		h.fail(writer, request, err)
+		return
+	}
+	writer.Header().Set("Cache-Control", "no-store")
+	writeJSON(writer, http.StatusAccepted, messageViewOf(message))
 }

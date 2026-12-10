@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/google/uuid"
@@ -20,6 +21,7 @@ type AgentStateSaver struct {
 	organization uuid.UUID
 	database     *Database
 	execution    AgentExecution
+	threadCursor atomic.Uint64
 }
 
 var _ agent.StateSaver = (*AgentStateSaver)(nil)
@@ -47,10 +49,17 @@ func (s *AgentStateSaver) SaveState(ctx context.Context, session string, state *
 		if err != nil {
 			return err
 		}
-		return writeAgentCheckpoint(ctx, s.database.queries.WithTx(tx), s.organization, s.execution, checkpoint)
+		queries := s.database.queries.WithTx(tx)
+		if err := s.markChatSteeringApplied(ctx, queries, state); err != nil {
+			return err
+		}
+		return writeAgentCheckpoint(ctx, queries, s.organization, s.execution, checkpoint)
 	})
-	if err == nil && consumed {
-		s.execution.pendingInput.Answer = nil
+	if err == nil {
+		s.threadCursor.Store(state.ThreadCursor)
+		if consumed {
+			s.execution.pendingInput.Answer = nil
+		}
 	}
 	return err
 }
@@ -114,6 +123,9 @@ func (s *AgentStateSaver) Restore(ctx context.Context) (*agent.AgentState, uuid.
 	})
 	if err != nil {
 		return nil, uuid.Nil, err
+	}
+	if state != nil {
+		s.threadCursor.Store(state.ThreadCursor)
 	}
 	return state, writer, nil
 }

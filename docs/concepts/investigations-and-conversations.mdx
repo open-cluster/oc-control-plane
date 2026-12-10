@@ -7,7 +7,9 @@ Use web Chat for operational questions and follow-ups. Start an Investigation wh
 
 ## Conversations and follow-ups
 
-Keep related questions in the same Conversation. For example, ask “Why did checkout latency rise?” and then “Does the deployment at 09:42 explain it?” Chat can use connected sources to answer. Each submitted Message queues its own reply, and replies use prior context in Conversation order. The Messages endpoint keeps their visible history available. Ask for a fresh read when conditions change.
+Keep related questions in the same Conversation. For example, ask “Why did checkout latency rise?” and then “Does the deployment at 09:42 explain it?” Chat can use connected sources to answer. Each new question queues its own reply, and replies use prior context in Conversation order. The Messages endpoint keeps their visible history available. Ask for a fresh read when conditions change.
+
+To refine an answer while web Chat is working, [steer the running execution](/api-reference/conversations/steer-a-running-chat). For example, ask it to focus on the West region. The instruction enters context at the next reasoning step. If the reply settles first, the Message stays in history with an unapplied status.
 
 Create a Conversation with an optional title or Incident association. When the title is empty, OpenCluster immediately uses an excerpt of your first Message. As it starts answering, it suggests a short title in the background using the full Message, in the same language. A queued Chat keeps its excerpt until work begins. If title generation is unavailable, the excerpt remains. You can rename the Conversation at any time; an automatic title never replaces your chosen title.
 

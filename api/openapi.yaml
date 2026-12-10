@@ -816,6 +816,33 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ExecutionSnapshot" }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/conversations/{conversation}/executions/{execution}/steer:
+    parameters: *chat-execution-path
+    post:
+      <<: *privileged-write
+      x-opencluster-idempotency: client-message-id
+      operationId: steerChatExecution
+      summary: Steer a running Chat
+      description: Add an instruction to the addressed Chat execution. The instruction is durable when accepted and enters context at the next safe reasoning step. If the turn settles first, the Message stays visible with an unapplied status. Submit a separate question through the append Message operation.
+      tags: [Conversations]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [clientMessageId, text]
+              properties:
+                clientMessageId: { $ref: "#/components/schemas/UUID" }
+                text: { type: string, minLength: 1, maxLength: 8192 }
+      responses:
+        "202": { description: The instruction was durably accepted., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationMessage" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations/{conversation}/executions/{execution}/input:
     parameters: *chat-execution-path
     post:
@@ -1944,6 +1971,7 @@ components:
         text: { type: string, minLength: 1, maxLength: 8192 }
         sourceReference: { type: string, maxLength: 1024 }
         executionId: { $ref: "#/components/schemas/UUID", description: Execution for a user Message in native Chat. }
+        steeringStatus: { type: string, enum: [accepted, applied, unapplied], description: The current outcome of an instruction for an existing execution. }
         createdAt: { $ref: "#/components/schemas/Timestamp" }
     ConversationList:
       type: object
