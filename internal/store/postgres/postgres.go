@@ -9,6 +9,8 @@ import (
 	"github.com/exaring/otelpgx"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"github.com/open-cluster/oc-control-plane/internal/migration"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
@@ -63,4 +65,15 @@ func (d *Database) Close() {
 
 func (d *Database) CheckSchema(ctx context.Context) error {
 	return migration.Check(ctx, d.pool)
+}
+
+func (d *Database) StartRiver(ctx context.Context, config *river.Config) (func(context.Context) error, error) {
+	client, err := river.NewClient(riverpgxv5.New(d.pool), config)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.Start(ctx); err != nil {
+		return nil, err
+	}
+	return client.Stop, nil
 }

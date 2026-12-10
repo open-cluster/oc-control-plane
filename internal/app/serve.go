@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/open-cluster/oc-control-plane/internal/jobs"
 	"github.com/open-cluster/oc-control-plane/internal/server"
 )
 
@@ -31,6 +33,23 @@ func serve(ctx context.Context, process assembled) error {
 		return err
 	}
 	defer relays.stop(defaultShutdownTimeout, logger)
+
+	jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelJobs()
+	stopStartupCancel := context.AfterFunc(ctx, cancelJobs)
+	stopMaintenance, err := jobs.StartMaintenance(jobCtx, process.database, logger, defaultChangeRetentionDays)
+	stopStartupCancel()
+	if err != nil {
+		return fmt.Errorf("starting maintenance jobs: %w", err)
+	}
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultShutdownTimeout)
+		defer cancel()
+		if err := stopMaintenance(shutdown); err != nil {
+			logger.Error("maintenance jobs did not drain", slog.String("error", err.Error()))
+			cancelJobs()
+		}
+	}()
 
 	if process.onListen != nil {
 		process.onListen(httpServer.Addr())

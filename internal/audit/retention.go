@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -32,36 +33,23 @@ type Retentions interface {
 type Pruner struct {
 	Retentions Retentions
 	Logger     *slog.Logger
-	Interval   time.Duration
 	Now        func() time.Time
 }
 
-func (p Pruner) Run(ctx context.Context) {
-	ticker := time.NewTicker(p.Interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			p.Sweep(ctx)
-		}
-	}
-}
-
-func (p Pruner) Sweep(ctx context.Context) {
+func (p Pruner) Sweep(ctx context.Context) error {
 	declared, err := p.Retentions.DeclaredRetentions(ctx)
 	if err != nil {
 		p.Logger.ErrorContext(ctx, "the declared audit retention schedules could not be read",
 			slog.String("error", err.Error()))
-		return
+		return errors.New("could not read audit retention schedules")
 	}
 
+	var failed bool
 	for _, retention := range declared {
 
 		removed, pruneErr := p.prune(ctx, retention)
 		if pruneErr != nil {
+			failed = true
 			p.Logger.ErrorContext(ctx, "a tenant's audit retention schedule could not be applied",
 				slog.String("organization", retention.Organization.String()),
 				slog.Int("retention_days", retention.Days),
@@ -76,6 +64,10 @@ func (p Pruner) Sweep(ctx context.Context) {
 			slog.Int("retention_days", retention.Days),
 			slog.Int64("removed", removed))
 	}
+	if failed {
+		return errors.New("could not apply every audit retention schedule")
+	}
+	return nil
 }
 
 func (p Pruner) prune(ctx context.Context, retention Retention) (int64, error) {

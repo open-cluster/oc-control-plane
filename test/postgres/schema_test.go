@@ -76,6 +76,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		"integration_connect_flow", "integration_installation", "investigation",
 		"investigation_tool_run", "local_password", "oidc_sign_in_flow", "organization",
 		"organization_membership", "postmortem", "relay_bootstrap_token", "relay_job", "relay_registration",
+		"river_job", "river_leader", "river_migration", "river_notification", "river_queue",
 		"schema_migration", "session", "slack_conversation",
 		"slack_reply", "webhook_delivery",
 	}
@@ -187,7 +188,8 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 			(SELECT 1 FROM pg_constraint c WHERE c.conrelid=(quote_ident(t.schemaname)||'.'||quote_ident(t.tablename))::regclass AND c.contype='p'))`,
 		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND column_name='org_id'
 			AND (data_type <> 'uuid' OR (table_name NOT IN ('audit_event','session') AND is_nullable <> 'NO')))`,
-		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND column_name='updated_at' AND column_default IS NOT NULL)`,
+		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+			AND table_name <> 'river_queue' AND column_name='updated_at' AND column_default IS NOT NULL)`,
 		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns col WHERE col.table_schema='public' AND col.column_name='org_id'
 			AND col.table_name <> 'organization' AND NOT EXISTS (
 				SELECT 1 FROM pg_constraint c JOIN unnest(c.conkey) key(attnum) ON true

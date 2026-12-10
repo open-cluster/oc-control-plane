@@ -1,0 +1,71 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+
+	"github.com/open-cluster/oc-control-plane/internal/audit"
+	"github.com/open-cluster/oc-control-plane/internal/changes"
+	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
+)
+
+type sessionCleanup struct{}
+type auditRetention struct{}
+type changeRetention struct{}
+
+func (sessionCleanup) Kind() string  { return "session_cleanup" }
+func (auditRetention) Kind() string  { return "audit_retention" }
+func (changeRetention) Kind() string { return "change_retention" }
+
+func StartMaintenance(ctx context.Context, db *storage.Database, logger *slog.Logger, changeRetentionDays int) (func(context.Context) error, error) {
+	workers := river.NewWorkers()
+	auditPruner := audit.Pruner{Retentions: db, Logger: logger}
+	changePruner := changes.Pruner{Retention: db, Logger: logger, Days: changeRetentionDays}
+
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[sessionCleanup]) error {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := db.PruneSessions(ctx); err != nil {
+			logger.ErrorContext(ctx, "session cleanup failed", slog.String("error", err.Error()))
+			return errors.New("could not prune sessions")
+		}
+		return nil
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[auditRetention]) error {
+		return auditPruner.Sweep(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[changeRetention]) error {
+		return changePruner.Sweep(ctx)
+	}))
+
+	return db.StartRiver(ctx, &river.Config{
+		Logger:      logger,
+		MaxAttempts: 3,
+		Workers:     workers,
+		Queues: map[string]river.QueueConfig{
+			river.QueueDefault: {MaxWorkers: 3},
+		},
+		PeriodicJobs: []*river.PeriodicJob{
+			sweepEvery(sessionCleanup{}, time.Minute),
+			sweepEvery(auditRetention{}, time.Hour),
+			sweepEvery(changeRetention{}, time.Hour),
+		},
+	})
+}
+
+func sweepEvery(args river.JobArgs, interval time.Duration) *river.PeriodicJob {
+	return river.NewPeriodicJob(river.PeriodicInterval(interval), func() (river.JobArgs, *river.InsertOpts) {
+		return args, &river.InsertOpts{UniqueOpts: river.UniqueOpts{
+			ByQueue: true,
+			ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
+				rivertype.JobStateRetryable, rivertype.JobStateScheduled,
+			},
+		}}
+	}, &river.PeriodicJobOpts{ID: args.Kind(), RunOnStart: true})
+}

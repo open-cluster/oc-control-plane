@@ -2,18 +2,12 @@ package app
 
 import (
 	"context"
-	"log/slog"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/open-cluster/oc-control-plane/internal/agent"
-	"github.com/open-cluster/oc-control-plane/internal/audit"
-	"github.com/open-cluster/oc-control-plane/internal/changes"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/slack"
 )
-
-const auditPruneInterval = time.Hour
 
 func startWorkers(ctx context.Context, group *errgroup.Group, process assembled) {
 	if process.prepareExecution != nil {
@@ -31,41 +25,7 @@ func startWorkers(ctx context.Context, group *errgroup.Group, process assembled)
 			return nil
 		})
 	}
-	startAuditPruner(ctx, group, process)
-	startSessionPruner(ctx, group, process)
-	startChangesPruner(ctx, group, process)
 	startSlackReplyWorker(ctx, group, process)
-}
-
-func startAuditPruner(ctx context.Context, group *errgroup.Group, process assembled) {
-	pruner := audit.Pruner{
-		Retentions: process.database,
-		Logger:     process.logger,
-		Interval:   auditPruneInterval,
-	}
-
-	group.Go(func() error {
-		pruner.Run(ctx)
-		return nil
-	})
-	process.logger.Info("audit retention pruner started",
-		slog.Duration("interval", auditPruneInterval))
-}
-
-func startChangesPruner(ctx context.Context, group *errgroup.Group, process assembled) {
-	pruner := changes.Pruner{
-		Retention: process.database,
-		Logger:    process.logger,
-		Days:      defaultChangeRetentionDays,
-		Interval:  auditPruneInterval,
-	}
-
-	group.Go(func() error {
-		pruner.Run(ctx)
-		return nil
-	})
-	process.logger.Info("change retention pruner started",
-		slog.Int("retention_days", defaultChangeRetentionDays))
 }
 
 func startSlackReplyWorker(
