@@ -164,7 +164,7 @@ func TestAnthropicOutputAllowance(t *testing.T) {
 	}))
 	defer provider.Close()
 
-	chat, err := ocagent.NewChatModel(config.Config{
+	chat, err := ocagent.NewChatModel(t.Context(), config.Config{
 		ModelProvider: "anthropic",
 		ModelName:     name,
 		ModelAPIKey:   "fixture-key",
@@ -557,7 +557,7 @@ func TestProviderRetryCounts(t *testing.T) {
 
 func fixtureModel(t *testing.T, provider, endpoint string) model.ChatModel {
 	t.Helper()
-	chat, err := ocagent.NewChatModel(config.Config{
+	chat, err := ocagent.NewChatModel(t.Context(), config.Config{
 		ModelProvider: provider,
 		ModelName:     "fixture",
 		ModelAPIKey:   "fixture-key",

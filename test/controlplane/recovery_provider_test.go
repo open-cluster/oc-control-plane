@@ -49,7 +49,7 @@ func recoveryFixtureModel(t *testing.T, serve http.HandlerFunc) model.ChatModel 
 	t.Helper()
 	provider := httptest.NewServer(serve)
 	t.Cleanup(provider.Close)
-	chat, err := agent.NewChatModel(config.Config{
+	chat, err := agent.NewChatModel(t.Context(), config.Config{
 		ModelProvider: "openrouter",
 		ModelName:     "fixture",
 		ModelAPIKey:   "scripted-model-key",

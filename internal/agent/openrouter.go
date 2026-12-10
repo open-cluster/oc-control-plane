@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	sdk "github.com/OpenRouterTeam/go-sdk"
 	"github.com/OpenRouterTeam/go-sdk/models/components"
@@ -33,8 +34,9 @@ var (
 )
 
 type openRouterChatModel struct {
-	client *sdk.OpenRouter
-	name   string
+	client        *sdk.OpenRouter
+	name          string
+	contextWindow int
 }
 
 func newOpenRouterChatModel(
@@ -56,6 +58,32 @@ func newOpenRouterChatModel(
 }
 
 func (m *openRouterChatModel) ModelName() string { return m.name }
+func (m *openRouterChatModel) ContextSize() int  { return m.contextWindow }
+
+// Resolve metadata once, before sharing the model with workers. OpenRouter may
+// route the request to any eligible endpoint for the exact configured model.
+func (m *openRouterChatModel) resolveContextWindow(ctx context.Context) {
+	if model.ResolveContextSize(m, 0) > 0 {
+		return
+	}
+	author, slug, qualified := strings.Cut(m.name, "/")
+	if !qualified || author == "" || slug == "" || strings.Contains(slug, "/") {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	metadata, err := m.client.Endpoints.List(ctx, author, slug)
+	if err != nil || metadata == nil || metadata.Data.ID != m.name {
+		return
+	}
+	var window int64
+	for _, endpoint := range metadata.Data.Endpoints {
+		if endpoint.ContextLength > 0 && (window == 0 || endpoint.ContextLength < window) {
+			window = endpoint.ContextLength
+		}
+	}
+	m.contextWindow = int(window)
+}
 
 func (m *openRouterChatModel) DisableThinkingOptions() []model.CallOption {
 	return []model.CallOption{model.WithThinkingDisabled()}

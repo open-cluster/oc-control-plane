@@ -136,7 +136,7 @@ func Run(
 	prepare := options.PrepareExecution
 	chatModel := options.Model
 	if prepare == nil && chatModel == nil && cfg.ModelProvider != "" {
-		chatModel, err = agent.NewChatModel(cfg, options.ModelBaseURL, ollamaContextSize)
+		chatModel, err = agent.NewChatModel(ctx, cfg, options.ModelBaseURL, ollamaContextSize)
 		if err != nil {
 			return err
 		}

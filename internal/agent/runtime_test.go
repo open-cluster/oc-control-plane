@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
@@ -41,6 +43,41 @@ func TestAgentUsesModelContextWindow(t *testing.T) {
 			view := runtime.ThreadView()
 			if view.Window != test.window || view.CompactAt != int(float64(test.window)*0.8) {
 				t.Fatalf("context window = %d, compact at = %d; want window %d and native threshold", view.Window, view.CompactAt, test.window)
+			}
+		})
+	}
+}
+
+func TestOpenRouterResolvesExactModelContextFromEndpoints(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		id     string
+		status int
+		want   int
+	}{
+		{name: "matched provider endpoints", id: "fixture/model", status: http.StatusOK, want: 32000},
+		{name: "different model", id: "fixture/alias", status: http.StatusOK},
+		{name: "unavailable catalog", id: "fixture/model", status: http.StatusBadGateway},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/models/fixture/model/endpoints" {
+					t.Errorf("metadata request = %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(scenario.status)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"id": scenario.id, "name": "Fixture", "architecture": map[string]any{},
+						"endpoints": []map[string]int{{"context_length": 64000}, {"context_length": 32000}},
+					},
+				})
+			}))
+			t.Cleanup(provider.Close)
+			chat := newOpenRouterChatModel("fixture/model", "fixture", provider.URL, provider.Client())
+			chat.resolveContextWindow(t.Context())
+			if got := model.ResolveContextSize(chat, 0); got != scenario.want {
+				t.Fatalf("resolved OpenRouter capacity = %d, want %d", got, scenario.want)
 			}
 		})
 	}
