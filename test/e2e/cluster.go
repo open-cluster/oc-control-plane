@@ -36,6 +36,7 @@ const (
 	logImage          = "busybox:1.36"
 	livingMarker      = "e2e-living-container-said-this"
 	dyingMarker       = "e2e-dying-container-said-this"
+	restartedMarker   = "e2e-replacement-container-stayed-up"
 )
 
 const (
@@ -143,7 +144,8 @@ func (c *cluster) createFixture(ctx context.Context) error {
 		return err
 	}
 	if err = c.createTalker(createCtx, crashingWorkload,
-		"echo "+dyingMarker+"; exit 1"); err != nil {
+		"if [ ! -f /fixture/restarted ]; then touch /fixture/restarted; echo "+dyingMarker+"; exit 1; fi; "+
+			"echo "+restartedMarker+"; exec sleep 3600"); err != nil {
 		return err
 	}
 	if err = c.createTalker(createCtx, leakingWorkload,
@@ -154,6 +156,20 @@ func (c *cluster) createFixture(ctx context.Context) error {
 }
 
 func (c *cluster) createTalker(ctx context.Context, name, command string) error {
+	container := corev1.Container{
+		Name:    name,
+		Image:   logImage,
+		Command: []string{"sh", "-c", command},
+	}
+	pod := corev1.PodSpec{Containers: []corev1.Container{container}}
+	if name == crashingWorkload {
+		// The restarted container must leave the terminated instance available for logs.
+		pod.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "fixture-state", MountPath: "/fixture"}}
+		pod.Volumes = []corev1.Volume{{
+			Name:         "fixture-state",
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		}}
+	}
 	labels := map[string]string{"app": name}
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: fixtureNamespace},
@@ -162,11 +178,7 @@ func (c *cluster) createTalker(ctx context.Context, name, command string) error 
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec: corev1.PodSpec{Containers: []corev1.Container{{
-					Name:    name,
-					Image:   logImage,
-					Command: []string{"sh", "-c", command},
-				}}},
+				Spec:       pod,
 			},
 		},
 	}
@@ -218,7 +230,7 @@ func (c *cluster) awaitRestarted(ctx context.Context, workload string) (string, 
 		if err == nil {
 			for _, pod := range pods.Items {
 				for _, status := range pod.Status.ContainerStatuses {
-					if status.RestartCount >= 1 && status.LastTerminationState.Terminated != nil {
+					if status.RestartCount == 1 && status.State.Running != nil && status.LastTerminationState.Terminated != nil {
 						return pod.Name, nil
 					}
 				}
@@ -226,7 +238,7 @@ func (c *cluster) awaitRestarted(ctx context.Context, workload string) (string, 
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("%s never restarted: %w", workload, ctx.Err())
+			return "", fmt.Errorf("%s never reached a running replacement after one failure: %w", workload, ctx.Err())
 		case <-time.After(2 * time.Second):
 		}
 	}
