@@ -691,6 +691,32 @@ func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
 	}
 }
 
+func TestChatTitlesRunConcurrentlyWithOneExecutionWorker(t *testing.T) {
+	model := titleModel{
+		started: make(chan titleRequest, 2),
+		release: make(chan struct{}),
+	}
+	defer close(model.release)
+	plane, _ := agentPlane(t, model)
+	startTitle := func(question string) titleRequest {
+		t.Helper()
+		id, _ := plane.openConversation(t, "", "")
+		status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/conversations/"+id+"/messages",
+			map[string]string{"clientMessageId": uuid.NewString(), "text": question})
+		if status != http.StatusAccepted {
+			t.Fatalf("submitting Message = %d: %s", status, body)
+		}
+		return model.awaitTitle(t)
+	}
+
+	first := startTitle("What changed in checkout?")
+	startTitle("What changed in billing?")
+	select {
+	case <-first.done:
+		t.Fatal("the second title waited for the first despite a separate River queue")
+	default:
+	}
+}
 func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	var modelCalls atomic.Int32
 	questioner := recoveryFixtureModel(t, serveWebAskUser(t, &modelCalls))

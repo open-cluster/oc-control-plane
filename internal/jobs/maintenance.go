@@ -15,6 +15,9 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
+// Preserve the deployed per-replica title capacity independently of agent execution.
+const chatTitleWorkers = 8
+
 type sessionCleanup struct{}
 type auditRetention struct{}
 type changeRetention struct{}
@@ -27,7 +30,7 @@ func (changeRetention) Kind() string { return "change_retention" }
 func (postmortemInputRetention) Kind() string { return "postmortem_input_retention" }
 
 func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, changeRetentionDays int,
-	chatModel model.ChatModel, modelSecret string, titleWorkers int,
+	chatModel model.ChatModel, modelSecret string,
 ) (func(context.Context) error, error) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, chatTitleWorker(db, chatModel, modelSecret))
@@ -64,7 +67,7 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 		Workers:     workers,
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault:                {MaxWorkers: 3},
-			storage.ChatTitleQueue:            {MaxWorkers: max(1, titleWorkers)},
+			storage.ChatTitleQueue:            {MaxWorkers: chatTitleWorkers},
 			storage.PostmortemGenerationQueue: {MaxWorkers: 1},
 		},
 		PeriodicJobs: []*river.PeriodicJob{
