@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	ocagent "github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
+	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
 
 func TestInvestigationStructuredReportProviderWire(t *testing.T) {
@@ -135,6 +137,34 @@ func TestOpenRouterStructuredOutputStopsOnPrivacyRejection(t *testing.T) {
 	}
 }
 
+func TestPostmortemProviderFailureClassification(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		status    int
+		retryable bool
+	}{
+		{name: "unavailable", status: http.StatusServiceUnavailable, retryable: true},
+		{name: "permanent", status: http.StatusNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.status)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":"provider-canary"}}`, test.status)
+			}))
+			defer server.Close()
+
+			draft := ocagent.PostmortemDraft(fixtureModel(t, "openrouter", server.URL), "")
+			_, err := draft(t.Context(), postmortem.GenerationInput{}, "operator")
+			if err == nil || model.IsRetryableError(err) != test.retryable ||
+				errors.Is(err, postmortem.ErrDraftGeneration) == test.retryable ||
+				strings.Contains(err.Error(), "provider-canary") {
+				t.Fatalf("provider status %d returned %v, want retryable=%t with no provider detail",
+					test.status, err, test.retryable)
+			}
+		})
+	}
+}
 func TestAnthropicOutputAllowance(t *testing.T) {
 	const name = "claude-sonnet-4-6"
 	card, err := model.GetModelCard(name)
