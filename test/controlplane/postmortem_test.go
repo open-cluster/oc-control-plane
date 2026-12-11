@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	aserr "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/errors"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
@@ -105,6 +106,7 @@ type postmortemModel struct {
 	bufferedModel
 	requests chan []*message.Msg
 	results  chan string
+	failures chan error
 }
 
 func (m postmortemModel) Chat(
@@ -117,6 +119,8 @@ func (m postmortemModel) Chat(
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case err := <-m.failures:
+		return nil, err
 	case result := <-m.results:
 		if result == "" {
 			return nil, errors.New("controlled provider failure")
@@ -127,8 +131,9 @@ func (m postmortemModel) Chat(
 
 func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	agent := postmortemModel{
-		requests: make(chan []*message.Msg, 12),
+		requests: make(chan []*message.Msg, 16),
 		results:  make(chan string, 4),
+		failures: make(chan error, 3),
 	}
 	plane, _ := agentPlane(t, agent)
 	created := plane.createAlertmanager(t, "Alertmanager for native draft")
@@ -320,27 +325,42 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	if status, body = plane.call(t, http.MethodPatch, url, map[string]string{"impact": correctedImpact}); status != http.StatusOK {
 		t.Fatalf("correct impact = %d: %s", status, body)
 	}
-	agent.results <- report("Seven minutes of checkout failures in Europe.", successfulRead, 1)
+	decodeInto(t, body, &draft)
+	correctedRevision := draft.Revision
+	agent.failures <- aserr.ErrModelRateLimited
 	status, body = plane.call(t, http.MethodPost, url+"/regenerate", nil)
 	if status != http.StatusAccepted {
 		t.Fatalf("regeneration admission = %d: %s", status, body)
 	}
+	var regeneration postmortem.Generation
+	decodeInto(t, body, &regeneration)
+	for attempt := 1; attempt <= 2; attempt++ {
+		select {
+		case captured := <-agent.requests:
+			snapshot := *captured[1].GetTextContent("")
+			for _, value := range []string{correctedImpact, "Rolled back the deployment."} {
+				if !strings.Contains(snapshot, value) {
+					t.Errorf("regeneration attempt %d omitted operator input %q", attempt, value)
+				}
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatalf("regeneration attempt %d did not reach the model", attempt)
+		}
+	}
+	agent.results <- report("Seven minutes of checkout failures in Europe.", successfulRead, 1)
 	awaitPostmortemGeneration(t, plane, url, body, "completed")
+	var completedAttempt int
+	if err := connection.QueryRow(t.Context(), `SELECT j.attempt
+		FROM postmortem_generation g JOIN river_job j ON j.id = g.job_id
+		WHERE g.org_id = $1 AND g.incident_id = $2 AND g.operation_id = $3 AND j.state = 'completed'`,
+		surfaceOrg, incidentID, regeneration.OperationID).Scan(&completedAttempt); err != nil || completedAttempt != 2 {
+		t.Fatalf("regeneration completed at River attempt %d, want 2: %v", completedAttempt, err)
+	}
 	status, body = plane.call(t, http.MethodGet, url, nil)
 	decodeInto(t, body, &draft)
-	if status != http.StatusOK || draft.Impact != correctedImpact || draft.Resolution != "Rolled back the deployment." {
+	if status != http.StatusOK || draft.Revision != correctedRevision+1 ||
+		draft.Impact != correctedImpact || draft.Resolution != "Rolled back the deployment." {
 		t.Fatalf("regenerate = %d: %s", status, body)
-	}
-	select {
-	case captured := <-agent.requests:
-		snapshot := *captured[1].GetTextContent("")
-		for _, value := range []string{correctedImpact, "Rolled back the deployment."} {
-			if !strings.Contains(snapshot, value) {
-				t.Errorf("regeneration snapshot omitted operator input %q", value)
-			}
-		}
-	default:
-		t.Fatal("the model did not receive the regeneration snapshot")
 	}
 	status, pending := plane.call(t, http.MethodPost, url+"/regenerate", nil)
 	if status != http.StatusAccepted {
@@ -394,15 +414,8 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		}
 		awaitPostmortemGeneration(t, plane, url, body, "failed")
 	}
-	if _, err := connection.Exec(t.Context(), `
-		CREATE FUNCTION break_postmortem_input() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-			NEW.human_input := to_jsonb(NEW.human_input::text);
-			RETURN NEW;
-		END $$;
-		CREATE TRIGGER break_postmortem_input BEFORE INSERT ON postmortem_generation
-		FOR EACH ROW EXECUTE FUNCTION break_postmortem_input();`); err != nil {
-		t.Fatal(err)
+	for range 3 {
+		agent.failures <- aserr.ErrModelRateLimited
 	}
 	status, pending = plane.call(t, http.MethodPost, url+"/regenerate", map[string]string{"impact": "Discarded input"})
 	if status != http.StatusAccepted {

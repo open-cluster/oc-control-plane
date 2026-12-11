@@ -5,10 +5,12 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
 
+	aserr "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/errors"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
@@ -109,6 +111,9 @@ func PostmortemDraft(chat model.ChatModel, modelSecret string) postmortem.DraftG
 		}
 		response, err := model.GenerateStructuredOutput(ctx, chat, prompt, postmortemDraftSchema)
 		if err != nil {
+			if aserr.IsRetryable(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return postmortem.Postmortem{}, err
+			}
 			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 		}
 		if len(response) > maxPostmortemOutputBytes {
