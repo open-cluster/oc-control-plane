@@ -328,8 +328,9 @@ func (s postmortemGenerationStore) complete(ctx context.Context, tx pgx.Tx, stat
 	return err
 }
 
-// ReconcileAbandonedPostmortemGenerations settles operations whose River job can no longer run.
-func (p *Database) ReconcileAbandonedPostmortemGenerations(ctx context.Context) error {
+// FailAbandonedPostmortemGenerations marks operations failed and clears their input
+// when their River job can no longer run.
+func (p *Database) FailAbandonedPostmortemGenerations(ctx context.Context) error {
 	_, err := p.pool.Exec(ctx, `WITH abandoned AS (
 		SELECT g.org_id, g.incident_id, g.operation_id
 		FROM postmortem_generation g

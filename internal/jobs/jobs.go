@@ -9,13 +9,11 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-cluster/oc-control-plane/internal/audit"
-	"github.com/open-cluster/oc-control-plane/internal/changes"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-// Preserve the deployed per-replica title capacity independently of agent execution.
-const chatTitleWorkers = 8
+// Titles share the Chat provider and have an immediate fallback.
+const chatTitleWorkers = 2
 
 func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, changeRetentionDays int,
 	chatModel model.ChatModel, modelSecret string,
@@ -24,16 +22,9 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 	river.AddWorker(workers, chatTitleWorker(db, chatModel, modelSecret))
 	river.AddWorker(workers, postmortemGenerationWorker(db, chatModel, modelSecret))
 	river.AddWorker(workers, sessionCleanupWorker(db, logger))
-	river.AddWorker(workers, postmortemReconciliationWorker(db))
-
-	auditPruner := audit.Pruner{Retentions: db, Logger: logger}
-	changePruner := changes.Pruner{Retention: db, Logger: logger, Days: changeRetentionDays}
-	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[auditRetention]) error {
-		return auditPruner.Sweep(ctx)
-	}))
-	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[changeRetention]) error {
-		return changePruner.Sweep(ctx)
-	}))
+	river.AddWorker(workers, auditRetentionWorker(db, logger))
+	river.AddWorker(workers, changeRetentionWorker(db, logger, changeRetentionDays))
+	river.AddWorker(workers, postmortemCleanupWorker(db))
 
 	return db.StartRiver(ctx, &river.Config{
 		Logger:      logger,
@@ -48,7 +39,7 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 			sweepEvery(sessionCleanup{}, time.Minute),
 			sweepEvery(auditRetention{}, time.Hour),
 			sweepEvery(changeRetention{}, time.Hour),
-			sweepEvery(postmortemReconciliation{}, time.Hour),
+			sweepEvery(postmortemCleanup{}, time.Hour),
 		},
 	})
 }

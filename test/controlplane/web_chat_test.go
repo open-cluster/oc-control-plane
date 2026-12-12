@@ -572,7 +572,7 @@ func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			const titleQueueCapacity = 8
+			const titleQueueCapacity = 2
 			const blockerText = "Name another Chat"
 			if scenario.busy {
 				for range titleQueueCapacity {
