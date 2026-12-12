@@ -572,11 +572,15 @@ func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
+			const titleQueueCapacity = 2
+			const blockerText = "Name another Chat"
 			if scenario.busy {
-				blocker, _ := plane.openConversation(t, "", "")
-				if _, err := database.AdmitAgentChat(t.Context(), principal, uuid.MustParse(surfaceOrg), uuid.MustParse(blocker), uuid.New(),
-					conversation.NewMessage{Text: "Name another Chat"}); err != nil {
-					t.Fatal(err)
+				for range titleQueueCapacity {
+					blocker, _ := plane.openConversation(t, "", "")
+					if _, err := database.AdmitAgentChat(t.Context(), principal, uuid.MustParse(surfaceOrg), uuid.MustParse(blocker), uuid.New(),
+						conversation.NewMessage{Text: blockerText}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if _, err := database.AdmitAgentChat(t.Context(), principal, uuid.MustParse(surfaceOrg), uuid.MustParse(id), uuid.New(),
@@ -598,7 +602,7 @@ func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *te
 				close(release)
 			}
 			model := titleModel{
-				started:       make(chan titleRequest, 1),
+				started:       make(chan titleRequest, titleQueueCapacity+1),
 				release:       release,
 				responseError: errors.New("title provider failed after release"),
 			}
@@ -615,19 +619,23 @@ func TestPreviouslyQueuedChatKeepsFallbackWhenTitleGenerationIsUnavailable(t *te
 				intake:       address,
 				dsn:          dsn,
 			}
-			request := model.awaitTitle(t)
+			if scenario.busy {
+				for range titleQueueCapacity {
+					request := model.awaitTitle(t)
+					if text := request.prompt[1].GetTextContent(""); text == nil || *text != blockerText {
+						t.Fatal("the queued Chat reached the title provider before the earlier titles occupied the queue")
+					}
+				}
+			}
 			path := "/conversations/" + id
 			awaitChatMessages(t, plane, path+"/messages", 2)
 			if scenario.busy {
 				if len(model.started) != 0 {
-					t.Fatal("a queued Chat bypassed the occupied title worker")
+					t.Fatal("a queued Chat bypassed the occupied title workers")
 				}
 				close(release)
 			}
-			request.wait(t)
-			if scenario.busy {
-				model.awaitTitle(t).wait(t)
-			}
+			model.awaitTitle(t).wait(t)
 			status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
 			if status != http.StatusOK || !strings.Contains(body, `"title":"Checkout latency"`) {
 				t.Fatalf("previously queued Chat lost its title fallback: %d %s", status, body)
@@ -691,6 +699,32 @@ func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
 	}
 }
 
+func TestChatTitlesRunConcurrentlyWithOneExecutionWorker(t *testing.T) {
+	model := titleModel{
+		started: make(chan titleRequest, 2),
+		release: make(chan struct{}),
+	}
+	defer close(model.release)
+	plane, _ := agentPlane(t, model)
+	startTitle := func(question string) titleRequest {
+		t.Helper()
+		id, _ := plane.openConversation(t, "", "")
+		status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/conversations/"+id+"/messages",
+			map[string]string{"clientMessageId": uuid.NewString(), "text": question})
+		if status != http.StatusAccepted {
+			t.Fatalf("submitting Message = %d: %s", status, body)
+		}
+		return model.awaitTitle(t)
+	}
+
+	first := startTitle("What changed in checkout?")
+	startTitle("What changed in billing?")
+	select {
+	case <-first.done:
+		t.Fatal("the second title waited for the first despite a separate River queue")
+	default:
+	}
+}
 func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	var modelCalls atomic.Int32
 	questioner := recoveryFixtureModel(t, serveWebAskUser(t, &modelCalls))
