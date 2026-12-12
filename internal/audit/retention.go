@@ -20,10 +20,6 @@ type Retention struct {
 	Days         int
 }
 
-func (r Retention) Horizon(now time.Time) time.Time {
-	return now.AddDate(0, 0, -r.Days).UTC()
-}
-
 type Retentions interface {
 	DeclaredRetentions(ctx context.Context) ([]Retention, error)
 	PruneEventsBefore(ctx context.Context, organization uuid.UUID,
@@ -33,10 +29,9 @@ type Retentions interface {
 type Pruner struct {
 	Retentions Retentions
 	Logger     *slog.Logger
-	Now        func() time.Time
 }
 
-func (p Pruner) Sweep(ctx context.Context) error {
+func (p Pruner) Sweep(ctx context.Context, now time.Time) error {
 	declared, err := p.Retentions.DeclaredRetentions(ctx)
 	if err != nil {
 		p.Logger.ErrorContext(ctx, "the declared audit retention schedules could not be read",
@@ -46,8 +41,7 @@ func (p Pruner) Sweep(ctx context.Context) error {
 
 	var failed bool
 	for _, retention := range declared {
-
-		removed, pruneErr := p.prune(ctx, retention)
+		removed, pruneErr := p.prune(ctx, retention, now)
 		if pruneErr != nil {
 			failed = true
 			p.Logger.ErrorContext(ctx, "a tenant's audit retention schedule could not be applied",
@@ -70,8 +64,8 @@ func (p Pruner) Sweep(ctx context.Context) error {
 	return nil
 }
 
-func (p Pruner) prune(ctx context.Context, retention Retention) (int64, error) {
-	horizon := retention.Horizon(p.now())
+func (p Pruner) prune(ctx context.Context, retention Retention, now time.Time) (int64, error) {
+	horizon := now.AddDate(0, 0, -retention.Days).UTC()
 
 	var removed int64
 	for range maxBatchesPerSweep {
@@ -92,11 +86,4 @@ func (p Pruner) prune(ctx context.Context, retention Retention) (int64, error) {
 		slog.String("organization", retention.Organization.String()),
 		slog.Int64("removed", removed))
 	return removed, nil
-}
-
-func (p Pruner) now() time.Time {
-	if p.Now != nil {
-		return p.Now()
-	}
-	return time.Now()
 }
