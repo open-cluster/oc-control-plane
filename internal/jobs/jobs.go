@@ -12,9 +12,6 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-// Titles share the Chat provider and have an immediate fallback.
-const chatTitleWorkers = 2
-
 func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, changeRetentionDays int,
 	chatModel model.ChatModel, modelSecret string,
 ) (func(context.Context) error, error) {
@@ -32,7 +29,7 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 		Workers:     workers,
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault:                {MaxWorkers: 3},
-			storage.ChatTitleQueue:            {MaxWorkers: chatTitleWorkers},
+			storage.ChatTitleQueue:            {MaxWorkers: 2},
 			storage.PostmortemGenerationQueue: {MaxWorkers: 1},
 		},
 		PeriodicJobs: []*river.PeriodicJob{
