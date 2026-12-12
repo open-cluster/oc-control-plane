@@ -42,14 +42,14 @@ func sessionCleanupWorker(db *storage.Database, logger *slog.Logger) river.Worke
 func auditRetentionWorker(db *storage.Database, logger *slog.Logger) river.Worker[auditRetention] {
 	pruner := audit.Pruner{Retentions: db, Logger: logger}
 	return river.WorkFunc(func(ctx context.Context, _ *river.Job[auditRetention]) error {
-		return pruner.Sweep(ctx)
+		return pruner.Sweep(ctx, time.Now())
 	})
 }
 
-func changeRetentionWorker(db *storage.Database, logger *slog.Logger, retentionDays int) river.Worker[changeRetention] {
-	pruner := changes.Pruner{Retention: db, Logger: logger, Days: retentionDays}
+func changeRetentionWorker(db *storage.Database, logger *slog.Logger) river.Worker[changeRetention] {
+	pruner := changes.Pruner{Retention: db, Logger: logger}
 	return river.WorkFunc(func(ctx context.Context, _ *river.Job[changeRetention]) error {
-		return pruner.Sweep(ctx)
+		return pruner.Sweep(ctx, time.Now())
 	})
 }
 
