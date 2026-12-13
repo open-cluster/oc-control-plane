@@ -60,7 +60,7 @@ func (p *Database) ListenChatSnapshots(ctx context.Context, logger *slog.Logger)
 		if ctx.Err() != nil {
 			return
 		}
-		logger.WarnContext(ctx, "Chat snapshot notifications unavailable")
+		logger.DebugContext(ctx, "Chat snapshot notifications unavailable, using periodic reads")
 		select {
 		case <-ctx.Done():
 			return
