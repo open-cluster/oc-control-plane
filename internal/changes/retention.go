@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	retentionDays      = 90
 	pruneBatch         = 1000
 	maxBatchesPerSweep = 50
 )
@@ -19,12 +20,10 @@ type Retention interface {
 type Pruner struct {
 	Retention Retention
 	Logger    *slog.Logger
-	Days      int
-	Now       func() time.Time
 }
 
-func (p Pruner) Sweep(ctx context.Context) error {
-	horizon := p.now().AddDate(0, 0, -p.Days).UTC()
+func (p Pruner) Sweep(ctx context.Context, now time.Time) error {
+	horizon := now.AddDate(0, 0, -retentionDays).UTC()
 	var removed int64
 	for range maxBatchesPerSweep {
 		if err := ctx.Err(); err != nil {
@@ -43,15 +42,8 @@ func (p Pruner) Sweep(ctx context.Context) error {
 	}
 	if removed > 0 {
 		p.Logger.InfoContext(ctx, "change events removed by retention",
-			slog.Int("retention_days", p.Days),
+			slog.Int("retention_days", retentionDays),
 			slog.Int64("removed", removed))
 	}
 	return nil
-}
-
-func (p Pruner) now() time.Time {
-	if p.Now != nil {
-		return p.Now()
-	}
-	return time.Now()
 }

@@ -68,13 +68,9 @@ func (f *fakeRetention) PruneChangesBefore(
 
 func TestPruner_StopsWhenABatchComesBackShort(t *testing.T) {
 	retention := &fakeRetention{batches: []int64{pruneBatch, 12}}
-	pruner := Pruner{
-		Retention: retention,
-		Logger:    slog.Default(),
-		Days:      90,
-		Now:       func() time.Time { return time.Date(2026, 8, 5, 3, 40, 0, 0, time.UTC) },
-	}
-	if err := pruner.Sweep(context.Background()); err != nil {
+	pruner := Pruner{Retention: retention, Logger: slog.Default()}
+	now := time.Date(2026, 8, 5, 3, 40, 0, 0, time.UTC)
+	if err := pruner.Sweep(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -90,8 +86,8 @@ func TestPruner_StopsWhenABatchComesBackShort(t *testing.T) {
 
 func TestPruner_AFailedSweepStopsRatherThanRetryingForever(t *testing.T) {
 	retention := &fakeRetention{err: errors.New("database unreachable")}
-	pruner := Pruner{Retention: retention, Logger: slog.Default(), Days: 90}
-	if err := pruner.Sweep(context.Background()); err == nil {
+	pruner := Pruner{Retention: retention, Logger: slog.Default()}
+	if err := pruner.Sweep(context.Background(), time.Now()); err == nil {
 		t.Fatal("a failed retention batch must fail the sweep")
 	}
 	if retention.calls != 1 {

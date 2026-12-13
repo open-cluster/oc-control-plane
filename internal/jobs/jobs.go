@@ -12,7 +12,7 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, changeRetentionDays int,
+func Start(ctx context.Context, db *storage.Database, logger *slog.Logger,
 	chatModel model.ChatModel, modelSecret string,
 ) (func(context.Context) error, error) {
 	workers := river.NewWorkers()
@@ -20,7 +20,7 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger, chang
 	river.AddWorker(workers, postmortemGenerationWorker(db, chatModel, modelSecret))
 	river.AddWorker(workers, sessionCleanupWorker(db, logger))
 	river.AddWorker(workers, auditRetentionWorker(db, logger))
-	river.AddWorker(workers, changeRetentionWorker(db, logger, changeRetentionDays))
+	river.AddWorker(workers, changeRetentionWorker(db, logger))
 	river.AddWorker(workers, postmortemCleanupWorker(db))
 
 	return db.StartRiver(ctx, &river.Config{

@@ -34,7 +34,6 @@ const (
 	defaultServiceName             = "oc-control-plane"
 	defaultShutdownTimeout         = 15 * time.Second
 	defaultInventoryInterval       = 5 * time.Minute
-	defaultChangeRetentionDays     = 90
 	defaultInvestigationWindowLead = conversation.DefaultIncidentWindowLead
 )
 
