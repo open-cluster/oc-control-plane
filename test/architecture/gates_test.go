@@ -119,6 +119,7 @@ func TestExportedStorageFunctionsTakeAnOrganization(t *testing.T) {
 		"OpenDatabase":                  "constructs the deployment pool; performs no tenant read",
 		"CheckSchema":                   "checks the deployment migration ledger without reading tenant rows or changing the schema",
 		"StartRiver":                    "starts River's deployment-wide maintenance scheduler on the existing pool",
+		"ListenChatSnapshots":           "listens for opaque wake-up hints without reading tenant rows",
 		"CheckIntegrationCredentialKey": "checks the deployment key against stored Integration ciphertext before any listener starts; returns only an error",
 		"Ping":                          "reports deployment database reachability; reads no tenant data",
 		"Close":                         "releases the deployment pool",

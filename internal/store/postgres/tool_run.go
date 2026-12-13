@@ -167,6 +167,9 @@ func (p *Database) BeginAgentToolRun(
 	if err != nil {
 		return uuid.Nil, err
 	}
+	if execution.ConversationID != uuid.Nil {
+		p.notifyChatSnapshot(ctx, org, execution.ID)
+	}
 	return id, nil
 }
 
@@ -181,7 +184,7 @@ func (p *Database) CompleteAgentToolRun(
 	if err != nil {
 		return fmt.Errorf("encoding a Tool Run's sources: %w", err)
 	}
-	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+	err = p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		if run.Outcome == investigation.RunSucceeded {
 			if err := checkAgentToolAccess(ctx, queries, org, execution, run.IntegrationID, access); err != nil {
@@ -216,6 +219,10 @@ func (p *Database) CompleteAgentToolRun(
 		}
 		return err
 	})
+	if err == nil && execution.ConversationID != uuid.Nil {
+		p.notifyChatSnapshot(ctx, org, execution.ID)
+	}
+	return err
 }
 
 const interruptedToolRunReason = "execution ended before Tool completion"

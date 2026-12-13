@@ -35,7 +35,9 @@ func (h Handlers) streamExecution(writer http.ResponseWriter, request *http.Requ
 	if !ok {
 		return
 	}
-	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.ConversationRead,
+	wake, stop := h.Store.WatchChatSnapshot(org, executionID)
+	defer stop()
+	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.ConversationRead, wake,
 		func(ctx context.Context) (execution.Snapshot, error) {
 			return h.Store.ChatExecutionSnapshot(ctx, principal, org, conversationID, executionID)
 		}, h.fail)

@@ -20,9 +20,10 @@ import (
 var ErrUnknownOrganization = errors.New("organization names no tenant")
 
 type Database struct {
-	pool    *pgxpool.Pool
-	queries *dbgen.Queries
-	river   *river.Client[pgx.Tx]
+	pool          *pgxpool.Pool
+	queries       *dbgen.Queries
+	river         *river.Client[pgx.Tx]
+	chatSnapshots chatSnapshotWatches
 }
 
 func OpenDatabase(ctx context.Context, dsn string) (*Database, error) {

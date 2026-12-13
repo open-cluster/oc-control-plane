@@ -44,10 +44,14 @@ SELECT coalesce((SELECT r.execution_id FROM revoked r), '00000000-0000-0000-0000
     AND ((e.conversation_id = sqlc.narg(conversation_id)::uuid AND e.execution_id = sqlc.narg(execution_id)::uuid) OR e.investigation_id = sqlc.narg(investigation_id)::uuid)) AS found;
 
 -- name: UpdateChatDraft :exec
-UPDATE agent_execution
-SET draft_text = nullif(sqlc.arg(draft_text)::text, '')
-WHERE org_id = sqlc.arg(org_id) AND execution_id = sqlc.arg(execution_id)
-  AND draft_text IS DISTINCT FROM nullif(sqlc.arg(draft_text)::text, '');
+WITH changed AS (
+    UPDATE agent_execution
+    SET draft_text = nullif(sqlc.arg(draft_text)::text, '')
+    WHERE org_id = sqlc.arg(org_id) AND execution_id = sqlc.arg(execution_id)
+      AND draft_text IS DISTINCT FROM nullif(sqlc.arg(draft_text)::text, '')
+    RETURNING 1
+)
+SELECT pg_notify('oc_chat_snapshot', sqlc.arg(snapshot_key)::text) FROM changed;
 
 -- name: QueueInvestigationExecution :one
 INSERT INTO agent_execution (org_id, execution_id, investigation_id)

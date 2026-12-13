@@ -253,19 +253,29 @@ func (q *Queries) RevokeAgentExecution(ctx context.Context, arg RevokeAgentExecu
 }
 
 const updateChatDraft = `-- name: UpdateChatDraft :exec
-UPDATE agent_execution
-SET draft_text = nullif($1::text, '')
-WHERE org_id = $2 AND execution_id = $3
-  AND draft_text IS DISTINCT FROM nullif($1::text, '')
+WITH changed AS (
+    UPDATE agent_execution
+    SET draft_text = nullif($2::text, '')
+    WHERE org_id = $3 AND execution_id = $4
+      AND draft_text IS DISTINCT FROM nullif($2::text, '')
+    RETURNING 1
+)
+SELECT pg_notify('oc_chat_snapshot', $1::text) FROM changed
 `
 
 type UpdateChatDraftParams struct {
+	SnapshotKey string
 	DraftText   string
 	OrgID       uuid.UUID
 	ExecutionID uuid.UUID
 }
 
 func (q *Queries) UpdateChatDraft(ctx context.Context, arg UpdateChatDraftParams) error {
-	_, err := q.db.Exec(ctx, updateChatDraft, arg.DraftText, arg.OrgID, arg.ExecutionID)
+	_, err := q.db.Exec(ctx, updateChatDraft,
+		arg.SnapshotKey,
+		arg.DraftText,
+		arg.OrgID,
+		arg.ExecutionID,
+	)
 	return err
 }

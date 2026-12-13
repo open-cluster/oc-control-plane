@@ -91,7 +91,7 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 	reconnect := &integrationPlane{controlPlane: replica, api: readAddress}
 	reconnect.sessionCookie = plane.sessionCookie
 	proxied := *plane
-	proxied.api = startEventProxy(t, address)
+	proxied.api = startEventProxy(t, readAddress)
 	status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/conversations", map[string]string{"title": "Streaming"})
 	var chat struct{ ID string }
 	decodeInto(t, body, &chat)
@@ -119,6 +119,23 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 	defer func() { _ = response.Body.Close() }()
 	if got := response.Header.Get("Cache-Control"); got != "no-store, no-transform" {
 		t.Fatalf("stream cache control = %q; transforming proxies can buffer execution updates", got)
+	}
+	snapshotReads := func() int {
+		t.Helper()
+		var reads int
+		if err := conn.QueryRow(t.Context(), "SELECT coalesce(sum(calls), 0) FROM pg_stat_statements "+
+			"WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) "+
+			"AND query LIKE 'SELECT e.execution_id, c.conversation_id,%activity.tools%'").Scan(&reads); err != nil {
+			t.Fatal(err)
+		}
+		return reads
+	}
+	idleStart := snapshotReads()
+	time.Sleep(2100 * time.Millisecond)
+	idleReads := snapshotReads() - idleStart
+	t.Logf("%d Chat snapshot reads in 2.1s of idle streaming", idleReads)
+	if idleReads > 2 {
+		t.Errorf("idle stream performed %d snapshot reads, want at most 2", idleReads)
 	}
 	close(start)
 	scanner := bufio.NewScanner(response.Body)
@@ -156,11 +173,16 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 	if err := response.Body.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reconnected := openSnapshotStream(t, reconnect, accepted.EventsURL)
+	reconnected := openSnapshotStream(t, plane, accepted.EventsURL)
 	defer func() { _ = reconnected.Body.Close() }()
 	scanner = bufio.NewScanner(reconnected.Body)
 	if snapshot, open := readSnapshot(scanner); !open || snapshot.DraftText != "Visible preview " || snapshot.Message != nil {
 		t.Fatal("reconnect lost the current draft or published the Message before commit")
+	}
+	var disconnected int
+	if err := conn.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE pg_terminate_backend(pid)) FROM pg_stat_activity "+
+		"WHERE datname = current_database() AND query = 'LISTEN oc_chat_snapshot'").Scan(&disconnected); err != nil || disconnected != 2 {
+		t.Fatalf("disconnecting both snapshot listeners: disconnected=%d, err=%v", disconnected, err)
 	}
 	close(tail)
 	var final execution.Snapshot

@@ -115,6 +115,7 @@ func (p *Database) SaveChatDraft(ctx context.Context, org uuid.UUID, execution A
 			OrgID:       org,
 			ExecutionID: execution.ID,
 			DraftText:   text,
+			SnapshotKey: chatSnapshotKey(org, execution.ID),
 		})
 	})
 }
@@ -197,5 +198,8 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 			principal.UserID(), principal.SessionID(), maximum), conversation.ErrUnknown, false)
 		return err
 	})
+	if err == nil {
+		p.notifyChatSnapshot(ctx, org, executionID)
+	}
 	return snapshot, err
 }

@@ -58,6 +58,10 @@ func serve(ctx context.Context, process assembled) error {
 	workerCtx, stopWorkers := context.WithCancel(ctx)
 	workers, workerCtx := errgroup.WithContext(workerCtx)
 	startWorkers(workerCtx, workers, process)
+	workers.Go(func() error {
+		process.database.ListenChatSnapshots(workerCtx, logger)
+		return nil
+	})
 	defer func() {
 		stopWorkers()
 		_ = workers.Wait()

@@ -283,6 +283,9 @@ func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Du
 	if err != nil {
 		return uuid.Nil, AgentExecution{}, fmt.Errorf("claiming the next agent execution: %w", err)
 	}
+	if execution.ConversationID != uuid.Nil {
+		p.notifyChatSnapshot(ctx, organization, id)
+	}
 	if execution.Status == executionstate.Failed {
 		return uuid.Nil, AgentExecution{}, ErrAgentExecutionUnavailable
 	}
@@ -322,6 +325,9 @@ func (p *Database) ClaimAgentExecution(
 	})
 	if err != nil {
 		return AgentExecution{}, fmt.Errorf("claiming an agent execution: %w", err)
+	}
+	if execution.ConversationID != uuid.Nil {
+		p.notifyChatSnapshot(ctx, organization, id)
 	}
 	if execution.Status == executionstate.Failed {
 		return AgentExecution{}, ErrAgentExecutionUnavailable
@@ -487,7 +493,7 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 	if err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		conversationID := execution.ConversationID
 		var err error
 		if conversationID != uuid.Nil {
@@ -541,6 +547,10 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			return endAgentLease(ctx, queries, org, execution, status, sequence)
 		})
 	})
+	if err == nil && execution.ConversationID != uuid.Nil {
+		p.notifyChatSnapshot(ctx, org, execution.ID)
+	}
+	return err
 }
 
 func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, text string) (int64, error) {

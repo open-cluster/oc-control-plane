@@ -14,6 +14,7 @@ import (
 
 const (
 	pollInterval = 500 * time.Millisecond
+	fallbackPoll = 2 * time.Second
 	heartbeat    = 15 * time.Second
 	writeTimeout = 10 * time.Second
 	readTimeout  = 15 * time.Second
@@ -24,7 +25,7 @@ const (
 
 // Stream writes changed snapshots. Its request context never owns the execution.
 func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.Context,
-	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission,
+	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission, wake <-chan struct{},
 	read func(context.Context) (execution.Snapshot, error), fail func(http.ResponseWriter, *http.Request, error),
 ) {
 	if request.URL.RawQuery != "" {
@@ -74,7 +75,12 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			_ = controller.SetWriteDeadline(time.Now().Add(writeTimeout))
 		}
 	}()
+	interval := pollInterval
+	if wake != nil {
+		interval = fallbackPoll
+	}
 	for stillAuthorized() {
+		readStarted := time.Now()
 		readCtx, stop := context.WithTimeout(ctx, readTimeout)
 		snapshot, err := read(readCtx)
 		stop()
@@ -112,10 +118,24 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			}
 			lastWrite = time.Now()
 		}
+		wait := min(interval, time.Until(nextAuth), time.Until(lastWrite.Add(heartbeat)))
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(pollInterval):
+		case <-wake:
+			// Space out reads when draft updates arrive in bursts.
+			if delay := time.Until(readStarted.Add(pollInterval)); delay > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+			}
+			select {
+			case <-wake:
+			default:
+			}
+		case <-time.After(wait):
 		}
 	}
 }

@@ -131,6 +131,9 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 		}
 		return endAgentLease(ctx, queries, s.organization, s.execution, execution.NeedsInput, 0)
 	})
+	if err == nil && answer == nil {
+		s.database.notifyChatSnapshot(ctx, s.organization, s.execution.ID)
+	}
 	return answer, err
 }
 
@@ -236,7 +239,7 @@ func (p *Database) AnswerChatInput(
 	if err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		// Membership mutations lock the Organization before locking Membership rows.
 		queries := p.queries.WithTx(tx)
 		_, err := queries.LockChatInputOrganization(ctx, org)
@@ -299,6 +302,10 @@ func (p *Database) AnswerChatInput(
 			Detail:        audit.Detail{"executionId": executionID.String(), "occurrenceId": occurrenceID.String()},
 		})
 	})
+	if err == nil {
+		p.notifyChatSnapshot(ctx, org, executionID)
+	}
+	return err
 }
 
 func recordInputAnswer(ctx context.Context, queries *dbgen.Queries, org, executionID, occurrenceID uuid.UUID,

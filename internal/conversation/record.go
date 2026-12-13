@@ -150,6 +150,7 @@ type Store interface {
 	AdmitConversationMessage(ctx context.Context, who authz.Principal, org, id, clientMessageID uuid.UUID, input NewMessage, replayOnly bool) (AcceptedMessage, error)
 	SteerChatExecution(ctx context.Context, who authz.Principal, org, chat, id, clientMessageID uuid.UUID, text string) (Message, error)
 	ChatExecutionSnapshot(ctx context.Context, viewer authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
+	WatchChatSnapshot(org, executionID uuid.UUID) (<-chan struct{}, func())
 	AnswerChatInput(ctx context.Context, who authz.Principal, org, chat, id, occurrence uuid.UUID, answer tool.AskUserMetadata) error
 	CancelChatExecution(ctx context.Context, who authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
 }
