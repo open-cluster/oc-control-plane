@@ -127,8 +127,13 @@ func TestChatSteeringUsesTheActiveTurnAndPreservesQueuedInput(t *testing.T) {
 	if status != http.StatusOK || strings.Count(body, `"steeringStatus":"applied"`) != 2 || calls.Load() != 3 {
 		t.Fatalf("completed Chat history = %d: %s (model calls %d)", status, body, calls.Load())
 	}
+	if status, body := plane.call(t, http.MethodPost, steer, firstInput); status != http.StatusAccepted ||
+		!strings.Contains(body, "\"steeringStatus\":\"applied\"") {
+		t.Fatalf("replaying applied steering after completion = %d: %s", status, body)
+	}
+	firstInput["clientMessageId"] = uuid.NewString()
 	if status, body := plane.call(t, http.MethodPost, steer, firstInput); status != http.StatusConflict {
-		t.Fatalf("steer against a terminal turn = %d: %s", status, body)
+		t.Fatalf("new steering against a terminal turn = %d: %s", status, body)
 	}
 }
 
