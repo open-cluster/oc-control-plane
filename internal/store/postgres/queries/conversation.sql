@@ -183,14 +183,19 @@ WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
   AND sequence = sqlc.arg(message_sequence);
 
 -- name: LockChatSteering :one
-SELECT m.window_from, m.window_until
-FROM agent_execution e
-JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
-                           AND m.sequence = e.message_sequence
-WHERE e.org_id = sqlc.arg(org_id) AND e.conversation_id = sqlc.arg(conversation_id)
-  AND e.execution_id = sqlc.arg(execution_id) AND e.status = 'running'
-  AND e.lease_expires_at > clock_timestamp()
-FOR UPDATE OF e;
+WITH target AS MATERIALIZED (
+    SELECT m.window_from, m.window_until, e.status, e.lease_expires_at
+    FROM agent_execution e
+    JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
+                               AND m.sequence = e.message_sequence
+    WHERE e.org_id = sqlc.arg(org_id) AND e.conversation_id = sqlc.arg(conversation_id)
+      AND e.execution_id = sqlc.arg(execution_id)
+    FOR UPDATE OF e
+)
+SELECT window_from, window_until,
+       coalesce(status = 'running' AND lease_expires_at > clock_timestamp(), false)::boolean AS accepting,
+       (status IN ('completed', 'cancelled', 'failed')) AS terminal
+FROM target;
 
 -- name: FindChatSteering :one
 SELECT sequence, steering_applied,

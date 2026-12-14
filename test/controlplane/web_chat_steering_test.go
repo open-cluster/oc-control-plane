@@ -127,8 +127,13 @@ func TestChatSteeringUsesTheActiveTurnAndPreservesQueuedInput(t *testing.T) {
 	if status != http.StatusOK || strings.Count(body, `"steeringStatus":"applied"`) != 2 || calls.Load() != 3 {
 		t.Fatalf("completed Chat history = %d: %s (model calls %d)", status, body, calls.Load())
 	}
+	if status, body := plane.call(t, http.MethodPost, steer, firstInput); status != http.StatusAccepted ||
+		!strings.Contains(body, "\"steeringStatus\":\"applied\"") {
+		t.Fatalf("replaying applied steering after completion = %d: %s", status, body)
+	}
+	firstInput["clientMessageId"] = uuid.NewString()
 	if status, body := plane.call(t, http.MethodPost, steer, firstInput); status != http.StatusConflict {
-		t.Fatalf("steer against a terminal turn = %d: %s", status, body)
+		t.Fatalf("new steering against a terminal turn = %d: %s", status, body)
 	}
 }
 
@@ -213,6 +218,14 @@ func TestLateChatSteeringHasAnExplicitOutcome(t *testing.T) {
 			status, body := plane.call(t, http.MethodGet, base+"/messages", nil)
 			if status != http.StatusOK || strings.Count(body, `"steeringStatus":"unapplied"`) != 1 {
 				t.Fatalf("history must preserve one unapplied instruction: %d %s", status, body)
+			}
+			if status, body := plane.call(t, http.MethodPost, target+"/steer", input); status != http.StatusAccepted ||
+				!strings.Contains(body, "\"steeringStatus\":\"unapplied\"") {
+				t.Fatalf("replaying accepted late steering = %d: %s", status, body)
+			}
+			input["text"] = "A different instruction"
+			if status, body := plane.call(t, http.MethodPost, target+"/steer", input); status != http.StatusConflict {
+				t.Fatalf("reusing a settled steering identity for different content = %d: %s", status, body)
 			}
 		})
 	}

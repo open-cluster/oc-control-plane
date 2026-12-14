@@ -62,11 +62,16 @@ func (p *Database) SteerChatExecution(
 			message.ExecutionID, message.SteeringStatus = id, "accepted"
 			if prior.SteeringApplied {
 				message.SteeringStatus = "applied"
+			} else if windows.Terminal {
+				message.SteeringStatus = "unapplied"
 			}
 			return err
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if !windows.Accepting {
+			return conversation.ErrSteeringConflict
 		}
 
 		message, err = insertConversationMessage(ctx, queries, org, chat, conversation.NewMessage{
