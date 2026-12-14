@@ -12,6 +12,8 @@ import (
 const (
 	methodPostMessage = "chat.postMessage"
 	methodUpdate      = "chat.update"
+	messageBlockLimit = 50
+	sectionTextLimit  = 3000
 )
 
 func (c *Client) PostReply(ctx context.Context, token, channel, thread, text, action string) (string, error) {
@@ -76,6 +78,15 @@ type blockOption struct {
 }
 
 func replyForm(text, action string) (url.Values, error) {
+	sections := messageBlockLimit
+	if action != "" {
+		sections--
+	}
+	limit := sections * sectionTextLimit
+	if utf8.RuneCountInString(text) > limit {
+		const notice = "\n\n[The rest of this reply exceeds Slack's message size.]"
+		text = string([]rune(text)[:limit-len(notice)]) + notice
+	}
 	fallback := plainReplyText(text)
 	form := url.Values{"text": {fallback}, "blocks": {"[]"}}
 	long := utf8.RuneCountInString(fallback) > 4000
@@ -104,7 +115,7 @@ func replyForm(text, action string) (url.Values, error) {
 func appendTextBlocks(blocks []block, text string) []block {
 	runes := []rune(text)
 	for len(runes) > 0 {
-		length := min(3000, len(runes))
+		length := min(sectionTextLimit, len(runes))
 		blocks = append(blocks, block{Type: "section", Text: plainText(string(runes[:length]))})
 		runes = runes[length:]
 	}

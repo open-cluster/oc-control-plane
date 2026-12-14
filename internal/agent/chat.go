@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
-	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
@@ -105,7 +104,7 @@ func finishChatReply(ctx context.Context, db *storage.Database, org uuid.UUID, e
 	}
 	native := text.String()
 	reply := redactModelSecret(strings.ReplaceAll(native, "\x00", ""), modelSecretForms(modelSecret))
-	if strings.TrimSpace(reply) == "" || utf8.RuneCountInString(reply) > conversation.MaxMessageTextLength {
+	if strings.TrimSpace(reply) == "" {
 		return failAgentExecution(ctx, db, org, execution, usage)
 	}
 	var promoted []*agent.AgentState

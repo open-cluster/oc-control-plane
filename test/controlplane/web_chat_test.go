@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,8 +27,21 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 )
 
-func TestChatExecutionSnapshotUsesCommittedMessage(t *testing.T) {
-	plane, _ := agentPlane(t, concludingModel{})
+type chatReplyModel struct {
+	bufferedModel
+	text string
+}
+
+func (m chatReplyModel) Chat(context.Context, []*message.Msg, ...model.CallOption) (*model.ChatResponse, error) {
+	return &model.ChatResponse{
+		IsLast: true, StopReason: model.StopReasonStop,
+		Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: m.text}},
+	}, nil
+}
+
+func TestChatExecutionSnapshotUsesLongCommittedMessage(t *testing.T) {
+	reply := strings.Repeat("界", 9000)
+	plane, _ := agentPlane(t, chatReplyModel{text: reply})
 	base := plane.base(surfaceOrg) + "/conversations"
 	status, body := plane.call(t, http.MethodPost, base, map[string]string{"title": "Snapshot"})
 	var chat struct{ ID string }
@@ -44,7 +58,18 @@ func TestChatExecutionSnapshotUsesCommittedMessage(t *testing.T) {
 	if status != http.StatusAccepted || accepted.EventsURL != strings.TrimPrefix(path, "http://"+plane.api)+"/events" {
 		t.Fatalf("admission did not expose the execution stream: %d %s", status, body)
 	}
-	awaitChatMessages(t, plane, messages, 2)
+	stream := openSnapshotStream(t, plane, accepted.EventsURL)
+	defer func() { _ = stream.Body.Close() }()
+	events, err := io.ReadAll(stream.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshots := assertSerializedSnapshots(t, string(events))
+	terminal := snapshots[len(snapshots)-1]
+	message, _ := terminal["message"].(map[string]any)
+	if terminal["status"] != "completed" || message["text"] != reply {
+		t.Fatalf("long Chat reply did not reach the terminal stream: status=%v", terminal["status"])
+	}
 	status, body = plane.call(t, http.MethodGet, path, nil)
 	var snapshot struct {
 		Status, DraftText string
@@ -55,7 +80,7 @@ func TestChatExecutionSnapshotUsesCommittedMessage(t *testing.T) {
 	}
 	decodeInto(t, body, &snapshot)
 	if status != http.StatusOK || snapshot.Status != "completed" || snapshot.DraftText != "" ||
-		snapshot.Message.Sequence != 2 || snapshot.Message.Text != "No cause established." {
+		snapshot.Message.Sequence != 2 || snapshot.Message.Text != reply {
 		t.Fatalf("snapshot did not use the committed Message: %d %s", status, body)
 	}
 	status, body = plane.call(t, http.MethodPost, path+"/cancel", nil)
@@ -68,10 +93,10 @@ func TestChatExecutionSnapshotUsesCommittedMessage(t *testing.T) {
 	}
 	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+messages, nil)
 	var history struct {
-		Items []struct{ ExecutionID string }
+		Items []struct{ ExecutionID, Text string }
 	}
 	decodeInto(t, body, &history)
-	if status != http.StatusOK || len(history.Items) != 2 || history.Items[0].ExecutionID != accepted.ExecutionID || history.Items[1].ExecutionID != "" {
+	if status != http.StatusOK || len(history.Items) != 2 || history.Items[0].ExecutionID != accepted.ExecutionID || history.Items[1].ExecutionID != "" || history.Items[1].Text != reply {
 		t.Fatalf("history did not link the user Message to its execution: %d %s", status, body)
 	}
 }

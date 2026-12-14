@@ -107,6 +107,24 @@ func TestLongReplyFitsOneSlackMessage(t *testing.T) {
 	}
 }
 
+func TestReplyBeyondSlackBlockLimitReportsOmission(t *testing.T) {
+	text := strings.Repeat("x", 51*3000)
+	form, err := replyForm(text, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocks []block
+	if err := json.Unmarshal([]byte(form.Get("blocks")), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 50 || blocks[49].Type != "actions" {
+		t.Fatalf("Slack reply used %d blocks without preserving the actions at the end", len(blocks))
+	}
+	if blocks[48].Text == nil || !strings.Contains(blocks[48].Text.Text, "exceeds Slack's message size") {
+		t.Fatal("the reply omitted text without explaining its limit")
+	}
+}
+
 func TestAuthTestReturnsIdentityAndScopes(t *testing.T) {
 	t.Parallel()
 

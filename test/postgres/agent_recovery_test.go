@@ -1058,7 +1058,7 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	principal := executionOwner(t, database, org)
-	for _, fault := range []string{"confirmation", "provider error", "truncated", "iteration limit", "oversize"} {
+	for _, fault := range []string{"confirmation", "provider error", "truncated", "iteration limit"} {
 		t.Run(fault, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
@@ -1105,8 +1105,6 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 					} else {
 						writeAgentCall(w, fmt.Sprintf("probe-%d", call), "probe")
 					}
-				case "oversize":
-					writeAgentAnswer(w, strings.Repeat("x", conversation.MaxMessageTextLength+1))
 				}
 			}))
 			defer provider.Close()
