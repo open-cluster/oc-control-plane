@@ -14,6 +14,10 @@ func TestLargeChatInputReachesModelAndContinuesFromCheckpoint(t *testing.T) {
 	plane, _ := agentPlane(t, concludingModel{prompts: prompts})
 	id, _ := plane.openConversation(t, "large Chat input", "")
 	path := "/conversations/" + id + "/messages"
+	if status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+path,
+		map[string]string{"clientMessageId": uuid.NewString(), "text": "invalid\x00message"}); status != http.StatusBadRequest {
+		t.Fatalf("admitting Chat Message containing NUL = %d: %s", status, body)
+	}
 	request := strings.Repeat("界", 9000)
 	for index, text := range []string{request, "Continue from that request."} {
 		status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+path,
