@@ -59,7 +59,7 @@ func (q *Queries) CountQueuedConversationExecutions(ctx context.Context, orgID u
 }
 
 const endAgentLease = `-- name: EndAgentLease :exec
-UPDATE agent_execution SET status = $1::text, lease_token = NULL, lease_expires_at = NULL, draft_text = NULL,
+UPDATE agent_execution SET status = $1::text, lease_token = NULL, lease_expires_at = NULL, draft_text = NULL, draft_id = '',
        reply_message_sequence = nullif($2::bigint, 0),
        pending_input = CASE
            WHEN $1::text = 'cancelled' OR ($1::text = 'failed' AND NOT coalesce(pending_input ? 'answerDigest', false)) THEN NULL
@@ -213,7 +213,7 @@ func (q *Queries) RenewAgentLease(ctx context.Context, arg RenewAgentLeaseParams
 
 const revokeAgentExecution = `-- name: RevokeAgentExecution :one
 WITH revoked AS (
-    UPDATE agent_execution execution SET status = 'cancelled', lease_token = NULL, lease_expires_at = NULL, draft_text = NULL, pending_input = NULL
+    UPDATE agent_execution execution SET status = 'cancelled', lease_token = NULL, lease_expires_at = NULL, draft_text = NULL, draft_id = '', pending_input = NULL
      WHERE execution.org_id = $1::uuid AND ((execution.conversation_id = $2::uuid AND execution.execution_id = $3::uuid) OR execution.investigation_id = $4::uuid)
        AND execution.status IN ('queued', 'running', 'needs_input')
      RETURNING execution.execution_id
@@ -254,18 +254,24 @@ func (q *Queries) RevokeAgentExecution(ctx context.Context, arg RevokeAgentExecu
 
 const updateChatDraft = `-- name: UpdateChatDraft :exec
 UPDATE agent_execution
-SET draft_text = nullif($1::text, '')
-WHERE org_id = $2 AND execution_id = $3
-  AND draft_text IS DISTINCT FROM nullif($1::text, '')
+SET draft_text = nullif($1::text, ''), draft_id = $2::text
+WHERE org_id = $3 AND execution_id = $4
+  AND (draft_text IS DISTINCT FROM nullif($1::text, '') OR draft_id IS DISTINCT FROM $2::text)
 `
 
 type UpdateChatDraftParams struct {
 	DraftText   string
+	DraftID     string
 	OrgID       uuid.UUID
 	ExecutionID uuid.UUID
 }
 
 func (q *Queries) UpdateChatDraft(ctx context.Context, arg UpdateChatDraftParams) error {
-	_, err := q.db.Exec(ctx, updateChatDraft, arg.DraftText, arg.OrgID, arg.ExecutionID)
+	_, err := q.db.Exec(ctx, updateChatDraft,
+		arg.DraftText,
+		arg.DraftID,
+		arg.OrgID,
+		arg.ExecutionID,
+	)
 	return err
 }

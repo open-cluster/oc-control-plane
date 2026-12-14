@@ -57,7 +57,12 @@ const chatSnapshotQuery = `
 	             AND input_message.author_id = $4::uuid::text AND member.user_id = $4
 	             AND person.disabled_at IS NULL AND s.session_id = $5
 	             AND LEAST(s.expires_at, s.created_at + $6::interval) > statement_timestamp()
-	             AND e.status = 'needs_input' AND e.pending_input IS NOT NULL)
+	             AND e.status = 'needs_input' AND e.pending_input IS NOT NULL),
+	       CASE WHEN ` + activeSnapshotLease + ` THEN e.draft_id ELSE '' END,
+	       (SELECT count(*) + count(*) FILTER (WHERE steering_applied)
+	          FROM conversation_message steering
+	         WHERE steering.org_id = e.org_id AND steering.conversation_id = e.conversation_id
+	           AND steering.steering_execution_id = e.execution_id)
 	  FROM agent_execution e
 	  JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
 	  LEFT JOIN conversation_message m ON m.org_id = c.org_id AND m.conversation_id = c.conversation_id
@@ -72,7 +77,7 @@ const investigationSnapshotQuery = `
 	       CASE WHEN e.execution_id IS NOT NULL THEN ` + snapshotExecutionStatus + `
 	            ELSE CASE i.status WHEN 2 THEN 'completed' WHEN 3 THEN 'failed' WHEN 4 THEN 'cancelled'
 	                               ELSE 'queued' END END,
-	       NULL::text, NULL::bigint, NULL::text, activity.tools, NULL::jsonb
+	       NULL::text, NULL::bigint, NULL::text, activity.tools, NULL::jsonb, ''::text, 0::bigint
 	  FROM investigation i
 	  LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
 	  LEFT JOIN conversation c ON c.org_id = i.org_id AND c.conversation_id = i.conversation_id` + snapshotTools + `
@@ -102,7 +107,7 @@ func (p *Database) InvestigationExecutionSnapshot(ctx context.Context, org, id u
 }
 
 // SaveChatDraft publishes authorized provisional text without extending the worker's lease.
-func (p *Database) SaveChatDraft(ctx context.Context, org uuid.UUID, execution AgentExecution, text string) error {
+func (p *Database) SaveChatDraft(ctx context.Context, org uuid.UUID, execution AgentExecution, text, draftID string) error {
 	if execution.ConversationID == uuid.Nil {
 		return ErrAgentExecutionUnavailable
 	}
@@ -115,6 +120,7 @@ func (p *Database) SaveChatDraft(ctx context.Context, org uuid.UUID, execution A
 			OrgID:       org,
 			ExecutionID: execution.ID,
 			DraftText:   text,
+			DraftID:     draftID,
 		})
 	})
 }
@@ -129,7 +135,8 @@ func readExecutionSnapshot(row pgx.Row, unknown error, slackSource bool) (execut
 		execution.PendingInput
 		Role string
 	}
-	err := row.Scan(&executionID, &conversationID, &investigationID, &snapshot.Status, &draft, &sequence, &text, &tools, &pending)
+	err := row.Scan(&executionID, &conversationID, &investigationID, &snapshot.Status, &draft, &sequence, &text, &tools, &pending,
+		&snapshot.DraftID, &snapshot.SteeringRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return snapshot, unknown
 	}

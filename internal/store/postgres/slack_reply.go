@@ -121,7 +121,7 @@ const slackReplySnapshotQuery = `
 	       CASE WHEN ` + activeSnapshotLease + ` THEN e.draft_text END,
 	       m.sequence, m.text,
 	       activity.tools,
-	       CASE WHEN e.status = 'needs_input' THEN jsonb_build_object('occurrenceId', e.pending_input -> 'occurrenceId') END
+	       CASE WHEN e.status = 'needs_input' THEN jsonb_build_object('occurrenceId', e.pending_input -> 'occurrenceId') END, ''::text, 0::bigint
 	  FROM slack_reply r
 	  JOIN slack_conversation s USING (org_id, conversation_id)
 	  JOIN conversation c USING (org_id, conversation_id)

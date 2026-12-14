@@ -63,7 +63,7 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 	if err := complete(claim, first); err == nil {
 		t.Fatal("committed Tool Run was accepted for completion again")
 	}
-	if err := database.SaveChatDraft(ctx, org, claim, "Provisional"); err != nil {
+	if err := database.SaveChatDraft(ctx, org, claim, "Provisional", "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	assertActivity := func(draft string, executionStatus execution.Status, toolStatus string) {
@@ -98,7 +98,7 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertActivity("", "queued", "interrupted")
-	if err := database.SaveChatDraft(ctx, org, claim, "Stale draft"); !errors.Is(err, storage.ErrAgentLeaseLost) {
+	if err := database.SaveChatDraft(ctx, org, claim, "Stale draft", "fixture"); !errors.Is(err, storage.ErrAgentLeaseLost) {
 		t.Fatalf("expired draft write = %v", err)
 	}
 	recovered, err := database.ClaimAgentExecution(ctx, org, claim.ID, time.Minute)
@@ -113,7 +113,7 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 	if _, err := database.AgentChatInput(ctx, org, recovered, 0); !errors.Is(err, authz.ErrNotAMember) {
 		t.Fatalf("reading Chat input after author lost permission = %v", err)
 	}
-	if err := database.SaveChatDraft(ctx, org, recovered, "Unauthorized text"); !errors.Is(err, authz.ErrNotAMember) {
+	if err := database.SaveChatDraft(ctx, org, recovered, "Unauthorized text", "fixture"); !errors.Is(err, authz.ErrNotAMember) {
 		t.Fatalf("draft write after author lost permission = %v", err)
 	}
 	if err := complete(claim, interrupted); !errors.Is(err, storage.ErrAgentLeaseLost) {

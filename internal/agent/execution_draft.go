@@ -8,39 +8,34 @@ import (
 	"time"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
-	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
 const draftFlushInterval = 250 * time.Millisecond
 
 type executionDraft struct {
-	persist     func(context.Context, string) error
+	persist     func(context.Context, string, string) error
 	secretForms []string
-	text        []rune
+	text        strings.Builder
+	draftID     string
 	savedText   *string // nil when a write's outcome is unknown and must be retried
 	nextFlush   time.Time
 	timer       *time.Timer
 }
 
-func (d *executionDraft) startModelCall(ctx context.Context) {
+func (d *executionDraft) startModelCall(ctx context.Context, id string) {
 	d.stopTimer()
-	d.text = d.text[:0]
+	d.text.Reset()
+	d.draftID = id
+	d.savedText = nil
 	d.flush(ctx)
 }
 
 func (d *executionDraft) appendText(ctx context.Context, delta string) {
-	if d.persist == nil || len(d.text) == conversation.MaxMessageTextLength {
+	if d.persist == nil {
 		return
 	}
-	for _, r := range delta {
-		if r != 0 {
-			d.text = append(d.text, r)
-			if len(d.text) == conversation.MaxMessageTextLength {
-				break
-			}
-		}
-	}
+	d.text.WriteString(strings.ReplaceAll(delta, "\x00", ""))
 	if d.timer != nil {
 		return
 	}
@@ -69,13 +64,13 @@ func (d *executionDraft) flush(ctx context.Context) {
 	if d.persist == nil {
 		return
 	}
-	text := conversation.Bounded(safeDraftText(string(d.text), d.secretForms), conversation.MaxMessageTextLength)
+	text := safeDraftText(d.text.String(), d.secretForms)
 	if d.savedText != nil && text == *d.savedText {
 		return
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	if err := d.persist(writeCtx, text); err != nil {
+	if err := d.persist(writeCtx, text, d.draftID); err != nil {
 		// An error can leave the result of a commit unknown.
 		d.savedText = nil
 		if errors.Is(err, storage.ErrAgentLeaseLost) || errors.Is(err, authz.ErrNotAMember) ||

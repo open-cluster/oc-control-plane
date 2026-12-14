@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
@@ -35,7 +34,7 @@ func (h Handlers) streamExecution(writer http.ResponseWriter, request *http.Requ
 	if !ok {
 		return
 	}
-	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.ConversationRead,
+	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.ConversationRead, true,
 		func(ctx context.Context) (execution.Snapshot, error) {
 			return h.Store.ChatExecutionSnapshot(ctx, principal, org, conversationID, executionID)
 		}, h.fail)
@@ -110,8 +109,8 @@ func (h Handlers) steerExecution(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	text := strings.TrimSpace(input.Text)
-	if input.ClientMessageID == uuid.Nil || text == "" || strings.ContainsRune(text, 0) || utf8.RuneCountInString(text) > MaxMessageTextLength {
-		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a clientMessageId and a message of up to 8192 characters"})
+	if input.ClientMessageID == uuid.Nil || text == "" || strings.ContainsRune(text, 0) {
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a clientMessageId and a message"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)

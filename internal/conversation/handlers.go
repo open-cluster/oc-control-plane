@@ -187,10 +187,6 @@ func (h Handlers) say(writer http.ResponseWriter, request *http.Request) {
 	case text == "":
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a message"})
 		return
-	case len([]rune(text)) > MaxMessageTextLength:
-		writeJSON(writer, http.StatusBadRequest, errorView{
-			Error: "the message must be at most 8192 characters"})
-		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()

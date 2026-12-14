@@ -1210,10 +1210,19 @@ paths:
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: streamChatExecution
-      summary: Stream Chat snapshots
-      description: Reconnect to receive the current snapshot. Disconnecting leaves the execution running.
+      summary: Stream Chat execution updates
+      description: |
+        Connect or reconnect to receive a full snapshot. With format=delta, a text-delta event carries executionId and text to append to the current draft. Snapshot events replace the draft and carry state changes, resets and committed output. Disconnecting leaves the execution running.
       tags:
         - Conversations
+      parameters:
+        - name: format
+          in: query
+          description: Request text deltas between full snapshots. Omit for snapshots only.
+          schema:
+            type: string
+            enum:
+              - delta
   /api/v1/conversations/{conversation}/executions/{execution}/cancel:
     parameters:
       - $ref: '#/components/parameters/ConversationID'
@@ -1282,7 +1291,6 @@ paths:
                 text:
                   type: string
                   minLength: 1
-                  maxLength: 8192
   /api/v1/conversations/{conversation}/executions/{execution}/input:
     parameters:
       - $ref: '#/components/parameters/ConversationID'
@@ -2036,7 +2044,7 @@ components:
             $ref: '#/components/schemas/ExecutionSnapshot'
     ExecutionSnapshotStream:
       description: |
-        Each snapshot event carries a complete ExecutionSnapshot JSON object. Replace the previous snapshot on reconnect without query parameters. The stream ignores Last-Event-ID. Use the committed Message sequence when available. The stream also sends comment heartbeats and closes after sending terminal state or when access ends.
+        Each snapshot event carries a complete ExecutionSnapshot JSON object. Replace the previous snapshot on reconnect. The stream ignores Last-Event-ID. Use the committed Message sequence when available. The stream also sends comment heartbeats and closes after sending terminal state or when access ends.
       headers:
         X-Accel-Buffering:
           schema:
@@ -3858,8 +3866,11 @@ components:
           description: An expired execution available for another claim appears as queued.
         draftText:
           type: string
-          maxLength: 8192
-          description: Provisional Chat text. Replace it on each snapshot.
+          description: Current provisional Chat text. Replace it on each snapshot.
+        steeringRevision:
+          type: integer
+          format: int64
+          description: Reload Chat messages when this value changes to refresh their steering status.
         pendingInput:
           $ref: '#/components/schemas/PendingChatInput'
           description: Present while awaiting input from the authorized author of the original Chat Message.
@@ -3968,7 +3979,6 @@ components:
                   type: string
               other:
                 type: string
-                maxLength: 8192
     ExecutionToolActivity:
       type: object
       additionalProperties: false
@@ -4073,7 +4083,6 @@ components:
         text:
           type: string
           minLength: 1
-          maxLength: 8192
         windowFrom:
           $ref: '#/components/schemas/Timestamp'
           description: Inclusive start, before windowUntil. Normalized to UTC microseconds.

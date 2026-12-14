@@ -1,11 +1,12 @@
 package sse
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -22,12 +23,13 @@ const (
 	authTimeout  = 5 * time.Second
 )
 
-// Stream writes changed snapshots. Its request context never owns the execution.
+// Stream writes changes from authorized execution snapshots. Its request context never owns the execution.
 func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.Context,
-	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission,
+	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission, allowDeltas bool,
 	read func(context.Context) (execution.Snapshot, error), fail func(http.ResponseWriter, *http.Request, error),
 ) {
-	if request.URL.RawQuery != "" {
+	incremental := allowDeltas && request.URL.RawQuery == "format=delta"
+	if request.URL.RawQuery != "" && !incremental {
 		writer.Header().Set("Content-Type", "application/json")
 		writer.WriteHeader(http.StatusBadRequest)
 		_, _ = fmt.Fprintln(writer, `{"error":"snapshot streams do not accept query parameters"}`)
@@ -66,7 +68,7 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			current.HavePermission(permission)
 	}
 	controller := http.NewResponseController(writer)
-	var last []byte
+	var last *execution.Snapshot
 	var lastWrite time.Time
 	defer func() {
 		if last != nil {
@@ -84,11 +86,10 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			}
 			return
 		}
-		body, err := json.Marshal(snapshot)
-		if err != nil || !stillAuthorized() {
+		if !stillAuthorized() {
 			return
 		}
-		changed := !bytes.Equal(last, body)
+		changed := last == nil || !reflect.DeepEqual(*last, snapshot)
 		if changed || time.Since(lastWrite) >= heartbeat {
 			if err := controller.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 				if last == nil {
@@ -102,8 +103,22 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 				writer.Header().Set("X-Accel-Buffering", "no")
 			}
 			if changed {
-				_, err = fmt.Fprintf(writer, "event: snapshot\ndata: %s\n\n", body)
-				last = body
+				name, payload := "snapshot", any(snapshot)
+				if incremental && last != nil {
+					if suffix := draftSuffix(*last, snapshot); suffix != "" {
+						name = "text-delta"
+						payload = struct {
+							ExecutionID string `json:"executionId"`
+							Text        string `json:"text"`
+						}{ExecutionID: snapshot.ExecutionID.String(), Text: suffix}
+					}
+				}
+				body, encodeErr := json.Marshal(payload)
+				if encodeErr != nil || !stillAuthorized() {
+					return
+				}
+				_, err = fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", name, body)
+				last = &snapshot
 			} else {
 				_, err = fmt.Fprint(writer, ": keep-alive\n\n")
 			}
@@ -118,4 +133,19 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 		case <-time.After(pollInterval):
 		}
 	}
+}
+
+func draftSuffix(previous, current execution.Snapshot) string {
+	if current.DraftID == "" || current.Terminal() {
+		return ""
+	}
+	suffix, appended := strings.CutPrefix(current.DraftText, previous.DraftText)
+	if !appended || suffix == "" {
+		return ""
+	}
+	previous.DraftText = current.DraftText
+	if !reflect.DeepEqual(previous, current) {
+		return ""
+	}
+	return suffix
 }

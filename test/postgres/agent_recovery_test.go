@@ -65,7 +65,7 @@ func TestAgentRecoveryKeepsLastCompletedConversation(t *testing.T) {
 	if err := database.AgentStateSaver(org, interrupted).SaveState(ctx, interrupted.SessionID(), snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.SaveChatDraft(ctx, org, interrupted, "An unfinished reply"); err != nil {
+	if err := database.SaveChatDraft(ctx, org, interrupted, "An unfinished reply", "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -74,7 +74,7 @@ func TestAgentRecoveryKeepsLastCompletedConversation(t *testing.T) {
 			t.Fatalf("cancelled execution = %+v: %v", state, err)
 		}
 	}
-	if err := database.SaveChatDraft(ctx, org, interrupted, "A stale reply"); !errors.Is(err, storage.ErrAgentLeaseLost) {
+	if err := database.SaveChatDraft(ctx, org, interrupted, "A stale reply", "fixture"); !errors.Is(err, storage.ErrAgentLeaseLost) {
 		t.Fatalf("draft write after cancellation = %v", err)
 	}
 	state, err := database.CancelChatExecution(ctx, principal, org, chat.ID, first.ID)

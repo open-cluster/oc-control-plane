@@ -798,9 +798,18 @@ paths:
     get:
       <<: *privileged-read
       operationId: streamChatExecution
-      summary: Stream Chat snapshots
-      description: Reconnect to receive the current snapshot. Disconnecting leaves the execution running.
+      summary: Stream Chat execution updates
+      description: >
+        Connect or reconnect to receive a full snapshot. With format=delta, a text-delta
+        event carries executionId and text to append to the current draft. Snapshot
+        events replace the draft and carry state changes, resets and committed output.
+        Disconnecting leaves the execution running.
       tags: [Conversations]
+      parameters:
+        - name: format
+          in: query
+          description: Request text deltas between full snapshots. Omit for snapshots only.
+          schema: { type: string, enum: [delta] }
       responses:
         "200": { $ref: "#/components/responses/ExecutionSnapshotStream" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -835,7 +844,7 @@ paths:
               required: [clientMessageId, text]
               properties:
                 clientMessageId: { $ref: "#/components/schemas/UUID" }
-                text: { type: string, minLength: 1, maxLength: 8192 }
+                text: { type: string, minLength: 1 }
       responses:
         "202": { description: An accepted instruction or its current steering status on identical retry., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationMessage" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -1218,7 +1227,7 @@ components:
     ExecutionSnapshotStream:
       description: >
         Each snapshot event carries a complete ExecutionSnapshot JSON object. Replace the previous
-        snapshot on reconnect without query parameters. The stream ignores Last-Event-ID.
+        snapshot on reconnect. The stream ignores Last-Event-ID.
         Use the committed Message sequence when available. The stream also sends comment
         heartbeats and closes after sending terminal state or when access ends.
       headers:
@@ -1847,7 +1856,8 @@ components:
         conversationId: { $ref: "#/components/schemas/UUID" }
         investigationId: { $ref: "#/components/schemas/UUID" }
         status: { type: string, enum: [queued, running, needs_input, completed, failed, cancelled], description: An expired execution available for another claim appears as queued. }
-        draftText: { type: string, maxLength: 8192, description: Provisional Chat text. Replace it on each snapshot. }
+        draftText: { type: string, description: Current provisional Chat text. Replace it on each snapshot. }
+        steeringRevision: { type: integer, format: int64, description: Reload Chat messages when this value changes to refresh their steering status. }
         pendingInput:
           $ref: "#/components/schemas/PendingChatInput"
           description: Present while awaiting input from the authorized author of the original Chat Message.
@@ -1916,7 +1926,7 @@ components:
                 type: array
                 uniqueItems: true
                 items: { type: string }
-              other: { type: string, maxLength: 8192 }
+              other: { type: string }
     ExecutionToolActivity:
       type: object
       additionalProperties: false
@@ -1972,7 +1982,7 @@ components:
         windowUntil: [windowFrom]
       properties:
         clientMessageId: { $ref: "#/components/schemas/UUID" }
-        text: { type: string, minLength: 1, maxLength: 8192 }
+        text: { type: string, minLength: 1 }
         windowFrom: { $ref: "#/components/schemas/Timestamp", description: "Inclusive start, before windowUntil. Normalized to UTC microseconds." }
         windowUntil: { $ref: "#/components/schemas/Timestamp", description: "Exclusive end, no later than acceptance time. Omit both bounds for the default window." }
     Conversation:

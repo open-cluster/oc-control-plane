@@ -30,8 +30,8 @@ func (r claimedReply) runChat(processCtx, leaseCtx, runCtx context.Context, stop
 			return prepareChatInput(ctx, r.db, r.org, r.execution, r.runtime, profile.Model)
 		}
 	}
-	saveDraft := func(ctx context.Context, text string) error {
-		return r.db.SaveChatDraft(ctx, r.org, r.execution, text)
+	saveDraft := func(ctx context.Context, text, draftID string) error {
+		return r.db.SaveChatDraft(ctx, r.org, r.execution, text, draftID)
 	}
 	var askUser func(event.RequireExternalExecutionEvent) (bool, error)
 	if profile.Toolkit != nil && profile.Toolkit.Get("AskUser") != nil {

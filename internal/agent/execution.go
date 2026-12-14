@@ -202,7 +202,7 @@ func (r claimedReply) runNativeReply(
 	processCtx, leaseCtx, runCtx context.Context,
 	stop context.CancelFunc,
 	input func(context.Context) (string, error),
-	saveDraft func(context.Context, string) error,
+	saveDraft func(context.Context, string, string) error,
 	askUser func(event.RequireExternalExecutionEvent) (bool, error),
 ) (*agent.AgentState, investigation.Usage, error) {
 	var (
@@ -303,7 +303,7 @@ type executionOutcome struct {
 	usage            investigation.Usage
 }
 
-func drainExecution(ctx context.Context, stream <-chan event.Event, saveDraft func(context.Context, string) error,
+func drainExecution(ctx context.Context, stream <-chan event.Event, saveDraft func(context.Context, string, string) error,
 	askUser func(event.RequireExternalExecutionEvent) (bool, error), modelSecret string,
 ) (executionOutcome, error) {
 	var outcome executionOutcome
@@ -344,7 +344,7 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, saveDraft fu
 			case event.ReplyEndEvent:
 				outcome.completed = item.FinishedReason == types.ReplyCompleted && item.Error == nil
 			case event.ModelCallStartEvent:
-				draft.startModelCall(ctx)
+				draft.startModelCall(ctx, item.GetEventID())
 			case event.TextBlockDeltaEvent:
 				draft.appendText(ctx, item.Delta)
 			case event.ModelCallEndEvent:

@@ -110,8 +110,9 @@ bounded Incident snapshot. OpenCluster verifies citations and revisions before s
 
 Findings require citations to successful reads. Failed or skipped reads can explain
 limitations. Action Proposals for obtaining missing evidence may omit citations. Chat and
-Investigation streams send the current execution snapshot on connect. Chat can show
-provisional text from the current model call. A terminal snapshot links to the committed
+Investigation streams send the current execution snapshot on connect and reconnect.
+Chat can request text deltas from the authorized draft between snapshots. Model-call resets
+and execution state changes send full snapshots. A terminal snapshot links to the committed
 Investigation or includes the committed Chat Message. Expired executions available for
 another claim appear as queued. Active Tools stay above recent results, and interrupted
 attempts are distinguishable from failed reads. Tool completion appears after the

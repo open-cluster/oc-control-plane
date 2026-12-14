@@ -17,6 +17,7 @@ func handleAskUser(ctx context.Context, runtime *agent.UnifiedAgent, saver *stor
 	request event.RequireExternalExecutionEvent, secretForms []string,
 ) (bool, error) {
 	call := request.ToolCalls[0]
+	// The web answer repeats the questions within its bounded JSON body.
 	if call.ID == "" || request.ReplyID == "" || len(call.Input) > 8192 {
 		return false, storage.ErrAgentCheckpoint
 	}
