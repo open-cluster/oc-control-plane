@@ -1857,7 +1857,7 @@ components:
           required: [sequence, text]
           properties:
             sequence: { type: integer, format: int64, minimum: 1 }
-            text: { type: string, minLength: 1, maxLength: 8192 }
+            text: { type: string, minLength: 1 }
         conclusionUrl: { type: string, description: Path to the committed Investigation detail. }
         tools:
           type: array
@@ -1998,7 +1998,7 @@ components:
         role: { type: string, enum: [user, assistant] }
         authorId: { type: string, maxLength: 256 }
         authorName: { type: string, maxLength: 256 }
-        text: { type: string, minLength: 1, maxLength: 8192 }
+        text: { type: string, minLength: 1 }
         sourceReference: { type: string, maxLength: 1024 }
         executionId: { $ref: "#/components/schemas/UUID", description: Execution for a user Message in native Chat. }
         steeringStatus: { type: string, enum: [accepted, applied, unapplied], description: The current outcome of an instruction for an existing execution. }

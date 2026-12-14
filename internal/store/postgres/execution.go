@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/google/uuid"
@@ -546,9 +545,6 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, text string) (int64, error) {
 	if strings.TrimSpace(text) == "" {
 		return 0, errors.New("completed Chat execution has no reply")
-	}
-	if utf8.RuneCountInString(text) > conversation.MaxMessageTextLength {
-		return 0, errors.New("completed Chat reply exceeds the Message limit")
 	}
 	queries := p.queries.WithTx(tx)
 	row, err := queries.ChatExecutionReplyWindow(ctx, dbgen.ChatExecutionReplyWindowParams{

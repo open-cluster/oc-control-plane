@@ -3877,7 +3877,6 @@ components:
             text:
               type: string
               minLength: 1
-              maxLength: 8192
         conclusionUrl:
           type: string
           description: Path to the committed Investigation detail.
@@ -4143,7 +4142,6 @@ components:
         text:
           type: string
           minLength: 1
-          maxLength: 8192
         sourceReference:
           type: string
           maxLength: 1024
