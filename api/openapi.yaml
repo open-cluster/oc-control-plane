@@ -837,7 +837,7 @@ paths:
                 clientMessageId: { $ref: "#/components/schemas/UUID" }
                 text: { type: string, minLength: 1, maxLength: 8192 }
       responses:
-        "202": { description: The instruction was durably accepted., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationMessage" } } } }
+        "202": { description: An accepted instruction or its current steering status on identical retry., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationMessage" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }

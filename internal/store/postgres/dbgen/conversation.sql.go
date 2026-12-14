@@ -484,14 +484,19 @@ func (q *Queries) ListRevocableConversationExecutions(ctx context.Context, arg L
 }
 
 const lockChatSteering = `-- name: LockChatSteering :one
-SELECT m.window_from, m.window_until
-FROM agent_execution e
-JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
-                           AND m.sequence = e.message_sequence
-WHERE e.org_id = $1 AND e.conversation_id = $2
-  AND e.execution_id = $3 AND e.status = 'running'
-  AND e.lease_expires_at > clock_timestamp()
-FOR UPDATE OF e
+WITH target AS MATERIALIZED (
+    SELECT m.window_from, m.window_until, e.status, e.lease_expires_at
+    FROM agent_execution e
+    JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
+                               AND m.sequence = e.message_sequence
+    WHERE e.org_id = $1 AND e.conversation_id = $2
+      AND e.execution_id = $3
+    FOR UPDATE OF e
+)
+SELECT window_from, window_until,
+       coalesce(status = 'running' AND lease_expires_at > clock_timestamp(), false)::boolean AS accepting,
+       (status IN ('completed', 'cancelled', 'failed')) AS terminal
+FROM target
 `
 
 type LockChatSteeringParams struct {
@@ -503,12 +508,19 @@ type LockChatSteeringParams struct {
 type LockChatSteeringRow struct {
 	WindowFrom  time.Time
 	WindowUntil time.Time
+	Accepting   bool
+	Terminal    bool
 }
 
 func (q *Queries) LockChatSteering(ctx context.Context, arg LockChatSteeringParams) (LockChatSteeringRow, error) {
 	row := q.db.QueryRow(ctx, lockChatSteering, arg.OrgID, arg.ConversationID, arg.ExecutionID)
 	var i LockChatSteeringRow
-	err := row.Scan(&i.WindowFrom, &i.WindowUntil)
+	err := row.Scan(
+		&i.WindowFrom,
+		&i.WindowUntil,
+		&i.Accepting,
+		&i.Terminal,
+	)
 	return i, err
 }
 

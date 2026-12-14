@@ -214,6 +214,14 @@ func TestLateChatSteeringHasAnExplicitOutcome(t *testing.T) {
 			if status != http.StatusOK || strings.Count(body, `"steeringStatus":"unapplied"`) != 1 {
 				t.Fatalf("history must preserve one unapplied instruction: %d %s", status, body)
 			}
+			if status, body := plane.call(t, http.MethodPost, target+"/steer", input); status != http.StatusAccepted ||
+				!strings.Contains(body, "\"steeringStatus\":\"unapplied\"") {
+				t.Fatalf("replaying accepted late steering = %d: %s", status, body)
+			}
+			input["text"] = "A different instruction"
+			if status, body := plane.call(t, http.MethodPost, target+"/steer", input); status != http.StatusConflict {
+				t.Fatalf("reusing a settled steering identity for different content = %d: %s", status, body)
+			}
 		})
 	}
 }

@@ -1246,7 +1246,7 @@ paths:
       x-opencluster-idempotency: client-message-id
       responses:
         '202':
-          description: The instruction was durably accepted.
+          description: An accepted instruction or its current steering status on identical retry.
           content:
             application/json:
               schema:
