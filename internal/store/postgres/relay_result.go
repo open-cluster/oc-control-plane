@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 type StoredJobOutcome struct {
@@ -19,20 +21,25 @@ type StoredJobOutcome struct {
 func (p *Database) JobOutcome(
 	ctx context.Context, organization uuid.UUID, jobID uuid.UUID,
 ) (StoredJobOutcome, bool, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return StoredJobOutcome{}, false, err
 	}
-	var outcome StoredJobOutcome
-	err = pool.QueryRow(ctx, `
-		SELECT status, result, coalesce(terminal_at, 'epoch'::timestamptz)
-		  FROM relay_job WHERE org_id = $1 AND job_id = $2`,
-		organization, jobID).Scan(&outcome.Status, &outcome.Result, &outcome.TerminalAt)
+	row, err := p.queries.GetRelayJobOutcome(ctx, dbgen.GetRelayJobOutcomeParams{
+		OrgID: organization, JobID: jobID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StoredJobOutcome{}, false, nil
 	}
 	if err != nil {
 		return StoredJobOutcome{}, false, fmt.Errorf("reading job outcome: %w", err)
+	}
+	if err := checkFiniteTimestamps(row.TerminalAt); err != nil {
+		return StoredJobOutcome{}, false, fmt.Errorf("reading job outcome: %w", err)
+	}
+	outcome := StoredJobOutcome{
+		Status:     JobStatus(row.Status),
+		Result:     row.Result,
+		TerminalAt: row.TerminalAt.Time,
 	}
 	terminal := outcome.Status == JobSucceeded || outcome.Status == JobFailed || outcome.Status == JobCancelled
 	return outcome, terminal, nil
@@ -75,29 +82,22 @@ func (p *Database) RecordResult(
 	fence JobFence,
 	outcome JobOutcome,
 ) (ResultRefusal, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return 0, err
 	}
 
-	tag, err := pool.Exec(ctx, `
-		UPDATE relay_job
-		   SET status           = $4,
-		       result           = $5,
-		       terminal_at      = now(),
-		       lease_expires_at = NULL,
-		       lease_session    = NULL
-		 WHERE job_id        = $1
-		   AND org_id  = $2
-		   AND status        = 1
-		   AND lease_session = $3
-		   AND lease_epoch   = $6`,
-		fence.JobID, organization, fence.LeaseSession,
-		int16(outcome.Status), outcome.Result, fence.LeaseEpoch)
+	recorded, err := p.queries.RecordRelayJobResult(ctx, dbgen.RecordRelayJobResultParams{
+		OrgID:      organization,
+		JobID:      fence.JobID,
+		SessionID:  fence.LeaseSession,
+		LeaseEpoch: fence.LeaseEpoch,
+		Status:     int16(outcome.Status),
+		Result:     outcome.Result,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("recording job result: %w", err)
 	}
-	if tag.RowsAffected() == 1 {
+	if recorded == 1 {
 		return 0, nil
 	}
 	return p.explainRefusedResult(ctx, organization, fence)
@@ -108,18 +108,14 @@ func (p *Database) explainRefusedResult(
 	organization uuid.UUID,
 	fence JobFence,
 ) (ResultRefusal, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return 0, err
 	}
 
-	var (
-		status JobStatus
-		epoch  int64
-	)
-	err = pool.QueryRow(ctx, `
-		SELECT status, lease_epoch FROM relay_job WHERE job_id = $1 AND org_id = $2`,
-		fence.JobID, organization).Scan(&status, &epoch)
+	row, err := p.queries.GetRelayJobFence(ctx, dbgen.GetRelayJobFenceParams{
+		JobID: fence.JobID, OrgID: organization,
+	})
+	status := JobStatus(row.Status)
 	switch {
 	case err != nil && errors.Is(err, pgx.ErrNoRows):
 		return ResultJobUnknown, ErrResultRefused
@@ -127,7 +123,7 @@ func (p *Database) explainRefusedResult(
 		return 0, fmt.Errorf("auditing refused result: %w", err)
 	case status != JobPending && status != JobLeased:
 		return ResultAlreadyRecorded, ErrResultRefused
-	case epoch > fence.LeaseEpoch:
+	case row.LeaseEpoch > fence.LeaseEpoch:
 		return ResultFenceSuperseded, ErrResultRefused
 	default:
 		return ResultLeaseNotHeld, ErrResultRefused
