@@ -375,7 +375,8 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 	}
 	target := interaction.Target
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		conversationID, err := slackThreadConversation(ctx, tx, org, integration, target.Channel, target.Thread)
+		queries := p.queries.WithTx(tx)
+		conversationID, err := slackThreadConversation(ctx, queries, org, integration, target.Channel, target.Thread)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrUnknown
 		}
@@ -392,7 +393,6 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err := lockInstallation(ctx, tx, org, integration, &installation); err != nil {
 			return err
 		}
-		queries := p.queries.WithTx(tx)
 		row, err := queries.LockSlackChatInput(ctx, dbgen.LockSlackChatInputParams{
 			OrgID:          org,
 			ConversationID: conversationID,
