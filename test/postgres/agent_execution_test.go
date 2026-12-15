@@ -18,6 +18,36 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
+func TestAgentReplayAndClaimAllowInfiniteStoredCreationTime(t *testing.T) {
+	database, org := migratedDatabase(t)
+	ctx := t.Context()
+	chat := openConversation(t, database, org, "Imported Conversation")
+	principal := executionOwner(t, database, org)
+	clientMessage := uuid.New()
+	message := conversation.NewMessage{Text: "Check checkout."}
+	admitted, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, clientMessage, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx,
+		"UPDATE agent_execution SET created_at = '-infinity' WHERE org_id = $1 AND execution_id = $2",
+		org, admitted.ID); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, clientMessage, message)
+	if err != nil || replayed.ID != admitted.ID {
+		t.Errorf("replaying the accepted Message returned %s, %v", replayed.ID, err)
+	}
+	owner, claimed, err := database.ClaimNextAgentExecution(ctx, time.Minute)
+	if err != nil || owner != org || claimed.ID != admitted.ID {
+		t.Fatalf("claiming the imported execution returned %s, %v", claimed.ID, err)
+	}
+}
+
 func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 	database, org := migratedDatabase(t)
 	ctx := t.Context()

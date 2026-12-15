@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 const toolRunOwnerJoins = `
@@ -118,7 +119,7 @@ func resolveHistoricalEvidence(ctx context.Context, pool *pgxpool.Pool, org, con
 	return resolved, rows.Err()
 }
 
-func validateAgentConclusionEvidence(ctx context.Context, tx querier, org uuid.UUID, execution AgentExecution,
+func validateAgentConclusionEvidence(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, execution AgentExecution,
 	conclusion investigation.Conclusion,
 ) error {
 	type citations struct {
@@ -157,14 +158,13 @@ func validateAgentConclusionEvidence(ctx context.Context, tx querier, org uuid.U
 	if len(ids) == 0 {
 		return nil
 	}
-	var missing bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM unnest($3::uuid[], $4::boolean[]) ref(tool_run_id, require_success)
-		WHERE NOT EXISTS (SELECT 1 FROM investigation_tool_run r
-			WHERE r.org_id = $1 AND r.tool_run_id = ref.tool_run_id
-			  AND r.execution_id = $2
-			  AND r.outcome IS NOT NULL AND (NOT ref.require_success OR r.outcome = $5)))`,
-		org, execution.ID, ids, requireSuccess, int16(investigation.RunSucceeded)).Scan(&missing)
+	missing, err := queries.AgentConclusionEvidenceMissing(ctx, dbgen.AgentConclusionEvidenceMissingParams{
+		OrgID:           org,
+		ExecutionID:     execution.ID,
+		ToolRunIds:      ids,
+		SuccessRequired: requireSuccess,
+		SuccessOutcome:  int16(investigation.RunSucceeded),
+	})
 	if err == nil && missing {
 		return ErrAgentEvidenceUnavailable
 	}
