@@ -15,6 +15,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/config"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/alertmanager"
 	"github.com/open-cluster/oc-control-plane/internal/integrations/genericwebhook"
@@ -155,6 +156,7 @@ func Run(
 		prepareExecution:  prepare,
 		chatModel:         chatModel,
 		executionWake:     make(chan struct{}, 1),
+		live:              &execution.Live{},
 		onListen:          options.OnListen,
 		inventoryInterval: inventoryInterval(options.InventoryInterval),
 		slackClient:       slackClient,
@@ -179,6 +181,7 @@ type assembled struct {
 	prepareExecution  agent.PrepareExecution
 	chatModel         model.ChatModel
 	executionWake     chan struct{}
+	live              *execution.Live
 	onListen          func(net.Addr)
 	inventoryInterval time.Duration
 	slackClient       *slack.Client

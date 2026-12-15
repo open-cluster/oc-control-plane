@@ -123,7 +123,7 @@ func (h *receiver) handleSlackEvents(writer http.ResponseWriter, request *http.R
 		h.counters.countRequest(ctx, surfaceSlack, resultAccepted)
 		writeStatus(writer, http.StatusOK, "ignored")
 		return
-	case !envelope.AcceptsMessage(routing.ProviderActorID):
+	case !envelope.AcceptsMessage(routing.ProviderActorID) || strings.ContainsRune(envelope.Event.Text, 0):
 		h.counters.countRequest(ctx, surfaceSlack, resultAccepted)
 		writeStatus(writer, http.StatusOK, "ignored")
 		return
@@ -161,7 +161,7 @@ func (h *receiver) acceptSlackMessage(
 		Subject:       slack.Subject(envelope.Event.Text),
 		AuthorID:      conversation.Bounded(envelope.Event.User, conversation.MaxAuthorIDLength),
 		AuthorName:    conversation.Bounded(envelope.Event.User, conversation.MaxAuthorNameLength),
-		Text:          conversation.Bounded(envelope.Event.Text, conversation.MaxMessageTextLength),
+		Text:          envelope.Event.Text,
 		OnlyBound:     envelope.Event.Kind == "message",
 		RequestID:     requestID,
 	})

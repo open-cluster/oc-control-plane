@@ -56,6 +56,7 @@ type Replies interface {
 
 type Worker struct {
 	Replies  Replies
+	Live     *execution.Live
 	Client   *Client
 	Sealer   seal.Sealer
 	Logger   *slog.Logger
@@ -108,6 +109,7 @@ func (w Worker) answer(ctx context.Context, reply Reply) {
 		return
 	}
 
+	snapshot, _ = w.Live.Apply(reply.Organization, snapshot)
 	text := replyText(snapshot)
 	var action string
 	visible := text

@@ -44,7 +44,14 @@ const snapshotToolLimit = `
 
 const chatSnapshotQuery = `
 	SELECT e.execution_id, c.conversation_id, NULL::uuid, ` + snapshotExecutionStatus + `,
-	       CASE WHEN ` + activeSnapshotLease + ` THEN e.draft_text END,
+	       CASE WHEN ` + activeSnapshotLease + ` AND EXISTS (
+	           SELECT 1 FROM conversation_message input_message
+	           JOIN organization_membership member ON member.org_id = input_message.org_id
+	           JOIN app_user person ON person.user_id = member.user_id
+	           WHERE input_message.org_id = e.org_id AND input_message.conversation_id = e.conversation_id
+	             AND input_message.sequence = e.message_sequence AND input_message.role = 1
+	             AND input_message.author_id = member.user_id::text AND member.role IN ('admin', 'editor')
+	             AND person.disabled_at IS NULL) THEN e.lease_token END,
 	       m.sequence, m.text, activity.tools,
 	       (SELECT jsonb_build_object('role', member.role, 'occurrenceId', e.pending_input -> 'occurrenceId',
 	                                  'questions', e.pending_input -> 'questions')
@@ -57,7 +64,11 @@ const chatSnapshotQuery = `
 	             AND input_message.author_id = $4::uuid::text AND member.user_id = $4
 	             AND person.disabled_at IS NULL AND s.session_id = $5
 	             AND LEAST(s.expires_at, s.created_at + $6::interval) > statement_timestamp()
-	             AND e.status = 'needs_input' AND e.pending_input IS NOT NULL)
+	             AND e.status = 'needs_input' AND e.pending_input IS NOT NULL),
+	       (SELECT count(*) + count(*) FILTER (WHERE steering_applied)
+	          FROM conversation_message steering
+	         WHERE steering.org_id = e.org_id AND steering.conversation_id = e.conversation_id
+	           AND steering.steering_execution_id = e.execution_id)
 	  FROM agent_execution e
 	  JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
 	  LEFT JOIN conversation_message m ON m.org_id = c.org_id AND m.conversation_id = c.conversation_id
@@ -72,7 +83,7 @@ const investigationSnapshotQuery = `
 	       CASE WHEN e.execution_id IS NOT NULL THEN ` + snapshotExecutionStatus + `
 	            ELSE CASE i.status WHEN 2 THEN 'completed' WHEN 3 THEN 'failed' WHEN 4 THEN 'cancelled'
 	                               ELSE 'queued' END END,
-	       NULL::text, NULL::bigint, NULL::text, activity.tools, NULL::jsonb
+	       NULL::uuid, NULL::bigint, NULL::text, activity.tools, NULL::jsonb, 0::bigint
 	  FROM investigation i
 	  LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
 	  LEFT JOIN conversation c ON c.org_id = i.org_id AND c.conversation_id = i.conversation_id` + snapshotTools + `
@@ -101,35 +112,19 @@ func (p *Database) InvestigationExecutionSnapshot(ctx context.Context, org, id u
 	return readExecutionSnapshot(pool.QueryRow(ctx, investigationSnapshotQuery, org, id), investigation.ErrUnknown, false)
 }
 
-// SaveChatDraft publishes authorized provisional text without extending the worker's lease.
-func (p *Database) SaveChatDraft(ctx context.Context, org uuid.UUID, execution AgentExecution, text string) error {
-	if execution.ConversationID == uuid.Nil {
-		return ErrAgentExecutionUnavailable
-	}
-	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
-		queries := p.queries.WithTx(tx)
-		if _, _, err := agentToolScope(ctx, queries, org, execution); err != nil {
-			return err
-		}
-		return queries.UpdateChatDraft(ctx, dbgen.UpdateChatDraftParams{
-			OrgID:       org,
-			ExecutionID: execution.ID,
-			DraftText:   text,
-		})
-	})
-}
-
 func readExecutionSnapshot(row pgx.Row, unknown error, slackSource bool) (execution.Snapshot, error) {
 	var snapshot execution.Snapshot
 	var executionID, conversationID, investigationID uuid.NullUUID
-	var draft, text *string
+	var lease uuid.NullUUID
+	var text *string
 	var sequence *int64
 	var tools []byte
 	var pending *struct {
 		execution.PendingInput
 		Role string
 	}
-	err := row.Scan(&executionID, &conversationID, &investigationID, &snapshot.Status, &draft, &sequence, &text, &tools, &pending)
+	err := row.Scan(&executionID, &conversationID, &investigationID, &snapshot.Status, &lease, &sequence, &text, &tools, &pending,
+		&snapshot.SteeringRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return snapshot, unknown
 	}
@@ -137,9 +132,7 @@ func readExecutionSnapshot(row pgx.Row, unknown error, slackSource bool) (execut
 		return snapshot, err
 	}
 	snapshot.ExecutionID, snapshot.ConversationID, snapshot.InvestigationID = executionID.UUID, conversationID.UUID, investigationID.UUID
-	if draft != nil {
-		snapshot.DraftText = *draft
-	}
+	snapshot.LeaseToken = lease.UUID
 	if sequence != nil && text != nil {
 		snapshot.Message = &execution.CommittedMessage{Sequence: *sequence, Text: *text}
 	}

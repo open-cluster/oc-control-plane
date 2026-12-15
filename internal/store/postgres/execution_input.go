@@ -8,7 +8,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
@@ -312,7 +311,7 @@ func recordInputAnswer(ctx context.Context, queries *dbgen.Queries, org, executi
 		return err
 	}
 	for _, item := range answer.Answers {
-		if strings.ContainsRune(item.Other, 0) || utf8.RuneCountInString(item.Other) > conversation.MaxMessageTextLength {
+		if strings.ContainsRune(item.Other, 0) {
 			return conversation.ErrInvalidInputAnswer
 		}
 	}

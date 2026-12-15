@@ -166,54 +166,54 @@ func TestPostmortemProviderFailureClassification(t *testing.T) {
 	}
 }
 func TestAnthropicOutputAllowance(t *testing.T) {
-	const name = "claude-sonnet-4-6"
-	card, err := model.GetModelCard(name)
-	if err != nil || card.OutputSize <= 0 {
-		t.Fatalf("missing Anthropic model capability: %v", err)
+	const known = "claude-sonnet-4-6"
+	card, err := model.GetModelCard(known)
+	if err != nil || card.OutputSize <= 32_000 {
+		t.Fatalf("missing larger Anthropic model capability: %+v, %v", card, err)
 	}
-	budget := min(32_000, card.OutputSize)
-	var requests atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			MaxTokens int `json:"max_tokens"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		want := budget
-		if requests.Add(1) == 2 {
-			want = 64
-		}
-		if request.MaxTokens != want {
-			t.Errorf("max_tokens = %d, want %d", request.MaxTokens, want)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"id":"reply","role":"assistant","content":[{"type":"text","text":"checkout"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":6}}`)
-	}))
-	defer provider.Close()
-
-	chat, err := ocagent.NewChatModel(t.Context(), config.Config{
-		ModelProvider: "anthropic",
-		ModelName:     name,
-		ModelAPIKey:   "fixture-key",
-	}, provider.URL, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := []*message.Msg{message.UserMsg("operator", "Check checkout")}
-	for _, options := range [][]model.CallOption{
-		nil,
-		{model.WithMaxTokens(64)},
-		{model.WithMaxTokens(budget + 1)},
+	for _, test := range []struct {
+		name    string
+		model   string
+		options []model.CallOption
+		want    int
+	}{
+		{name: "advertised output size", model: known, want: card.OutputSize},
+		{name: "explicit title budget", model: known, options: []model.CallOption{model.WithMaxTokens(64)}, want: 64},
+		{name: "above advertised output size", model: known,
+			options: []model.CallOption{model.WithMaxTokens(card.OutputSize + 1)}, want: card.OutputSize},
+		{name: "unknown model uses native fallback", model: "unknown-anthropic-model", want: 1024},
 	} {
-		if _, err := chat.Chat(t.Context(), input, options...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if requests.Load() != 3 {
-		t.Fatalf("expected three requests, got %d", requests.Load())
+		t.Run(test.name, func(t *testing.T) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					MaxTokens int `json:"max_tokens"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if request.MaxTokens != test.want {
+					t.Errorf("max_tokens = %d, want %d", request.MaxTokens, test.want)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, `{"id":"reply","role":"assistant","content":[{"type":"text","text":"checkout"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":6}}`)
+			}))
+			defer provider.Close()
+			chat, err := ocagent.NewChatModel(t.Context(), config.Config{
+				ModelProvider: "anthropic",
+				ModelName:     test.model,
+				ModelAPIKey:   "fixture-key",
+			}, provider.URL, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := []*message.Msg{message.UserMsg("operator", "Check checkout")}
+			reply, err := chat.Chat(t.Context(), input, test.options...)
+			if err != nil || reply == nil {
+				t.Fatalf("expected Anthropic response, got %v", err)
+			}
+		})
 	}
 }
 
