@@ -35,24 +35,31 @@ const integrationColumns = `integration_id, provider, name, configuration,
 
 // CheckIntegrationCredentialKey authenticates stored credentials at startup without returning them.
 func (p *Database) CheckIntegrationCredentialKey(ctx context.Context, sealer seal.Sealer) error {
-	rows, err := p.pool.Query(ctx, `SELECT i.integration_id, i.credential_sealed
-		FROM organization o JOIN integration i ON i.org_id = o.org_id
-		WHERE octet_length(i.credential_sealed) > 0`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var integrationID uuid.UUID
-		var ciphertext []byte
-		if err := rows.Scan(&integrationID, &ciphertext); err != nil {
-			return err
+	const pageSize = 128
+	return pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	}, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		var after pgtype.UUID
+		for {
+			rows, err := queries.ListIntegrationCredentialChecks(ctx, dbgen.ListIntegrationCredentialChecksParams{
+				AfterID: after, PageSize: pageSize,
+			})
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if err := sealer.Check(row.CredentialSealed, integrations.CredentialBinding(row.IntegrationID)); err != nil {
+					return errors.New("the configured key cannot decrypt stored credentials; restore the original deployment key")
+				}
+			}
+			if len(rows) < pageSize {
+				return nil
+			}
+			after = pgtype.UUID{Bytes: rows[len(rows)-1].IntegrationID, Valid: true}
 		}
-		if err := sealer.Check(ciphertext, integrations.CredentialBinding(integrationID)); err != nil {
-			return errors.New("the configured key cannot decrypt stored credentials; restore the original deployment key")
-		}
-	}
-	return rows.Err()
+	})
 }
 
 func (p *Database) CreateIntegration(
@@ -615,13 +622,6 @@ func identityOrNew(id uuid.UUID) uuid.UUID {
 		return uuid.New()
 	}
 	return id
-}
-
-func nullableUUID(id uuid.UUID) *uuid.UUID {
-	if id == uuid.Nil {
-		return nil
-	}
-	return &id
 }
 
 func (p *Database) RecordCredentialUnseal(

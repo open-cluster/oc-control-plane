@@ -11,6 +11,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
@@ -56,19 +57,22 @@ func (execution AgentExecution) SessionID() string {
 	return "execution/" + execution.ID.String()
 }
 
-const agentExecutionColumns = "e.execution_id, e.conversation_id, e.investigation_id, " +
-	"coalesce(e.message_sequence, 0), e.status, e.lease_token, e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0), " +
-	"e.pending_input"
-
-func scanAgentExecution(row pgx.Row, extra ...any) (AgentExecution, error) {
-	var execution AgentExecution
-	var conversationID, investigationID, leaseToken uuid.NullUUID
-	fields := []any{&execution.ID, &conversationID, &investigationID,
-		&execution.MessageSequence, &execution.Status, &leaseToken, &execution.LeaseExpiresAt, &execution.StartedAt,
-		&execution.ReplyMessageSequence, &execution.pendingInput}
-	err := row.Scan(append(fields, extra...)...)
-	execution.ConversationID, execution.InvestigationID, execution.LeaseToken = conversationID.UUID, investigationID.UUID, leaseToken.UUID
-	return execution, err
+func decodeAgentExecution(execution AgentExecution, leaseExpiresAt, startedAt pgtype.Timestamptz, pendingInput []byte) (AgentExecution, error) {
+	if err := checkFiniteTimestamps(leaseExpiresAt, startedAt); err != nil {
+		return AgentExecution{}, err
+	}
+	if leaseExpiresAt.Valid {
+		execution.LeaseExpiresAt = new(leaseExpiresAt.Time)
+	}
+	if startedAt.Valid {
+		execution.StartedAt = new(startedAt.Time)
+	}
+	if pendingInput != nil {
+		if err := json.Unmarshal(pendingInput, &execution.pendingInput); err != nil {
+			return AgentExecution{}, err
+		}
+	}
+	return execution, nil
 }
 
 func (p *Database) AdmitAgentChat(
@@ -141,27 +145,40 @@ func (p *Database) admitAgentChat(
 	lead := conversation.QuestionWindow(conversation.DefaultIncidentWindowLead)
 	now := admittedAt.Time
 	window := conversation.Window{From: now.Add(-lead), Until: now}
-	var from, until *time.Time
+	var from, until pgtype.Timestamptz
 	if input.Window != nil {
 		window = input.Window.Normalized()
 		if !window.Valid(now) {
 			return AgentExecution{}, conversation.ErrInvalidWindow
 		}
-		from, until = &window.From, &window.Until
+		from = pgtype.Timestamptz{Time: window.From, Valid: true}
+		until = pgtype.Timestamptz{Time: window.Until, Valid: true}
 	}
 	authorID := principal.UserID().String()
-	var identical bool
-	prior, err := scanAgentExecution(tx.QueryRow(ctx, `SELECT `+agentExecutionColumns+`,
-	        m.author_id = $4 AND m.text = $5
-	        AND m.window_from = coalesce($6::timestamptz, m.created_at - $8::interval)
-	        AND m.window_until = coalesce($7::timestamptz, m.created_at)
-	   FROM conversation_message m
-	   JOIN agent_execution e USING (org_id, conversation_id)
-	  WHERE m.org_id = $1 AND m.conversation_id = $2 AND m.client_message_id = $3
-	    AND e.message_sequence = m.sequence`,
-		organization, conversationID, clientMessageID, authorID, input.Text, from, until, lead.String()), &identical)
+	row, err := queries.AcceptedChatExecution(ctx, dbgen.AcceptedChatExecutionParams{
+		OrgID:           organization,
+		ConversationID:  conversationID,
+		ClientMessageID: clientMessageID,
+		AuthorID:        authorID,
+		MessageText:     input.Text,
+		WindowFrom:      from,
+		WindowUntil:     until,
+		WindowLead:      lead.String(),
+	})
 	if err == nil {
-		if !identical {
+		prior, err := decodeAgentExecution(AgentExecution{
+			ID:                   row.ExecutionID,
+			ConversationID:       row.ConversationID.Bytes,
+			InvestigationID:      row.InvestigationID.Bytes,
+			MessageSequence:      row.MessageSequence,
+			ReplyMessageSequence: row.ReplyMessageSequence,
+			Status:               executionstate.Status(row.Status),
+			LeaseToken:           row.LeaseToken.Bytes,
+		}, row.LeaseExpiresAt, row.StartedAt, row.PendingInput)
+		if err != nil {
+			return AgentExecution{}, fmt.Errorf("reading accepted Chat input: %w", err)
+		}
+		if !row.Identical.Bool {
 			return AgentExecution{}, ErrClientMessageConflict
 		}
 		row, err := queries.AcceptedConversationMessage(ctx, dbgen.AcceptedConversationMessageParams{
@@ -238,45 +255,24 @@ func queueAgentChat(ctx context.Context, queries *dbgen.Queries, org, conversati
 	}, nil
 }
 
-const agentExecutionEligible = `
-	AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
-
-	AND NOT EXISTS (
-	    SELECT 1 FROM agent_execution head
-	     WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
-	       AND head.message_sequence < e.message_sequence
-	       AND head.status IN ('queued', 'running', 'needs_input'))`
-
 // ClaimNextAgentExecution discovers one runnable execution across the host's Organizations.
 // The owner locks serialize claims with terminal writes and permit checkpoint foreign-key checks.
 func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Duration) (uuid.UUID, AgentExecution, error) {
 	if leaseFor <= 0 {
 		return uuid.Nil, AgentExecution{}, errors.New("agent execution lease must be positive")
 	}
-	var organization, id uuid.UUID
+	var organization uuid.UUID
 	var execution AgentExecution
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `
-			WITH chat AS MATERIALIZED (
-			    SELECT e.org_id, e.execution_id, e.created_at FROM agent_execution e
-			      JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
-			     WHERE c.deleted_at IS NULL AND e.status IN ('queued', 'running') `+agentExecutionEligible+`
-			     ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF c SKIP LOCKED
-			), investigation_work AS MATERIALIZED (
-			    SELECT e.org_id, e.execution_id, e.created_at FROM agent_execution e
-			      JOIN investigation i ON i.org_id = e.org_id AND i.investigation_id = e.investigation_id
-			     WHERE e.status IN ('queued', 'running') `+agentExecutionEligible+`
-			     ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED
-			) SELECT org_id, execution_id FROM (
-				SELECT * FROM chat UNION ALL SELECT * FROM investigation_work
-			) AS candidates ORDER BY created_at, execution_id LIMIT 1`).Scan(&organization, &id)
+		candidate, err := p.queries.WithTx(tx).NextAgentExecutionCandidate(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAgentExecutionUnavailable
 		}
 		if err != nil {
 			return err
 		}
-		execution, err = p.claimEligibleAgentExecution(ctx, tx, organization, id, leaseFor)
+		organization = candidate.OrgID
+		execution, err = p.claimEligibleAgentExecution(ctx, tx, organization, candidate.ExecutionID, leaseFor)
 		return err
 	})
 	if err != nil {
@@ -331,27 +327,35 @@ func (p *Database) ClaimAgentExecution(
 func (p *Database) claimEligibleAgentExecution(
 	ctx context.Context, tx pgx.Tx, organization, id uuid.UUID, leaseFor time.Duration,
 ) (AgentExecution, error) {
-	var slackChat bool
-	execution, err := scanAgentExecution(tx.QueryRow(ctx, `
-		UPDATE agent_execution AS e
-		   SET status = 'running', lease_token = $3, lease_expires_at = clock_timestamp() + $4::interval, draft_text = NULL,
-		       started_at = coalesce(e.started_at, clock_timestamp())
-		 WHERE e.org_id = $1 AND e.execution_id = $2
-		   `+agentExecutionEligible+`
-		RETURNING `+agentExecutionColumns+`, EXISTS (SELECT 1 FROM conversation c
-		    WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack')`,
-		organization, id, uuid.New(), leaseFor.String()), &slackChat)
+	queries := p.queries.WithTx(tx)
+	row, err := queries.ClaimEligibleAgentExecution(ctx, dbgen.ClaimEligibleAgentExecutionParams{
+		OrgID:         organization,
+		ExecutionID:   id,
+		LeaseToken:    uuid.New(),
+		LeaseDuration: leaseFor.String(),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentExecution{}, ErrAgentExecutionUnavailable
 	}
 	if err != nil {
 		return AgentExecution{}, err
 	}
-	queries := p.queries.WithTx(tx)
+	execution, err := decodeAgentExecution(AgentExecution{
+		ID:                   row.ExecutionID,
+		ConversationID:       row.ConversationID.Bytes,
+		InvestigationID:      row.InvestigationID.Bytes,
+		MessageSequence:      row.MessageSequence,
+		ReplyMessageSequence: row.ReplyMessageSequence,
+		Status:               executionstate.Status(row.Status),
+		LeaseToken:           row.LeaseToken.Bytes,
+	}, row.LeaseExpiresAt, row.StartedAt, row.PendingInput)
+	if err != nil {
+		return AgentExecution{}, err
+	}
 	if err := interruptAgentToolRuns(ctx, queries, organization, id); err != nil {
 		return AgentExecution{}, err
 	}
-	if slackChat {
+	if row.SlackChat {
 		_, origin, err := agentToolScope(ctx, queries, organization, execution)
 		if err == nil {
 			err = lockSlackInstallation(ctx, tx, organization, origin.IntegrationID, nil)
@@ -570,7 +574,7 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 		if conclusion == nil {
 			return errors.New("completed Investigation requires a validated conclusion")
 		}
-		if err := validateAgentConclusionEvidence(ctx, tx, org, execution, *conclusion); err != nil {
+		if err := validateAgentConclusionEvidence(ctx, queries, org, execution, *conclusion); err != nil {
 			return err
 		}
 		if err := investigation.ValidateConclusionStatus(*conclusion); err != nil {

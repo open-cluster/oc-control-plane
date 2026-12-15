@@ -49,10 +49,9 @@ func (r Role) String() string {
 }
 
 const (
-	MaxTitleLength       = 512
-	MaxMessageTextLength = 8192
-	MaxAuthorIDLength    = 256
-	MaxAuthorNameLength  = 256
+	MaxTitleLength      = 512
+	MaxAuthorIDLength   = 256
+	MaxAuthorNameLength = 256
 )
 
 var (

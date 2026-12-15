@@ -3,7 +3,9 @@ package storage_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/seal"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
@@ -441,5 +444,42 @@ func TestAnotherTenantCannotTakeAConnectedWorkspace(t *testing.T) {
 		slackInstallation(installed.Key[len(installed.Key)-1]))
 	if !errors.Is(err, integrations.ErrInstallationTaken) {
 		t.Fatalf("a neighbour claiming the same installation = %v, want ErrInstallationTaken", err)
+	}
+}
+
+func TestStartupCredentialCheckVisitsEveryPage(t *testing.T) {
+	database, org := migratedDatabase(t)
+	ctx := t.Context()
+	principal := ownerOf(t, org)
+	sealer, err := seal.New(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(i uint16, valid bool) {
+		t.Helper()
+		var id uuid.UUID
+		binary.BigEndian.PutUint16(id[14:], i)
+		ciphertext := []byte("invalid sealed fixture")
+		if valid {
+			ciphertext, err = sealer.Seal("credential fixture", integrations.CredentialBinding(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := database.CreateIntegration(ctx, principal, org, integrations.NewIntegration{
+			ID: id, Provider: "prometheus", Name: "Metric source", CredentialSealed: ciphertext,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := uint16(1); i <= 129; i++ {
+		add(i, true)
+	}
+	if err := database.CheckIntegrationCredentialKey(ctx, sealer); err != nil {
+		t.Fatal(err)
+	}
+	add(130, false)
+	if err := database.CheckIntegrationCredentialKey(ctx, sealer); err == nil || !strings.Contains(err.Error(), "restore the original deployment key") {
+		t.Fatalf("credential scan did not catch corruption beyond its first page: %v", err)
 	}
 }

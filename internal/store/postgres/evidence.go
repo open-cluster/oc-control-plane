@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 const toolRunOwnerJoins = `
@@ -16,8 +17,6 @@ const toolRunOwnerJoins = `
 	LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
 	LEFT JOIN conversation source ON source.org_id = r.org_id
 		AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)`
-
-const webToolRunSource = "(source.conversation_id IS NULL OR source.source = 'web')"
 
 const citationUUID = `CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
 	THEN (ref.value #>> '{}')::uuid END`
@@ -54,7 +53,7 @@ func (p *Database) EvidenceMissing(ctx context.Context,
 	return evidenceMissing(ctx, db, organization, conversationID, refs, false)
 }
 
-func evidenceMissing(ctx context.Context, pool querier, org, conversationID uuid.UUID,
+func evidenceMissing(ctx context.Context, pool dbgen.DBTX, org, conversationID uuid.UUID,
 	refs []investigation.EvidenceRef, allowFailed bool,
 ) (bool, error) {
 	if len(refs) == 0 {
@@ -64,61 +63,42 @@ func evidenceMissing(ctx context.Context, pool querier, org, conversationID uuid
 	for _, ref := range refs {
 		ids = append(ids, ref.ToolRunID)
 	}
-	var missing bool
-	err := pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM unnest($2::uuid[]) AS reference(tool_run_id)
-		WHERE NOT EXISTS (SELECT 1 FROM investigation_tool_run r `+toolRunOwnerJoins+`
-			 WHERE r.org_id = $1 AND r.tool_run_id = reference.tool_run_id
-			   AND r.outcome IS NOT NULL AND (r.outcome = $3 OR $5)
-			   AND (`+webToolRunSource+` OR source.conversation_id = $4)
-			   AND NOT EXISTS (`+privateInvestigationSources+`
-			       AND private.conversation_id IS DISTINCT FROM $4)))`,
-		org, ids, int16(investigation.RunSucceeded), nullableUUID(conversationID), allowFailed).Scan(&missing)
-	return missing, err
+	return dbgen.New(pool).MissingVisibleToolRunEvidence(ctx, dbgen.MissingVisibleToolRunEvidenceParams{
+		OrgID: org, ToolRunIds: ids, Succeeded: int16(investigation.RunSucceeded),
+		ConversationID: optionalUUID(conversationID), AllowFailed: allowFailed,
+	})
 }
 
 func resolveHistoricalEvidence(ctx context.Context, pool *pgxpool.Pool, org, conversationID uuid.UUID,
 	refs []investigation.HistoricalEvidenceRef,
 ) (map[investigation.HistoricalEvidenceRef]uuid.UUID, error) {
-	runIDs := make([]*uuid.UUID, 0, len(refs))
-	investigationIDs := make([]*uuid.UUID, 0, len(refs))
+	runIDs := make([]uuid.UUID, 0, len(refs))
+	investigationIDs := make([]uuid.UUID, 0, len(refs))
 	ordinals := make([]int64, 0, len(refs))
 	for _, ref := range refs {
-		runIDs = append(runIDs, nullableUUID(ref.ToolRunID))
-		investigationIDs = append(investigationIDs, nullableUUID(ref.InvestigationID))
+		runIDs = append(runIDs, ref.ToolRunID)
+		investigationIDs = append(investigationIDs, ref.InvestigationID)
 		ordinals = append(ordinals, int64(ref.ToolRunOrdinal))
 	}
-	rows, err := pool.Query(ctx, `
-		SELECT reference.position, r.tool_run_id
-		FROM unnest($2::uuid[], $3::uuid[], $4::bigint[]) WITH ORDINALITY
-			AS reference(tool_run_id, investigation_id, ordinal, position)
-		JOIN investigation_tool_run r ON r.org_id = $1 AND (
-			(reference.investigation_id IS NULL AND reference.ordinal = 0 AND r.tool_run_id = reference.tool_run_id)
-			OR (r.investigation_id = reference.investigation_id AND r.ordinal = reference.ordinal
-				AND (reference.tool_run_id IS NULL OR r.tool_run_id = reference.tool_run_id))
-		)`+toolRunOwnerJoins+`
-		WHERE r.outcome = $5
-		  AND (`+webToolRunSource+` OR source.conversation_id = $6)
-		  AND NOT EXISTS (`+privateInvestigationSources+` AND private.conversation_id IS DISTINCT FROM $6)`,
-		org, runIDs, investigationIDs, ordinals, int16(investigation.RunSucceeded), nullableUUID(conversationID))
+	rows, err := dbgen.New(pool).ResolveHistoricalToolRunEvidence(ctx, dbgen.ResolveHistoricalToolRunEvidenceParams{
+		OrgID:            org,
+		ToolRunIds:       runIDs,
+		InvestigationIds: investigationIDs,
+		Ordinals:         ordinals,
+		Succeeded:        int16(investigation.RunSucceeded),
+		ConversationID:   optionalUUID(conversationID),
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
 	resolved := make(map[investigation.HistoricalEvidenceRef]uuid.UUID, len(refs))
-	for rows.Next() {
-		var position int64
-		var id uuid.UUID
-		if err := rows.Scan(&position, &id); err != nil {
-			return nil, err
-		}
-		resolved[refs[position-1]] = id
+	for _, row := range rows {
+		resolved[refs[row.Position-1]] = row.ToolRunID
 	}
-	return resolved, rows.Err()
+	return resolved, nil
 }
 
-func validateAgentConclusionEvidence(ctx context.Context, tx querier, org uuid.UUID, execution AgentExecution,
+func validateAgentConclusionEvidence(ctx context.Context, queries *dbgen.Queries, org uuid.UUID, execution AgentExecution,
 	conclusion investigation.Conclusion,
 ) error {
 	type citations struct {
@@ -157,14 +137,13 @@ func validateAgentConclusionEvidence(ctx context.Context, tx querier, org uuid.U
 	if len(ids) == 0 {
 		return nil
 	}
-	var missing bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM unnest($3::uuid[], $4::boolean[]) ref(tool_run_id, require_success)
-		WHERE NOT EXISTS (SELECT 1 FROM investigation_tool_run r
-			WHERE r.org_id = $1 AND r.tool_run_id = ref.tool_run_id
-			  AND r.execution_id = $2
-			  AND r.outcome IS NOT NULL AND (NOT ref.require_success OR r.outcome = $5)))`,
-		org, execution.ID, ids, requireSuccess, int16(investigation.RunSucceeded)).Scan(&missing)
+	missing, err := queries.AgentConclusionEvidenceMissing(ctx, dbgen.AgentConclusionEvidenceMissingParams{
+		OrgID:           org,
+		ExecutionID:     execution.ID,
+		ToolRunIds:      ids,
+		SuccessRequired: requireSuccess,
+		SuccessOutcome:  int16(investigation.RunSucceeded),
+	})
 	if err == nil && missing {
 		return ErrAgentEvidenceUnavailable
 	}

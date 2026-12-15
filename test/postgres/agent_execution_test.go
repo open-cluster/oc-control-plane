@@ -18,6 +18,36 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
+func TestAgentReplayAndClaimAllowInfiniteStoredCreationTime(t *testing.T) {
+	database, org := migratedDatabase(t)
+	ctx := t.Context()
+	chat := openConversation(t, database, org, "Imported Conversation")
+	principal := executionOwner(t, database, org)
+	clientMessage := uuid.New()
+	message := conversation.NewMessage{Text: "Check checkout."}
+	admitted, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, clientMessage, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx,
+		"UPDATE agent_execution SET created_at = '-infinity' WHERE org_id = $1 AND execution_id = $2",
+		org, admitted.ID); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, clientMessage, message)
+	if err != nil || replayed.ID != admitted.ID {
+		t.Errorf("replaying the accepted Message returned %s, %v", replayed.ID, err)
+	}
+	owner, claimed, err := database.ClaimNextAgentExecution(ctx, time.Minute)
+	if err != nil || owner != org || claimed.ID != admitted.ID {
+		t.Fatalf("claiming the imported execution returned %s, %v", claimed.ID, err)
+	}
+}
+
 func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 	database, org := migratedDatabase(t)
 	ctx := t.Context()
@@ -63,12 +93,14 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 	if err := complete(claim, first); err == nil {
 		t.Fatal("committed Tool Run was accepted for completion again")
 	}
-	if err := database.SaveChatDraft(ctx, org, claim, "Provisional"); err != nil {
-		t.Fatal(err)
-	}
+	live := &execution.Live{}
+	publish, end := live.Begin(org, claim.ID, claim.LeaseToken)
+	defer end()
+	publish("fixture", "Provisional")
 	assertActivity := func(draft string, executionStatus execution.Status, toolStatus string) {
 		t.Helper()
 		snapshot, err := database.ChatExecutionSnapshot(ctx, principal, org, chat.ID, claim.ID)
+		snapshot, _ = live.Apply(org, snapshot)
 		if err != nil || snapshot.Status != executionStatus || snapshot.DraftText != draft || len(snapshot.Tools) != 3 {
 			t.Fatalf("unexpected execution snapshot: %+v, %v", snapshot, err)
 		}
@@ -98,9 +130,8 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertActivity("", "queued", "interrupted")
-	if err := database.SaveChatDraft(ctx, org, claim, "Stale draft"); !errors.Is(err, storage.ErrAgentLeaseLost) {
-		t.Fatalf("expired draft write = %v", err)
-	}
+	publish("fixture", "Stale draft")
+	assertActivity("", "queued", "interrupted")
 	recovered, err := database.ClaimAgentExecution(ctx, org, claim.ID, time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -113,9 +144,10 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 	if _, err := database.AgentChatInput(ctx, org, recovered, 0); !errors.Is(err, authz.ErrNotAMember) {
 		t.Fatalf("reading Chat input after author lost permission = %v", err)
 	}
-	if err := database.SaveChatDraft(ctx, org, recovered, "Unauthorized text"); !errors.Is(err, authz.ErrNotAMember) {
-		t.Fatalf("draft write after author lost permission = %v", err)
-	}
+	publishRecovered, endRecovered := live.Begin(org, recovered.ID, recovered.LeaseToken)
+	defer endRecovered()
+	publishRecovered("fixture", "Unauthorized text")
+	assertActivity("", "running", "interrupted")
 	if err := complete(claim, interrupted); !errors.Is(err, storage.ErrAgentLeaseLost) {
 		t.Fatalf("stale worker completed an interrupted Tool Run: %v", err)
 	}

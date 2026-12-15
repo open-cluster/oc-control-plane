@@ -12,38 +12,38 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 func lockSlackInstallation(ctx context.Context, tx pgx.Tx, org, integrationID uuid.UUID, expected *integrations.Installation) error {
-	var disconnected, verified bool
-	err := tx.QueryRow(ctx, `SELECT disconnected, coalesce(verification_status = 'verified' AND verified_at IS NOT NULL, false)
-		FROM integration WHERE org_id = $1 AND integration_id = $2 AND provider = 'slack' FOR SHARE`, org, integrationID).
-		Scan(&disconnected, &verified)
+	queries := dbgen.New(tx)
+	integration, err := queries.LockSlackIntegration(ctx, dbgen.LockSlackIntegrationParams{
+		OrgID: org, IntegrationID: integrationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return integrations.ErrUnknown
 	}
 	if err != nil {
 		return err
 	}
-	if disconnected {
+	if integration.Disconnected {
 		return integrations.ErrDisconnected
 	}
-	if !verified {
+	if !integration.Verified {
 		return integrations.ErrUnknown
 	}
 	// A reconnect can replace installation records while the Integration lock is being acquired.
-	var key integrations.InstallationKey
-	var actor string
-	err = tx.QueryRow(ctx, `SELECT installation_key, coalesce(provider_actor_id, '')
-		FROM integration_installation WHERE org_id = $1 AND integration_id = $2 AND provider = 'slack'`, org, integrationID).
-		Scan(&key, &actor)
+	installed, err := queries.SlackInstallationForBinding(ctx, dbgen.SlackInstallationForBindingParams{
+		OrgID: org, IntegrationID: integrationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return integrations.ErrUnknown
 	}
 	if err != nil {
 		return err
 	}
-	if !key.Complete() || (expected != nil && (!slices.Equal(key, expected.Key) || actor != expected.ProviderActorID)) {
+	key := integrations.InstallationKey(installed.InstallationKey)
+	if !key.Complete() || (expected != nil && (!slices.Equal(key, expected.Key) || installed.Actor != expected.ProviderActorID)) {
 		return integrations.ErrUnknown
 	}
 	return nil
@@ -86,7 +86,7 @@ func (p *Database) RecordSlackMessage(
 	if err := lockOrganizationAdmissions(ctx, queries, organization); err != nil {
 		return SlackMessageOutcome{}, err
 	}
-	conversationID, opened, err := bindThread(ctx, transaction, organization, said)
+	conversationID, opened, err := bindThread(ctx, queries, organization, said)
 	if err != nil {
 		return SlackMessageOutcome{}, err
 	}
@@ -99,23 +99,24 @@ func (p *Database) RecordSlackMessage(
 	if err := lockSlackInstallation(ctx, transaction, organization, said.Integration, said.Installation); err != nil {
 		return SlackMessageOutcome{}, err
 	}
-	tag, err := transaction.Exec(ctx, `
-		INSERT INTO webhook_delivery (delivery_id, org_id, integration_id, content_digest, provider_identity, lifecycle_phase)
-		VALUES (gen_random_uuid(), $1, $2, $3, encode($3, 'hex'), '')
-		ON CONFLICT (integration_id, provider_identity, lifecycle_phase) DO NOTHING`,
-		organization, said.Integration, said.ContentDigest)
+	count, err := queries.RecordSlackDelivery(ctx, dbgen.RecordSlackDeliveryParams{
+		OrgID:         organization,
+		IntegrationID: said.Integration,
+		ContentDigest: said.ContentDigest,
+	})
 	if err != nil {
 		return SlackMessageOutcome{}, fmt.Errorf("recording a Slack delivery: %w", err)
 	}
-	if tag.RowsAffected() != 1 {
+	if count != 1 {
 		return SlackMessageOutcome{Duplicate: true}, nil
 	}
 	if !opened {
-		var duplicate bool
-		if err := transaction.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM conversation_message
-			 WHERE org_id = $1 AND conversation_id = $2 AND role = 1 AND provider_message_id = $3)`,
-			organization, conversationID, said.MessageID).Scan(&duplicate); err != nil {
+		duplicate, err := queries.SlackMessageAlreadyRecorded(ctx, dbgen.SlackMessageAlreadyRecordedParams{
+			OrgID:             organization,
+			ConversationID:    conversationID,
+			ProviderMessageID: said.MessageID,
+		})
+		if err != nil {
 			return SlackMessageOutcome{}, fmt.Errorf("checking the Slack Message identity: %w", err)
 		}
 		if duplicate {
@@ -136,7 +137,7 @@ func (p *Database) RecordSlackMessage(
 	if err := queueSlackChat(ctx, queries, organization, conversationID, message.Sequence); err != nil {
 		return SlackMessageOutcome{}, err
 	}
-	if err := writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
+	if err := writeEvent(ctx, queries, audit.Event{
 		Organization: organization.String(), Actor: audit.System("Slack"), Action: audit.ActionConversationMessage,
 		Target: audit.Target{Kind: audit.TargetConversation, ID: conversationID.String()}, Outcome: audit.OutcomeAllowed,
 		RequestID: said.RequestID, Detail: audit.Detail{"sequence": message.Sequence, "integrationId": said.Integration.String()},
@@ -150,31 +151,27 @@ func (p *Database) RecordSlackMessage(
 }
 
 func (p *Database) SlackThreadBound(ctx context.Context, org, integration uuid.UUID, channel, thread string) (bool, error) {
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
 		return false, err
 	}
-	_, err = slackThreadConversation(ctx, pool, org, integration, channel, thread)
+	_, err := slackThreadConversation(ctx, p.queries, org, integration, channel, thread)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-func slackThreadConversation(ctx context.Context, query querier, org, integration uuid.UUID, channel, thread string) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := query.QueryRow(ctx, `SELECT s.conversation_id FROM slack_conversation s
-		JOIN conversation c USING (org_id, conversation_id)
-		WHERE s.org_id = $1 AND s.integration_id = $2 AND s.channel_id = $3 AND s.thread_ts = $4
-		  AND c.source = 'slack' AND c.deleted_at IS NULL`, org, integration, channel, thread).Scan(&id)
-	return id, err
+func slackThreadConversation(ctx context.Context, queries *dbgen.Queries, org, integration uuid.UUID, channel, thread string) (uuid.UUID, error) {
+	return queries.BoundSlackConversation(ctx, dbgen.BoundSlackConversationParams{
+		OrgID: org, IntegrationID: integration, ChannelID: channel, ThreadTs: thread,
+	})
 }
 
 func bindThread(
-	ctx context.Context, transaction pgx.Tx,
+	ctx context.Context, queries *dbgen.Queries,
 	organization uuid.UUID, said SlackMessage,
 ) (uuid.UUID, bool, error) {
-	existing, err := slackThreadConversation(ctx, transaction, organization, said.Integration, said.Channel, said.Thread)
+	existing, err := slackThreadConversation(ctx, queries, organization, said.Integration, said.Channel, said.Thread)
 	switch {
 	case err == nil:
 		return existing, false, nil
@@ -185,19 +182,21 @@ func bindThread(
 	}
 
 	opened := uuid.New()
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO conversation (conversation_id, org_id, source, title, created_by)
-		VALUES ($1, $2, $3, $4, $5)`,
-		opened, organization, string(conversation.SourceSlack),
-		said.Subject, said.AuthorID); err != nil {
+	if err := queries.OpenSlackConversation(ctx, dbgen.OpenSlackConversationParams{
+		ConversationID: opened,
+		OrgID:          organization,
+		Title:          said.Subject,
+		CreatedBy:      said.AuthorID,
+	}); err != nil {
 		return uuid.Nil, false, fmt.Errorf("opening a slack conversation: %w", err)
 	}
-	_, err = transaction.Exec(ctx, `
-		INSERT INTO slack_conversation
-			(conversation_id, org_id, integration_id, channel_id, thread_ts)
-		VALUES ($1, $2, $3, $4, $5)`,
-		opened, organization, said.Integration, said.Channel, said.Thread)
-	if err != nil {
+	if err := queries.BindSlackConversation(ctx, dbgen.BindSlackConversationParams{
+		ConversationID: opened,
+		OrgID:          organization,
+		IntegrationID:  said.Integration,
+		ChannelID:      said.Channel,
+		ThreadTs:       said.Thread,
+	}); err != nil {
 		return uuid.Nil, false, fmt.Errorf("binding a slack thread: %w", err)
 	}
 	return opened, true, nil

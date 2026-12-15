@@ -56,6 +56,7 @@ type Replies interface {
 
 type Worker struct {
 	Replies  Replies
+	Live     *execution.Live
 	Client   *Client
 	Sealer   seal.Sealer
 	Logger   *slog.Logger
@@ -108,7 +109,14 @@ func (w Worker) answer(ctx context.Context, reply Reply) {
 		return
 	}
 
+	snapshot, changed := w.Live.Apply(reply.Organization, snapshot)
 	text := replyText(snapshot)
+	// A commit can remove live text after the running snapshot was read.
+	// Keep an existing preview until the next poll reads the committed reply.
+	if w.Live != nil && changed == nil && snapshot.Status == execution.Running &&
+		snapshot.LeaseToken != uuid.Nil && reply.MessageTS != "" {
+		text = ""
+	}
 	var action string
 	visible := text
 	if snapshot.PendingInput != nil {

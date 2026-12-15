@@ -30,9 +30,8 @@ func (r claimedReply) runChat(processCtx, leaseCtx, runCtx context.Context, stop
 			return prepareChatInput(ctx, r.db, r.org, r.execution, r.runtime, profile.Model)
 		}
 	}
-	saveDraft := func(ctx context.Context, text string) error {
-		return r.db.SaveChatDraft(ctx, r.org, r.execution, text)
-	}
+	publish, end := r.live.Begin(r.org, r.execution.ID, r.execution.LeaseToken)
+	defer end()
 	var askUser func(event.RequireExternalExecutionEvent) (bool, error)
 	if profile.Toolkit != nil && profile.Toolkit.Get("AskUser") != nil {
 		secretForms := modelSecretForms(r.modelSecret)
@@ -41,7 +40,7 @@ func (r claimedReply) runChat(processCtx, leaseCtx, runCtx context.Context, stop
 		}
 	}
 	runCtx = agent.WithThreadInput(runCtx, uint64(r.execution.MessageSequence))
-	checkpoint, usage, err := r.runNativeReply(processCtx, leaseCtx, runCtx, stop, input, saveDraft, askUser)
+	checkpoint, usage, err := r.runNativeReply(processCtx, leaseCtx, runCtx, stop, input, publish, askUser)
 	if checkpoint == nil {
 		return err
 	}

@@ -18,6 +18,7 @@ func startWorkers(ctx context.Context, group *errgroup.Group, process assembled)
 			Count:       process.config.ExecutionWorkers,
 			Wake:        process.executionWake,
 			ModelSecret: process.config.ModelAPIKey,
+			Live:        process.live,
 		}
 		group.Go(func() error {
 			workers.Run(ctx)
@@ -34,6 +35,7 @@ func startSlackReplyWorker(
 ) {
 	worker := slack.Worker{
 		Replies:  process.database,
+		Live:     process.live,
 		Client:   process.slackClient,
 		Sealer:   process.sealer,
 		Logger:   process.logger,

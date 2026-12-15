@@ -148,14 +148,13 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 	}, nil
 }
 
-// Anthropic requires max_tokens. Keep the existing execution budget within the
-// selected model's advertised output capacity when the SDK knows the model.
+// Anthropic requires max_tokens. A zero limit leaves the pinned SDK's
+// required default in place when the selected model has no known allowance.
 func anthropicOutputLimit(name string) int {
-	const budget = 32_000
 	if card, err := model.GetModelCard(name); err == nil && card.Provider == "anthropic" && card.OutputSize > 0 {
-		return min(budget, card.OutputSize)
+		return card.OutputSize
 	}
-	return budget
+	return 0
 }
 
 // checkpointIdentity follows transparent SDK wrappers without bypassing them for inference.

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
@@ -312,7 +311,7 @@ func recordInputAnswer(ctx context.Context, queries *dbgen.Queries, org, executi
 		return err
 	}
 	for _, item := range answer.Answers {
-		if strings.ContainsRune(item.Other, 0) || utf8.RuneCountInString(item.Other) > conversation.MaxMessageTextLength {
+		if strings.ContainsRune(item.Other, 0) {
 			return conversation.ErrInvalidInputAnswer
 		}
 	}
@@ -376,7 +375,8 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 	}
 	target := interaction.Target
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		conversationID, err := slackThreadConversation(ctx, tx, org, integration, target.Channel, target.Thread)
+		queries := p.queries.WithTx(tx)
+		conversationID, err := slackThreadConversation(ctx, queries, org, integration, target.Channel, target.Thread)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrUnknown
 		}
@@ -393,7 +393,6 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		if err := lockInstallation(ctx, tx, org, integration, &installation); err != nil {
 			return err
 		}
-		queries := p.queries.WithTx(tx)
 		row, err := queries.LockSlackChatInput(ctx, dbgen.LockSlackChatInputParams{
 			OrgID:          org,
 			ConversationID: conversationID,

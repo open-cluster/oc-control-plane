@@ -355,6 +355,47 @@ func (q *Queries) LastAcceptedDelivery(ctx context.Context, arg LastAcceptedDeli
 	return received_at, err
 }
 
+const listIntegrationCredentialChecks = `-- name: ListIntegrationCredentialChecks :many
+SELECT i.integration_id, i.credential_sealed
+FROM organization o
+JOIN integration i ON i.org_id = o.org_id
+WHERE octet_length(i.credential_sealed) > 0
+  AND i.integration_id >= coalesce($1::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+  AND i.integration_id IS DISTINCT FROM $1::uuid
+ORDER BY i.integration_id
+LIMIT $2::bigint
+`
+
+type ListIntegrationCredentialChecksParams struct {
+	AfterID  pgtype.UUID
+	PageSize int64
+}
+
+type ListIntegrationCredentialChecksRow struct {
+	IntegrationID    uuid.UUID
+	CredentialSealed []byte
+}
+
+func (q *Queries) ListIntegrationCredentialChecks(ctx context.Context, arg ListIntegrationCredentialChecksParams) ([]ListIntegrationCredentialChecksRow, error) {
+	rows, err := q.db.Query(ctx, listIntegrationCredentialChecks, arg.AfterID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListIntegrationCredentialChecksRow
+	for rows.Next() {
+		var i ListIntegrationCredentialChecksRow
+		if err := rows.Scan(&i.IntegrationID, &i.CredentialSealed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActiveIntegration = `-- name: LockActiveIntegration :one
 SELECT disconnected
 FROM integration

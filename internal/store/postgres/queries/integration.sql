@@ -182,3 +182,13 @@ VALUES (sqlc.arg(org_id), sqlc.arg(provider), sqlc.arg(principal), sqlc.arg(stat
 DELETE FROM integration_connect_flow
 WHERE state_digest = sqlc.arg(state_digest) AND expires_at > now()
 RETURNING org_id, provider, principal, return_to, expires_at;
+
+-- name: ListIntegrationCredentialChecks :many
+SELECT i.integration_id, i.credential_sealed
+FROM organization o
+JOIN integration i ON i.org_id = o.org_id
+WHERE octet_length(i.credential_sealed) > 0
+  AND i.integration_id >= coalesce(sqlc.narg(after_id)::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+  AND i.integration_id IS DISTINCT FROM sqlc.narg(after_id)::uuid
+ORDER BY i.integration_id
+LIMIT sqlc.arg(page_size)::bigint;

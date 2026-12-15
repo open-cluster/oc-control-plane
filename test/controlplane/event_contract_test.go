@@ -44,12 +44,11 @@ func (m *eventContractModel) Chat(_ context.Context, prompt []*message.Msg, opts
 			case m.observation <- observation:
 			default:
 			}
-			observed := strings.TrimPrefix(observation.GetOutputText(), "[Tool Run ")
-			id, _, _ := strings.Cut(observed, "]")
-			if runID, err := uuid.Parse(id); err == nil {
+			var evidence struct{ ToolRunID uuid.UUID }
+			if err := json.Unmarshal([]byte(observation.GetOutputText()), &evidence); err == nil && evidence.ToolRunID != uuid.Nil {
 				conclusion.Findings = []investigation.Finding{{
 					Kind: investigation.FindingObservation, Statement: "Slack returned the Incident channel.",
-					EvidenceRefs: []investigation.EvidenceRef{{ToolRunID: runID}},
+					EvidenceRefs: []investigation.EvidenceRef{{ToolRunID: evidence.ToolRunID}},
 				}}
 			}
 		}

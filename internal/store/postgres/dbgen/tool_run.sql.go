@@ -13,6 +13,42 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const agentConclusionEvidenceMissing = `-- name: AgentConclusionEvidenceMissing :one
+SELECT EXISTS (
+    SELECT 1
+    FROM ROWS FROM (
+        unnest($1::uuid[]), unnest($2::boolean[])
+    ) AS ref(tool_run_id, require_success)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM investigation_tool_run r
+        WHERE r.org_id = $3 AND r.tool_run_id = ref.tool_run_id
+          AND r.execution_id = $4::uuid
+          AND r.outcome IS NOT NULL AND (NOT ref.require_success OR r.outcome = $5::smallint)
+    )
+)
+`
+
+type AgentConclusionEvidenceMissingParams struct {
+	ToolRunIds      []uuid.UUID
+	SuccessRequired []bool
+	OrgID           uuid.UUID
+	ExecutionID     uuid.UUID
+	SuccessOutcome  int16
+}
+
+func (q *Queries) AgentConclusionEvidenceMissing(ctx context.Context, arg AgentConclusionEvidenceMissingParams) (bool, error) {
+	row := q.db.QueryRow(ctx, agentConclusionEvidenceMissing,
+		arg.ToolRunIds,
+		arg.SuccessRequired,
+		arg.OrgID,
+		arg.ExecutionID,
+		arg.SuccessOutcome,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const beginAgentToolRun = `-- name: BeginAgentToolRun :exec
 INSERT INTO investigation_tool_run
     (org_id, tool_run_id, execution_id, integration_id, tool, purpose,

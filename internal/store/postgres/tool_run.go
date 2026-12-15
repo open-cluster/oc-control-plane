@@ -17,6 +17,8 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
+const maxToolRunArgumentsBytes = 64 << 10
+
 var (
 	ErrAgentToolRunUnavailable = errors.New("agent Tool Run is unavailable")
 	errConversationOrigin      = errors.New("conversation provider origin is missing or inconsistent")
@@ -143,7 +145,7 @@ func (p *Database) BeginAgentToolRun(
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("encoding a Tool Run's arguments: %w", err)
 	}
-	if len(arguments) > investigation.MaxObservationBytes {
+	if len(arguments) > maxToolRunArgumentsBytes {
 		return uuid.Nil, errors.New("tool run arguments exceed their storage bound")
 	}
 	id := uuid.New()
@@ -174,7 +176,7 @@ func (p *Database) BeginAgentToolRun(
 func (p *Database) CompleteAgentToolRun(
 	ctx context.Context, org uuid.UUID, execution AgentExecution, run investigation.ToolRun, access *AgentToolAccess,
 ) error {
-	if run.ObservationText != nil && len(*run.ObservationText) > investigation.MaxObservationBytes {
+	if run.ObservationText != nil && len(*run.ObservationText) > investigation.MaxToolObservationBytes {
 		return errors.New("tool run observation exceeds its storage bound")
 	}
 	sources, err := json.Marshal(orEmptyStrings(run.Sources))

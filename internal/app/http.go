@@ -66,6 +66,7 @@ func apiRouter(process assembled) (http.Handler, error) {
 		AgentAvailable:           process.prepareExecution != nil,
 		PostmortemAvailable:      process.chatModel != nil,
 		StreamContext:            process.streamContext,
+		Live:                     process.live,
 		InvestigationWindowLead:  defaultInvestigationWindowLead,
 		MaxPendingInvestigations: cfg.MaxPendingInvestigations,
 		PublicURL:                cfg.PublicURL,
