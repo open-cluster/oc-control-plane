@@ -175,6 +175,9 @@ See [SECURITY.md](./SECURITY.md) and the
 
 ## Quick start
 
+OpenRouter uses provider output defaults for ordinary generation. Direct Anthropic requests
+use the selected model's SDK output allowance or the SDK default for an unknown model.
+
 For a local installation, choose a provider and exact model and save its credential
 as `.secrets/model-key`. Preparation generates the bundled PostgreSQL credentials
 and a persistent encryption key. Keep the key with your recovery materials.
