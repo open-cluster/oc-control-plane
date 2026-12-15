@@ -298,10 +298,11 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 		raw, err := json.Marshal(response)
 		return toolReply{body: string(raw), failed: response.State == message.ToolResultError, err: err}
 	}
-	checkFailure := func(reply toolReply, reason string) {
+	checkFailure := func(reply toolReply, reason string, expectToolRun bool) {
 		t.Helper()
+		hasToolRun := strings.Contains(reply.body, `\"toolRunId\"`)
 		if reply.err != nil || !reply.failed || !strings.Contains(reply.body, reason) ||
-			strings.Contains(reply.body, "[Tool Run ") || strings.Contains(reply.body, toolkitCredential) {
+			hasToolRun != expectToolRun || strings.Contains(reply.body, toolkitCredential) {
 			t.Fatalf("expected safe Tool error %q, got %v", reason, reply.err)
 		}
 	}
@@ -331,15 +332,15 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 	}
 	assertNoDispatch()
 	exec(`UPDATE app_user SET disabled_at = clock_timestamp() WHERE user_id = $1`, principal.UserID())
-	checkFailure(call("disabled user"), "no longer authorized")
+	checkFailure(call("disabled user"), "no longer authorized", false)
 	assertNoDispatch()
 	exec(`UPDATE app_user SET disabled_at = NULL WHERE user_id = $1`, principal.UserID())
 	exec(`UPDATE integration SET verification_grants = '{}' WHERE org_id = $1 AND integration_id = $2`, org, integration.ID)
-	checkFailure(call("grants"), "no longer authorized")
+	checkFailure(call("grants"), "no longer authorized", false)
 	assertNoDispatch()
 	exec(`UPDATE integration SET verification_grants = ARRAY['prometheus:query'] WHERE org_id = $1 AND integration_id = $2`, org, integration.ID)
 	exec(`ALTER TABLE audit_event ADD CONSTRAINT toolkit_test_audit CHECK (action <> 'integration.credential.unsealed') NOT VALID`)
-	checkFailure(call("audit"), "could not be audited")
+	checkFailure(call("audit"), "could not be audited", false)
 	assertNoDispatch()
 	exec(`ALTER TABLE audit_event DROP CONSTRAINT toolkit_test_audit`)
 	exec(`CREATE FUNCTION toolkit_test_revoke_grants() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -351,7 +352,7 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 	exec(`CREATE TRIGGER toolkit_test_revoke_grants BEFORE INSERT ON audit_event
 	    FOR EACH ROW WHEN (NEW.action = 'integration.credential.unsealed')
 	    EXECUTE FUNCTION toolkit_test_revoke_grants()`)
-	checkFailure(call("revoked at admission"), "could not admit the Tool Run")
+	checkFailure(call("revoked at admission"), "could not admit the Tool Run", false)
 	assertNoDispatch()
 	exec(`DROP TRIGGER toolkit_test_revoke_grants ON audit_event`)
 	exec(`UPDATE integration SET verification_grants = ARRAY['prometheus:query'] WHERE org_id = $1 AND integration_id = $2`, org, integration.ID)
@@ -366,7 +367,7 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := call("failed")
-	checkFailure(failure, "did not complete")
+	checkFailure(failure, "did not complete", true)
 	if got := <-credentials; got != "Bearer "+rotated {
 		t.Fatal("the existing Toolkit did not use the rotated credential")
 	}
@@ -377,7 +378,7 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 		t.Fatalf("provider failure did not return the durable failed Tool Run ID: %s, %v", failed, err)
 	}
 	exec(`ALTER TABLE investigation_tool_run ADD CONSTRAINT toolkit_test_persistence CHECK (outcome <> 1) NOT VALID`)
-	checkFailure(call("persistence"), "observation could not be recorded")
+	checkFailure(call("persistence"), "observation could not be recorded", false)
 	<-credentials
 	exec(`ALTER TABLE investigation_tool_run DROP CONSTRAINT toolkit_test_persistence`)
 
@@ -392,7 +393,7 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 	release <- struct{}{}
 	select {
 	case reply := <-done:
-		checkFailure(reply, "observation could not be recorded")
+		checkFailure(reply, "observation could not be recorded", false)
 	case <-ctx.Done():
 		t.Fatal("the read rejected by revocation did not return")
 	}
@@ -411,12 +412,12 @@ func TestNativeToolkitRevalidatesAuthorityAndFailsClosed(t *testing.T) {
 	release <- struct{}{}
 	select {
 	case reply := <-done:
-		checkFailure(reply, "observation could not be recorded")
+		checkFailure(reply, "observation could not be recorded", false)
 	case <-ctx.Done():
 		t.Fatal("the revoked Tool Run did not return")
 	}
 	<-credentials
-	checkFailure(call("stale lease"), "no longer authorized")
+	checkFailure(call("stale lease"), "no longer authorized", false)
 	assertNoDispatch()
 
 	queued, err = database.AdmitAgentChat(ctx, principal, org, chat.ID, uuid.New(), conversation.NewMessage{Text: "Resume authorized tools."})
