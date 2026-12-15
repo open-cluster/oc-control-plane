@@ -617,13 +617,6 @@ func identityOrNew(id uuid.UUID) uuid.UUID {
 	return id
 }
 
-func nullableUUID(id uuid.UUID) *uuid.UUID {
-	if id == uuid.Nil {
-		return nil
-	}
-	return &id
-}
-
 func (p *Database) RecordCredentialUnseal(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID, purpose string,
 ) error {

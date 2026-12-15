@@ -163,6 +163,93 @@ func (q *Queries) FinishAgentInvestigation(ctx context.Context, arg FinishAgentI
 	return result.RowsAffected(), nil
 }
 
+const getInvestigationDetails = `-- name: GetInvestigationDetails :one
+SELECT i.investigation_id, i.incident_id,
+           i.conversation_id, i.subject, i.window_from, i.window_until, CASE
+    WHEN e.status = 'completed' THEN 2
+    WHEN e.status = 'failed' THEN 3
+    WHEN e.status = 'cancelled' THEN 4
+    WHEN e.execution_id IS NOT NULL THEN 1
+    ELSE i.status
+END::smallint AS lifecycle_status, i.conclusion,
+           i.stopped_by, i.error, i.spend_input_tokens, i.spend_output_tokens, i.created_at, i.concluded_at,
+           (e.started_at IS NOT NULL)::boolean AS claimed, e.execution_id
+FROM investigation i
+LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
+WHERE i.investigation_id = $1
+  AND i.org_id = $2
+  AND (NOT $3::boolean OR NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM (SELECT i.org_id, i.conclusion AS body) doc
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited))))
+`
+
+type GetInvestigationDetailsParams struct {
+	InvestigationID uuid.UUID
+	OrgID           uuid.UUID
+	WebOnly         bool
+}
+
+type GetInvestigationDetailsRow struct {
+	InvestigationID   uuid.UUID
+	IncidentID        pgtype.UUID
+	ConversationID    pgtype.UUID
+	Subject           string
+	WindowFrom        time.Time
+	WindowUntil       time.Time
+	LifecycleStatus   int16
+	Conclusion        []byte
+	StoppedBy         string
+	Error             string
+	SpendInputTokens  int64
+	SpendOutputTokens int64
+	CreatedAt         time.Time
+	ConcludedAt       pgtype.Timestamptz
+	Claimed           bool
+	ExecutionID       pgtype.UUID
+}
+
+func (q *Queries) GetInvestigationDetails(ctx context.Context, arg GetInvestigationDetailsParams) (GetInvestigationDetailsRow, error) {
+	row := q.db.QueryRow(ctx, getInvestigationDetails, arg.InvestigationID, arg.OrgID, arg.WebOnly)
+	var i GetInvestigationDetailsRow
+	err := row.Scan(
+		&i.InvestigationID,
+		&i.IncidentID,
+		&i.ConversationID,
+		&i.Subject,
+		&i.WindowFrom,
+		&i.WindowUntil,
+		&i.LifecycleStatus,
+		&i.Conclusion,
+		&i.StoppedBy,
+		&i.Error,
+		&i.SpendInputTokens,
+		&i.SpendOutputTokens,
+		&i.CreatedAt,
+		&i.ConcludedAt,
+		&i.Claimed,
+		&i.ExecutionID,
+	)
+	return i, err
+}
+
 const investigationAgentInput = `-- name: InvestigationAgentInput :one
 SELECT subject, incident_id
 FROM investigation
@@ -347,6 +434,47 @@ func (q *Queries) LockInvestigationConversation(ctx context.Context, arg LockInv
 	var conversation_id uuid.UUID
 	err := row.Scan(&conversation_id)
 	return conversation_id, err
+}
+
+const lockWebInvestigation = `-- name: LockWebInvestigation :one
+SELECT 1::integer AS locked
+FROM investigation i
+WHERE i.investigation_id = $1
+  AND i.org_id = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM (SELECT i.org_id, i.conclusion AS body) doc
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited)))
+FOR NO KEY UPDATE OF i
+`
+
+type LockWebInvestigationParams struct {
+	InvestigationID uuid.UUID
+	OrgID           uuid.UUID
+}
+
+func (q *Queries) LockWebInvestigation(ctx context.Context, arg LockWebInvestigationParams) (int32, error) {
+	row := q.db.QueryRow(ctx, lockWebInvestigation, arg.InvestigationID, arg.OrgID)
+	var locked int32
+	err := row.Scan(&locked)
+	return locked, err
 }
 
 const matchInvestigationRequest = `-- name: MatchInvestigationRequest :one

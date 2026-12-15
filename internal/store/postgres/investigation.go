@@ -21,10 +21,6 @@ import (
 
 var _ investigation.HTTPStore = (*Database)(nil)
 
-const investigationRunColumns = `r.tool_run_id, r.integration_id, coalesce(r.ordinal, 0), r.tool, r.purpose, r.arguments,
-    r.window_from, r.window_until, r.outcome, r.truncated, r.summary, r.sources, r.error,
-    r.started_at, r.finished_at, r.window_applied, r.model_clipped`
-
 const investigationExecutionJoin = `
 	LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id`
 
@@ -35,11 +31,6 @@ const investigationLifecycleStatus = `CASE
 	WHEN e.execution_id IS NOT NULL THEN 1
 	ELSE i.status
 END::smallint`
-
-const investigationColumns = `i.investigation_id, i.incident_id,
-	       i.conversation_id, i.subject, i.window_from, i.window_until, ` + investigationLifecycleStatus + `, i.conclusion,
-	       i.stopped_by, i.error, i.spend_input_tokens, i.spend_output_tokens, i.created_at, i.concluded_at,
-	       e.started_at IS NOT NULL, e.execution_id`
 
 func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
 	input := struct {
@@ -119,11 +110,7 @@ func (p *Database) investigation(
 	if err != nil {
 		return investigation.Investigation{}, err
 	}
-	row := pool.QueryRow(ctx, `
-		SELECT `+investigationColumns+`
-		  FROM investigation i`+investigationExecutionJoin+`
-		 WHERE i.investigation_id = $1 AND i.org_id = $2 AND (NOT $3 OR `+webInvestigationSource+`)`, id, organization, webOnly)
-	found, err := scanInvestigation(row)
+	found, err := readInvestigationDetails(ctx, p.queries, organization, id, webOnly)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return investigation.Investigation{}, investigation.ErrUnknown
 	}
@@ -151,97 +138,104 @@ func (p *Database) investigation(
 	return found, nil
 }
 
-func (p *Database) InvestigationToolRuns(
-	ctx context.Context, organization uuid.UUID, id uuid.UUID,
-) ([]investigation.ToolRunRead, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+func (p *Database) InvestigationToolRuns(ctx context.Context, organization, id uuid.UUID) ([]investigation.ToolRunRead, error) {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return nil, err
 	}
-
-	runRows, err := pool.Query(ctx, `
-		SELECT `+investigationRunColumns+`
-		  FROM investigation_tool_run r `+toolRunOwnerJoins+`
-		 WHERE r.org_id = $2 AND r.outcome IS NOT NULL AND `+webInvestigationSource+`
-		   AND (r.investigation_id = $1 OR r.execution_id = (
-		        SELECT execution_id FROM agent_execution WHERE org_id = $2 AND investigation_id = $1))
-		 ORDER BY r.ordinal, r.started_at, r.tool_run_id`, id, organization)
+	rows, err := p.queries.ListCompletedInvestigationToolRuns(ctx, dbgen.ListCompletedInvestigationToolRunsParams{
+		OrgID: organization, InvestigationID: id,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("reading an investigation's runs: %w", err)
 	}
-	defer runRows.Close()
-
-	runs := make([]investigation.ToolRunRead, 0, 8)
-	for runRows.Next() {
-		run, err := scanToolRun(runRows, nil)
+	runs := make([]investigation.ToolRunRead, 0, len(rows))
+	for _, row := range rows {
+		run, err := readToolRun(row)
 		if err != nil {
 			return nil, err
 		}
 		runs = append(runs, run)
 	}
-	if err := runRows.Err(); err != nil {
-		return nil, fmt.Errorf("reading an investigation's runs: %w", err)
-	}
 	return runs, nil
 }
 
-func (p *Database) ToolRunObservation(
-	ctx context.Context, org, id uuid.UUID,
-) (investigation.ToolRunRead, investigation.ToolRunObservationOwner, error) {
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+func (p *Database) ToolRunObservation(ctx context.Context, org, id uuid.UUID) (investigation.ToolRunRead, investigation.ToolRunObservationOwner, error) {
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
 		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, err
 	}
-	row := pool.QueryRow(ctx, `SELECT `+investigationRunColumns+`, r.observation_text,
-		coalesce(integration.name, ''), coalesce(integration.provider, ''), i.investigation_id,
-		e.conversation_id, CASE WHEN e.conversation_id IS NOT NULL THEN e.execution_id END
-		FROM investigation_tool_run r `+toolRunOwnerJoins+`
-		LEFT JOIN integration ON integration.org_id = r.org_id AND integration.integration_id = r.integration_id
-		WHERE r.org_id = $1 AND r.tool_run_id = $2 AND r.outcome IS NOT NULL
-		AND ((i.investigation_id IS NOT NULL AND `+webInvestigationSource+`)
-		OR (r.investigation_id IS NULL AND e.investigation_id IS NULL
-			AND e.conversation_id IS NOT NULL AND source.conversation_id = e.conversation_id
-			AND source.source = 'web' AND source.deleted_at IS NULL))`, org, id)
-	var owner investigation.ToolRunObservationOwner
-	run, err := scanToolRun(row, &owner)
+	row, err := p.queries.GetVisibleToolRunObservation(ctx, dbgen.GetVisibleToolRunObservationParams{OrgID: org, ToolRunID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, investigation.ErrUnknown
 	}
 	if err != nil {
 		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, fmt.Errorf("reading a Tool Run observation: %w", err)
 	}
-	return run, owner, nil
+	run, err := readToolRun(dbgen.ListCompletedInvestigationToolRunsRow{
+		ToolRunID:     row.ToolRunID,
+		IntegrationID: row.IntegrationID,
+		Ordinal:       row.Ordinal,
+		Tool:          row.Tool,
+		Purpose:       row.Purpose,
+		Arguments:     row.Arguments,
+		WindowFrom:    row.WindowFrom,
+		WindowUntil:   row.WindowUntil,
+		Outcome:       row.Outcome,
+		Truncated:     row.Truncated,
+		Summary:       row.Summary,
+		Sources:       row.Sources,
+		Error:         row.Error,
+		StartedAt:     row.StartedAt,
+		FinishedAt:    row.FinishedAt,
+		WindowApplied: row.WindowApplied,
+		ModelClipped:  row.ModelClipped,
+	})
+	if err != nil {
+		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, fmt.Errorf("reading a Tool Run observation: %w", err)
+	}
+	if row.ObservationText.Valid {
+		run.ObservationText = &row.ObservationText.String
+	}
+	run.IntegrationName = row.IntegrationName
+	run.IntegrationType = row.IntegrationType
+	return run, investigation.ToolRunObservationOwner{
+		InvestigationID: uuid.UUID(row.InvestigationID.Bytes),
+		ConversationID:  uuid.UUID(row.ConversationID.Bytes),
+		ExecutionID:     row.OwnerExecutionID,
+	}, nil
 }
 
-func scanToolRun(row pgx.Row, owner *investigation.ToolRunObservationOwner) (investigation.ToolRunRead, error) {
-	var run investigation.ToolRunRead
-	var integrationID *uuid.UUID
-	var investigationID, conversationID, executionID uuid.NullUUID
-	var arguments, sources []byte
-	fields := []any{&run.ID, &integrationID, &run.Ordinal, &run.Tool, &run.Purpose, &arguments,
-		&run.WindowFrom, &run.WindowUntil, &run.Outcome, &run.Truncated, &run.Summary,
-		&sources, &run.Error, &run.StartedAt, &run.FinishedAt, &run.WindowApplied, &run.ModelClipped}
-	if owner != nil {
-		fields = append(fields, &run.ObservationText, &run.IntegrationName, &run.IntegrationType,
-			&investigationID, &conversationID, &executionID)
+func readToolRun(row dbgen.ListCompletedInvestigationToolRunsRow) (investigation.ToolRunRead, error) {
+	if err := checkFiniteTimestamps(row.FinishedAt); err != nil {
+		return investigation.ToolRunRead{}, fmt.Errorf("reading Tool Run finish time: %w", err)
 	}
-	if err := row.Scan(fields...); err != nil {
-		return run, fmt.Errorf("scanning a tool run: %w", err)
+	if !row.FinishedAt.Valid {
+		return investigation.ToolRunRead{}, errors.New("completed Tool Run has no finish time")
 	}
-	if integrationID != nil {
-		run.IntegrationID = *integrationID
+	run := investigation.ToolRunRead{
+		Ordinal: int(row.Ordinal),
+		ToolRun: investigation.ToolRun{
+			ID:            row.ToolRunID,
+			IntegrationID: uuid.UUID(row.IntegrationID.Bytes),
+			Tool:          row.Tool,
+			Purpose:       row.Purpose,
+			WindowFrom:    row.WindowFrom,
+			WindowUntil:   row.WindowUntil,
+			Outcome:       investigation.RunOutcome(row.Outcome.Int16),
+			Truncated:     row.Truncated,
+			Summary:       row.Summary,
+			Error:         row.Error,
+			StartedAt:     row.StartedAt,
+			FinishedAt:    row.FinishedAt.Time,
+			ModelClipped:  row.ModelClipped,
+		},
 	}
-	if owner != nil {
-		*owner = investigation.ToolRunObservationOwner{
-			InvestigationID: investigationID.UUID,
-			ConversationID:  conversationID.UUID,
-			ExecutionID:     executionID.UUID,
-		}
+	if row.WindowApplied.Valid {
+		run.WindowApplied = &row.WindowApplied.Bool
 	}
-	if err := json.Unmarshal(arguments, &run.Arguments); err != nil {
+	if err := json.Unmarshal(row.Arguments, &run.Arguments); err != nil {
 		return run, fmt.Errorf("decoding a run's arguments: %w", err)
 	}
-	if err := json.Unmarshal(sources, &run.Sources); err != nil {
+	if err := json.Unmarshal(row.Sources, &run.Sources); err != nil {
 		return run, fmt.Errorf("decoding a run's sources: %w", err)
 	}
 	return run, nil
@@ -431,7 +425,8 @@ func (p *Database) createInvestigation(ctx context.Context, tx pgx.Tx, principal
 func (p *Database) replayInvestigation(ctx context.Context, tx pgx.Tx, org, requester uuid.UUID, key string,
 	hash []byte,
 ) (investigation.Investigation, error) {
-	match, err := p.queries.WithTx(tx).MatchInvestigationRequest(ctx, dbgen.MatchInvestigationRequestParams{
+	queries := p.queries.WithTx(tx)
+	match, err := queries.MatchInvestigationRequest(ctx, dbgen.MatchInvestigationRequestParams{
 		OrgID: org, RequestedBy: requester, RequestKey: key, RequestHash: hash,
 	})
 	if err != nil {
@@ -440,10 +435,7 @@ func (p *Database) replayInvestigation(ctx context.Context, tx pgx.Tx, org, requ
 	if !match.Identical {
 		return investigation.Investigation{}, investigation.ErrRequestConflict
 	}
-	prior, err := scanInvestigation(tx.QueryRow(ctx, `SELECT `+investigationColumns+`
-		FROM investigation i`+investigationExecutionJoin+`
-		WHERE i.org_id = $1 AND i.investigation_id = $2 AND `+webInvestigationSource,
-		org, match.InvestigationID))
+	prior, err := readInvestigationDetails(ctx, queries, org, match.InvestigationID, true)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return investigation.Investigation{}, investigation.ErrUnknown
 	}
@@ -463,27 +455,23 @@ func (p *Database) CancelInvestigation(
 	}
 	var result investigation.Investigation
 	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-		var locked int
-		err := transaction.QueryRow(ctx, `
-			SELECT 1 FROM investigation i
-			WHERE i.investigation_id = $1 AND i.org_id = $2 AND `+webInvestigationSource+`
-			FOR NO KEY UPDATE OF i`, id, organization).Scan(&locked)
+		queries := p.queries.WithTx(transaction)
+		_, err := queries.LockWebInvestigation(ctx, dbgen.LockWebInvestigationParams{
+			OrgID: organization, InvestigationID: id,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return investigation.ErrUnknown
 		}
 		if err != nil {
 			return err
 		}
-		current, err := scanInvestigation(transaction.QueryRow(ctx, `
-			SELECT `+investigationColumns+` FROM investigation i`+investigationExecutionJoin+`
-			WHERE i.org_id = $1 AND i.investigation_id = $2`, organization, id))
+		current, err := readInvestigationDetails(ctx, queries, organization, id, false)
 		if err != nil {
 			return err
 		}
 		if current.Status != investigation.StatusRunning {
 			return investigation.ErrAlreadyEnded
 		}
-		queries := p.queries.WithTx(transaction)
 		if current.ExecutionID != uuid.Nil {
 			if _, revoked, err := revokeAgentExecution(ctx, queries, organization, uuid.Nil, uuid.Nil, id); err != nil {
 				return fmt.Errorf("revoking the Investigation lease: %w", err)
@@ -557,20 +545,30 @@ func (p *Database) InvestigationCandidates(
 	return candidates, nil
 }
 
-func scanInvestigation(row pgx.Row) (investigation.Investigation, error) {
-	var stored dbgen.Investigation
-	var status investigation.Status
-	var claimed bool
-	var executionID uuid.NullUUID
-	if err := row.Scan(&stored.InvestigationID, &stored.IncidentID, &stored.ConversationID,
-		&stored.Subject, &stored.WindowFrom, &stored.WindowUntil, &status, &stored.Conclusion,
-		&stored.StoppedBy, &stored.Error, &stored.SpendInputTokens, &stored.SpendOutputTokens,
-		&stored.CreatedAt, &stored.ConcludedAt, &claimed, &executionID); err != nil {
+func readInvestigationDetails(ctx context.Context, queries *dbgen.Queries, org, id uuid.UUID, webOnly bool) (investigation.Investigation, error) {
+	row, err := queries.GetInvestigationDetails(ctx, dbgen.GetInvestigationDetailsParams{
+		OrgID: org, InvestigationID: id, WebOnly: webOnly,
+	})
+	if err != nil {
 		return investigation.Investigation{}, err
 	}
-	found, err := investigationFromRow(stored, status)
-	found.Claimed = claimed
-	found.ExecutionID = executionID.UUID
+	found, err := investigationFromRow(dbgen.Investigation{
+		InvestigationID:   row.InvestigationID,
+		IncidentID:        row.IncidentID,
+		ConversationID:    row.ConversationID,
+		Subject:           row.Subject,
+		WindowFrom:        row.WindowFrom,
+		WindowUntil:       row.WindowUntil,
+		Conclusion:        row.Conclusion,
+		StoppedBy:         row.StoppedBy,
+		Error:             row.Error,
+		SpendInputTokens:  row.SpendInputTokens,
+		SpendOutputTokens: row.SpendOutputTokens,
+		CreatedAt:         row.CreatedAt,
+		ConcludedAt:       row.ConcludedAt,
+	}, investigation.Status(row.LifecycleStatus))
+	found.Claimed = row.Claimed
+	found.ExecutionID = uuid.UUID(row.ExecutionID.Bytes)
 	return found, err
 }
 
