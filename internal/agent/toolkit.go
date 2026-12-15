@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
@@ -247,8 +248,9 @@ func runIntegrationTool(
 		return nil, errors.New("the Tool observation could not be recorded")
 	}
 	logger.DebugContext(ctx, "Tool execution finished", slog.String("outcome", outcome))
+	response := tool.NewTextResponse(*run.ObservationText)
 	if providerFailed {
-		return nil, errors.New(run.Error + " (Tool Run " + run.ID.String() + ")")
+		response.State = message.ToolResultError
 	}
-	return *run.ObservationText, nil
+	return response, nil
 }

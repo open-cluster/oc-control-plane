@@ -109,7 +109,8 @@ Postmortem drafting requires a configured model and uses AgentScope structured o
 bounded Incident snapshot. OpenCluster verifies citations and revisions before saving.
 
 Findings require citations to successful reads. Failed or skipped reads can explain
-limitations. Action Proposals for obtaining missing evidence may omit citations. Chat and
+limitations. Tool observations carry the Tool Run UUID, effective window, sources, and truncation status.
+Action Proposals for obtaining missing evidence may omit citations. Chat and
 Investigation streams send the current execution snapshot on connect and reconnect.
 Chat can request incremental text directly from the running control-plane process between snapshots.
 Snapshot-only clients receive changes on the regular execution poll.

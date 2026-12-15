@@ -111,13 +111,9 @@ func workloadResult(body io.Reader) (uuid.UUID, bool, bool, error) {
 			if block.IsError {
 				return uuid.Nil, true, request.Stream, nil
 			}
-			observation, hasPrefix := strings.CutPrefix(block.Content, "[Tool Run ")
-			id, _, hasEnd := strings.Cut(observation, "]")
-			if !hasPrefix || !hasEnd {
-				return uuid.Nil, true, request.Stream, nil
-			}
-			run, err := uuid.Parse(id)
-			return run, true, request.Stream, err
+			var observation struct{ ToolRunID uuid.UUID }
+			err := json.Unmarshal([]byte(block.Content), &observation)
+			return observation.ToolRunID, true, request.Stream, err
 		}
 	}
 	return uuid.Nil, false, request.Stream, nil
