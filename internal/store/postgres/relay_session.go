@@ -5,25 +5,23 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 func (p *Database) RelaySessionOpened(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 	peer string,
 ) error {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return err
 	}
-	if _, err = pool.Exec(ctx, `
-		UPDATE relay_registration
-		   SET session_id         = $3,
-		       session_started_at = now(),
-		       session_ended_at   = NULL,
-		       last_seen_at       = now(),
-		       session_peer       = $4
-		 WHERE org_id = $1 AND registration_id = $2`,
-		organization, registration, session, boundedPeer(peer)); err != nil {
+	if err := p.queries.RecordRelaySessionOpened(ctx, dbgen.RecordRelaySessionOpenedParams{
+		OrgID:          organization,
+		RegistrationID: registration,
+		SessionID:      session,
+		SessionPeer:    boundedPeer(peer),
+	}); err != nil {
 		return fmt.Errorf("recording a relay session: %w", err)
 	}
 	return nil
@@ -32,15 +30,12 @@ func (p *Database) RelaySessionOpened(
 func (p *Database) RelaySessionHeard(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 ) error {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return err
 	}
-	if _, err = pool.Exec(ctx, `
-		UPDATE relay_registration
-		   SET last_seen_at = now()
-		 WHERE org_id = $1 AND registration_id = $2 AND session_id = $3`,
-		organization, registration, session); err != nil {
+	if err := p.queries.RecordRelaySessionHeard(ctx, dbgen.RecordRelaySessionHeardParams{
+		OrgID: organization, RegistrationID: registration, SessionID: session,
+	}); err != nil {
 		return fmt.Errorf("recording that a relay was heard: %w", err)
 	}
 	return nil
@@ -49,16 +44,12 @@ func (p *Database) RelaySessionHeard(
 func (p *Database) RelaySessionClosed(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 ) error {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return err
 	}
-	if _, err = pool.Exec(ctx, `
-		UPDATE relay_registration
-		   SET session_ended_at = now()
-		 WHERE org_id = $1 AND registration_id = $2 AND session_id = $3
-		   AND session_ended_at IS NULL`,
-		organization, registration, session); err != nil {
+	if err := p.queries.RecordRelaySessionClosed(ctx, dbgen.RecordRelaySessionClosedParams{
+		OrgID: organization, RegistrationID: registration, SessionID: session,
+	}); err != nil {
 		return fmt.Errorf("recording the end of a relay session: %w", err)
 	}
 	return nil

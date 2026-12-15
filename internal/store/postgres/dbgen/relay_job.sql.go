@@ -9,7 +9,148 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const adoptRelayJobLeases = `-- name: AdoptRelayJobLeases :many
+UPDATE relay_job
+   SET lease_session    = $1::uuid,
+       lease_expires_at = now() + $2::text::interval
+  FROM ROWS FROM (
+      unnest($5::uuid[]), unnest($6::bigint[])
+  ) AS declared(job_id, lease_epoch)
+ WHERE relay_job.job_id          = declared.job_id
+   AND relay_job.lease_epoch     = declared.lease_epoch
+   AND relay_job.org_id          = $3
+   AND relay_job.registration_id = $4
+   AND relay_job.status          = 1
+RETURNING relay_job.job_id
+`
+
+type AdoptRelayJobLeasesParams struct {
+	SessionID      uuid.UUID
+	LeaseFor       string
+	OrgID          uuid.UUID
+	RegistrationID uuid.UUID
+	JobIds         []uuid.UUID
+	LeaseEpochs    []int64
+}
+
+func (q *Queries) AdoptRelayJobLeases(ctx context.Context, arg AdoptRelayJobLeasesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, adoptRelayJobLeases,
+		arg.SessionID,
+		arg.LeaseFor,
+		arg.OrgID,
+		arg.RegistrationID,
+		arg.JobIds,
+		arg.LeaseEpochs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var job_id uuid.UUID
+		if err := rows.Scan(&job_id); err != nil {
+			return nil, err
+		}
+		items = append(items, job_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimRelayJobs = `-- name: ClaimRelayJobs :many
+UPDATE relay_job
+   SET status           = 1,
+       lease_session    = $1::uuid,
+       lease_epoch      = lease_epoch + 1,
+       lease_expires_at = now() + $2::text::interval
+ WHERE cancel_requested_at IS NULL AND status IN (0, 1) AND job_id IN (
+       SELECT available.job_id
+         FROM relay_job AS available
+        WHERE available.org_id = $3
+          AND available.registration_id = $4
+          AND available.cancel_requested_at IS NULL
+          AND EXISTS (SELECT 1 FROM integration
+                       WHERE integration.org_id = available.org_id
+                         AND integration.integration_id = available.integration_id
+                         AND NOT integration.disconnected)
+          AND (available.status = 0 OR (available.status = 1 AND available.lease_expires_at <= now()))
+        ORDER BY available.created_at
+        -- Capacity is a ceiling on what this session holds at once, not a batch size,
+        -- so what it already holds is subtracted. Claiming a full batch every round
+        -- would lease a whole backlog to one relay within minutes and strand it there.
+        -- Leases that have run out are not counted: they are claimable again, and the
+        -- rows below may well be those very jobs.
+        LIMIT GREATEST($5::bigint - (SELECT count(*)
+                               FROM relay_job held
+                              WHERE held.org_id           = $3
+                                AND held.lease_session    = $1::uuid
+                                AND held.status           = 1
+                                AND held.lease_expires_at > now()), 0)
+        -- Concurrent claimers take disjoint work instead of blocking on each other.
+        FOR UPDATE SKIP LOCKED)
+RETURNING job_id, integration_id, registration_id, capability_id, capability_version,
+          arguments, lease_session, lease_epoch
+`
+
+type ClaimRelayJobsParams struct {
+	SessionID      uuid.UUID
+	LeaseFor       string
+	OrgID          uuid.UUID
+	RegistrationID uuid.UUID
+	Capacity       int64
+}
+
+type ClaimRelayJobsRow struct {
+	JobID             uuid.UUID
+	IntegrationID     uuid.UUID
+	RegistrationID    uuid.UUID
+	CapabilityID      string
+	CapabilityVersion int32
+	Arguments         []byte
+	LeaseSession      pgtype.UUID
+	LeaseEpoch        int64
+}
+
+func (q *Queries) ClaimRelayJobs(ctx context.Context, arg ClaimRelayJobsParams) ([]ClaimRelayJobsRow, error) {
+	rows, err := q.db.Query(ctx, claimRelayJobs,
+		arg.SessionID,
+		arg.LeaseFor,
+		arg.OrgID,
+		arg.RegistrationID,
+		arg.Capacity,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimRelayJobsRow
+	for rows.Next() {
+		var i ClaimRelayJobsRow
+		if err := rows.Scan(
+			&i.JobID,
+			&i.IntegrationID,
+			&i.RegistrationID,
+			&i.CapabilityID,
+			&i.CapabilityVersion,
+			&i.Arguments,
+			&i.LeaseSession,
+			&i.LeaseEpoch,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const enqueueRelayToolJob = `-- name: EnqueueRelayToolJob :execrows
 INSERT INTO relay_job (
@@ -66,4 +207,182 @@ func (q *Queries) EnqueueRelayToolJob(ctx context.Context, arg EnqueueRelayToolJ
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const getRelayJobFence = `-- name: GetRelayJobFence :one
+SELECT status, lease_epoch FROM relay_job WHERE job_id = $1 AND org_id = $2
+`
+
+type GetRelayJobFenceParams struct {
+	JobID uuid.UUID
+	OrgID uuid.UUID
+}
+
+type GetRelayJobFenceRow struct {
+	Status     int16
+	LeaseEpoch int64
+}
+
+func (q *Queries) GetRelayJobFence(ctx context.Context, arg GetRelayJobFenceParams) (GetRelayJobFenceRow, error) {
+	row := q.db.QueryRow(ctx, getRelayJobFence, arg.JobID, arg.OrgID)
+	var i GetRelayJobFenceRow
+	err := row.Scan(&i.Status, &i.LeaseEpoch)
+	return i, err
+}
+
+const getRelayJobOutcome = `-- name: GetRelayJobOutcome :one
+SELECT status, result, coalesce(terminal_at, 'epoch'::timestamptz)::timestamptz AS terminal_at
+  FROM relay_job WHERE org_id = $1 AND job_id = $2
+`
+
+type GetRelayJobOutcomeParams struct {
+	OrgID uuid.UUID
+	JobID uuid.UUID
+}
+
+type GetRelayJobOutcomeRow struct {
+	Status     int16
+	Result     []byte
+	TerminalAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetRelayJobOutcome(ctx context.Context, arg GetRelayJobOutcomeParams) (GetRelayJobOutcomeRow, error) {
+	row := q.db.QueryRow(ctx, getRelayJobOutcome, arg.OrgID, arg.JobID)
+	var i GetRelayJobOutcomeRow
+	err := row.Scan(&i.Status, &i.Result, &i.TerminalAt)
+	return i, err
+}
+
+const listPendingRelayJobCancellations = `-- name: ListPendingRelayJobCancellations :many
+SELECT job_id, lease_session, lease_epoch
+  FROM relay_job
+ WHERE org_id        = $1
+   AND lease_session       = $2::uuid
+   AND status              = 1
+   AND cancel_requested_at IS NOT NULL
+`
+
+type ListPendingRelayJobCancellationsParams struct {
+	OrgID     uuid.UUID
+	SessionID uuid.UUID
+}
+
+type ListPendingRelayJobCancellationsRow struct {
+	JobID        uuid.UUID
+	LeaseSession pgtype.UUID
+	LeaseEpoch   int64
+}
+
+func (q *Queries) ListPendingRelayJobCancellations(ctx context.Context, arg ListPendingRelayJobCancellationsParams) ([]ListPendingRelayJobCancellationsRow, error) {
+	rows, err := q.db.Query(ctx, listPendingRelayJobCancellations, arg.OrgID, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPendingRelayJobCancellationsRow
+	for rows.Next() {
+		var i ListPendingRelayJobCancellationsRow
+		if err := rows.Scan(&i.JobID, &i.LeaseSession, &i.LeaseEpoch); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recordRelayJobResult = `-- name: RecordRelayJobResult :execrows
+UPDATE relay_job
+   SET status           = $1,
+       result           = $2,
+       terminal_at      = now(),
+       lease_expires_at = NULL,
+       lease_session    = NULL
+ WHERE job_id        = $3
+   AND org_id  = $4
+   AND status        = 1
+   AND lease_session = $5::uuid
+   AND lease_epoch   = $6
+`
+
+type RecordRelayJobResultParams struct {
+	Status     int16
+	Result     []byte
+	JobID      uuid.UUID
+	OrgID      uuid.UUID
+	SessionID  uuid.UUID
+	LeaseEpoch int64
+}
+
+func (q *Queries) RecordRelayJobResult(ctx context.Context, arg RecordRelayJobResultParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordRelayJobResult,
+		arg.Status,
+		arg.Result,
+		arg.JobID,
+		arg.OrgID,
+		arg.SessionID,
+		arg.LeaseEpoch,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseStrandedRelayLeases = `-- name: ReleaseStrandedRelayLeases :execrows
+UPDATE relay_job
+   SET status           = CASE WHEN cancel_requested_at IS NOT NULL THEN 4 ELSE 0 END,
+       terminal_at      = CASE WHEN cancel_requested_at IS NOT NULL THEN now() END,
+       lease_session    = NULL,
+       lease_expires_at = NULL,
+       -- Raised here rather than left for the next claim. Releasing a lease ends that
+       -- execution's claim on the job, and until the generation moves, a late result
+       -- from it reads as an execution nothing has superseded — so the relay would be
+       -- told nothing, keep the result, and resend it forever against a job that is
+       -- already on its way to being run again.
+       lease_epoch      = lease_epoch + 1
+ WHERE org_id     = $1
+   AND registration_id  = $2
+   AND status           = 1
+   AND lease_session IS DISTINCT FROM $3::uuid
+`
+
+type ReleaseStrandedRelayLeasesParams struct {
+	OrgID          uuid.UUID
+	RegistrationID uuid.UUID
+	SessionID      uuid.UUID
+}
+
+func (q *Queries) ReleaseStrandedRelayLeases(ctx context.Context, arg ReleaseStrandedRelayLeasesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseStrandedRelayLeases, arg.OrgID, arg.RegistrationID, arg.SessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const requestRelayJobCancellation = `-- name: RequestRelayJobCancellation :one
+UPDATE relay_job
+   SET status              = CASE WHEN status = 0 THEN 4 ELSE status END,
+       terminal_at         = CASE WHEN status = 0 THEN now() ELSE terminal_at END,
+       -- Coalesced so asking twice does not move the moment it was first asked.
+       cancel_requested_at = COALESCE(cancel_requested_at, now())
+ WHERE job_id       = $1
+   AND org_id = $2
+   AND status IN (0, 1)
+RETURNING status
+`
+
+type RequestRelayJobCancellationParams struct {
+	JobID uuid.UUID
+	OrgID uuid.UUID
+}
+
+func (q *Queries) RequestRelayJobCancellation(ctx context.Context, arg RequestRelayJobCancellationParams) (int16, error) {
+	row := q.db.QueryRow(ctx, requestRelayJobCancellation, arg.JobID, arg.OrgID)
+	var status int16
+	err := row.Scan(&status)
+	return status, err
 }

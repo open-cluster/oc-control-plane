@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 type JobClaim struct {
@@ -22,61 +24,38 @@ func (p *Database) ClaimJobs(
 ) ([]RelayJob, error) {
 	// Claiming commits before delivery so a crash leaves recoverable leased work. Each claim
 	// raises the epoch, fencing results from executions whose lease expired.
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return nil, err
 	}
 
-	rows, err := pool.Query(ctx, `
-		UPDATE relay_job
-		   SET status           = 1,
-		       lease_session    = $3,
-		       lease_epoch      = lease_epoch + 1,
-		       lease_expires_at = now() + $4::interval
-		 WHERE cancel_requested_at IS NULL AND status IN (0, 1) AND job_id IN (
-		       SELECT job_id
-		         FROM relay_job
-		        WHERE org_id    = $1
-		          AND registration_id = $2
-		          AND cancel_requested_at IS NULL
-		          AND EXISTS (SELECT 1 FROM integration
-		                       WHERE integration.org_id = relay_job.org_id
-		                         AND integration.integration_id = relay_job.integration_id
-		                         AND NOT integration.disconnected)
-		          AND (status = 0 OR (status = 1 AND lease_expires_at <= now()))
-		        ORDER BY created_at
-		        -- Capacity is a ceiling on what this session holds at once, not a batch size,
-		        -- so what it already holds is subtracted. Claiming a full batch every round
-		        -- would lease a whole backlog to one relay within minutes and strand it there.
-		        -- Leases that have run out are not counted: they are claimable again, and the
-		        -- rows below may well be those very jobs.
-		        LIMIT GREATEST($5 - (SELECT count(*)
-		                               FROM relay_job held
-		                              WHERE held.org_id           = $1
-		                                AND held.lease_session    = $3
-		                                AND held.status           = 1
-		                                AND held.lease_expires_at > now()), 0)
-		        -- Concurrent claimers take disjoint work instead of blocking on each other.
-		        FOR UPDATE SKIP LOCKED)
-		RETURNING job_id, integration_id, registration_id, capability_id, capability_version,
-		          arguments, lease_session, lease_epoch`,
-		organization, claim.RegistrationID, claim.SessionID,
-		claim.LeaseFor.String(), claim.Capacity)
+	rows, err := p.queries.ClaimRelayJobs(ctx, dbgen.ClaimRelayJobsParams{
+		OrgID:          organization,
+		RegistrationID: claim.RegistrationID,
+		SessionID:      claim.SessionID,
+		LeaseFor:       claim.LeaseFor.String(),
+		Capacity:       int64(claim.Capacity),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("claiming jobs: %w", err)
 	}
-	defer rows.Close()
 
 	var claimed []RelayJob
-	for rows.Next() {
-		var job RelayJob
-		if err = rows.Scan(&job.ID, &job.IntegrationID, &job.RegistrationID, &job.CapabilityID,
-			&job.CapabilityVersion, &job.Arguments, &job.LeaseSession, &job.LeaseEpoch); err != nil {
-			return nil, fmt.Errorf("reading claimed job: %w", err)
+	for _, row := range rows {
+		if row.CapabilityVersion < 0 {
+			return nil, fmt.Errorf("reading claimed job: negative capability version %d", row.CapabilityVersion)
 		}
-		claimed = append(claimed, job)
+		claimed = append(claimed, RelayJob{
+			ID:                row.JobID,
+			IntegrationID:     row.IntegrationID,
+			RegistrationID:    row.RegistrationID,
+			CapabilityID:      row.CapabilityID,
+			CapabilityVersion: uint32(row.CapabilityVersion),
+			Arguments:         row.Arguments,
+			LeaseSession:      row.LeaseSession.Bytes,
+			LeaseEpoch:        row.LeaseEpoch,
+		})
 	}
-	return claimed, rows.Err()
+	return claimed, nil
 }
 
 type InFlightJob struct {
@@ -99,8 +78,7 @@ func (p *Database) AdoptInFlightLeases(
 	if len(adoption.InFlight) == 0 {
 		return nil, nil
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return nil, err
 	}
 
@@ -111,33 +89,18 @@ func (p *Database) AdoptInFlightLeases(
 		epochs = append(epochs, declared.LeaseEpoch)
 	}
 
-	rows, err := pool.Query(ctx, `
-		UPDATE relay_job
-		   SET lease_session    = $3,
-		       lease_expires_at = now() + $4::interval
-		  FROM unnest($5::uuid[], $6::bigint[]) AS declared(job_id, lease_epoch)
-		 WHERE relay_job.job_id          = declared.job_id
-		   AND relay_job.lease_epoch     = declared.lease_epoch
-		   AND relay_job.org_id          = $1
-		   AND relay_job.registration_id = $2
-		   AND relay_job.status          = 1
-		RETURNING relay_job.job_id`,
-		organization, adoption.RegistrationID, adoption.SessionID,
-		adoption.LeaseFor.String(), jobs, epochs)
+	adopted, err := p.queries.AdoptRelayJobLeases(ctx, dbgen.AdoptRelayJobLeasesParams{
+		OrgID:          organization,
+		RegistrationID: adoption.RegistrationID,
+		SessionID:      adoption.SessionID,
+		LeaseFor:       adoption.LeaseFor.String(),
+		JobIds:         jobs,
+		LeaseEpochs:    epochs,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("adopting in-flight leases: %w", err)
 	}
-	defer rows.Close()
-
-	var adopted []uuid.UUID
-	for rows.Next() {
-		var job uuid.UUID
-		if err = rows.Scan(&job); err != nil {
-			return nil, fmt.Errorf("reading an adopted lease: %w", err)
-		}
-		adopted = append(adopted, job)
-	}
-	return adopted, rows.Err()
+	return adopted, nil
 }
 
 func (p *Database) ReleaseStrandedLeases(
@@ -147,29 +110,16 @@ func (p *Database) ReleaseStrandedLeases(
 ) (int64, error) {
 	// Call only after receiving a complete roster. The fence prevents corruption if the roster
 	// is wrong, but an omitted execution would be repeated.
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return 0, err
 	}
-	tag, err := pool.Exec(ctx, `
-		UPDATE relay_job
-		   SET status           = CASE WHEN cancel_requested_at IS NOT NULL THEN 4 ELSE 0 END,
-		       terminal_at      = CASE WHEN cancel_requested_at IS NOT NULL THEN now() END,
-		       lease_session    = NULL,
-		       lease_expires_at = NULL,
-		       -- Raised here rather than left for the next claim. Releasing a lease ends that
-		       -- execution's claim on the job, and until the generation moves, a late result
-		       -- from it reads as an execution nothing has superseded — so the relay would be
-		       -- told nothing, keep the result, and resend it forever against a job that is
-		       -- already on its way to being run again.
-		       lease_epoch      = lease_epoch + 1
-		 WHERE org_id     = $1
-		   AND registration_id  = $2
-		   AND status           = 1
-		   AND lease_session IS DISTINCT FROM $3`,
-		organization, registrationID, holder)
+	released, err := p.queries.ReleaseStrandedRelayLeases(ctx, dbgen.ReleaseStrandedRelayLeasesParams{
+		OrgID:          organization,
+		RegistrationID: registrationID,
+		SessionID:      holder,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("releasing stranded leases: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return released, nil
 }

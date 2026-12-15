@@ -39,6 +39,30 @@ func TestJob_RejectsACapabilityVersionOutsidePostgreSQLRange(t *testing.T) {
 	}
 }
 
+func TestJob_ClaimRejectsNegativeStoredCapabilityVersion(t *testing.T) {
+	t.Parallel()
+	database, organization := migratedDatabase(t)
+	registration := enrolledRelay(t, database, organization)
+	job := enqueue(t, database, organization, registration)
+	pool, err := poolForTest(database, organization)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), "UPDATE relay_job SET capability_version = -1 WHERE org_id = $1 AND job_id = $2",
+		organization, job); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := database.ClaimJobs(t.Context(), organization, storage.JobClaim{
+		RegistrationID: registration,
+		SessionID:      uuid.New(),
+		LeaseFor:       time.Minute,
+		Capacity:       1,
+	})
+	if err == nil || len(jobs) != 0 {
+		t.Fatalf("claim dispatched an invalid stored capability version: %+v, %v", jobs, err)
+	}
+}
+
 func TestJob_ClaimingLeasesTheWorkAndFencesIt(t *testing.T) {
 	t.Parallel()
 	database, organization := migratedDatabase(t)

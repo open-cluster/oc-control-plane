@@ -216,6 +216,8 @@ Run `go test -race ./internal/agent` to verify the AgentScope foundation against
 local provider fixtures. The tests require no model credentials.
 Run `go test -race ./test/postgres -run '^TestNativeToolkit'` to verify native
 Tool dispatch, current authorization, and evidence persistence with PostgreSQL.
+Relay job and session SQL uses the named queries in `internal/store/postgres/queries`.
+Run `make sqlc-check` to verify the generated bindings.
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) before submitting changes.
 
