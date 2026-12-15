@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -115,36 +116,38 @@ func (p *Database) AdvanceSlackReply(ctx context.Context, org, id, owner uuid.UU
 	})
 }
 
-const slackReplySnapshotQuery = `
-	SELECT e.execution_id, r.conversation_id, e.investigation_id,
-	       ` + snapshotExecutionStatus + `,
-	       CASE WHEN ` + activeSnapshotLease + ` THEN e.lease_token END,
-	       m.sequence, m.text,
-	       activity.tools,
-	       CASE WHEN e.status = 'needs_input' THEN jsonb_build_object('occurrenceId', e.pending_input -> 'occurrenceId') END, 0::bigint
-	  FROM slack_reply r
-	  JOIN slack_conversation s USING (org_id, conversation_id)
-	  JOIN conversation c USING (org_id, conversation_id)
-	  JOIN integration provider ON provider.org_id = s.org_id AND provider.integration_id = s.integration_id
-	  JOIN integration_installation installed ON installed.org_id = provider.org_id
-	       AND installed.integration_id = provider.integration_id AND installed.provider = 'slack'
-	  JOIN agent_execution e ON e.org_id = r.org_id AND e.conversation_id = r.conversation_id
-	       AND e.execution_id = r.execution_id
-	  LEFT JOIN conversation_message m ON m.org_id = e.org_id AND m.conversation_id = e.conversation_id
-	       AND m.sequence = e.reply_message_sequence AND m.role = 2 AND e.status = 'completed'` + snapshotTools + `
-	       WHERE r.org_id = e.org_id AND r.execution_id = e.execution_id` + snapshotToolLimit + `
-	 WHERE r.org_id = $1 AND r.reply_id = $2 AND r.lease_owner = $3 AND r.leased_until > clock_timestamp()
-	   AND c.source = 'slack' AND c.deleted_at IS NULL AND s.integration_id = $4 AND s.channel_id = $5 AND s.thread_ts = $6
-	   AND r.status = $7 AND NOT provider.disconnected AND provider.verification_status = 'verified'
-	   AND provider.verified_at IS NOT NULL`
-
 func (p *Database) SlackReplySnapshot(ctx context.Context, org uuid.UUID, reply slack.Reply) (execution.Snapshot, error) {
-	pool, err := p.poolAfterOrganizationValidation(org)
+	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+		return execution.Snapshot{}, err
+	}
+	row, err := p.queries.GetSlackReplyExecutionSnapshot(ctx, dbgen.GetSlackReplyExecutionSnapshotParams{
+		OrgID:             org,
+		ReplyID:           reply.ID,
+		ClaimToken:        reply.ClaimToken,
+		IntegrationID:     reply.Integration,
+		ChannelID:         reply.Channel,
+		ThreadTs:          reply.Thread,
+		DeliveringStatus:  SlackReplyDelivering,
+		InterruptedReason: interruptedToolRunReason,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return execution.Snapshot{}, slack.ErrReplyClaimLost
+	}
 	if err != nil {
 		return execution.Snapshot{}, err
 	}
-	return readExecutionSnapshot(pool.QueryRow(ctx, slackReplySnapshotQuery, org, reply.ID,
-		reply.ClaimToken, reply.Integration, reply.Channel, reply.Thread, SlackReplyDelivering), slack.ErrReplyClaimLost, true)
+	snapshot := execution.Snapshot{
+		ExecutionID:     row.ExecutionID,
+		ConversationID:  row.ConversationID,
+		InvestigationID: uuid.UUID(row.InvestigationID.Bytes),
+		Status:          execution.Status(row.Status),
+		LeaseToken:      row.LiveLeaseToken,
+	}
+	if err := readExecutionSnapshotReply(&snapshot, row.MessageSequence, row.MessageText, row.PendingInput, true); err != nil {
+		return execution.Snapshot{}, err
+	}
+	err = json.Unmarshal(row.Tools, &snapshot.Tools)
+	return snapshot, err
 }
 
 func (p *Database) RecordCollaborationWrite(
