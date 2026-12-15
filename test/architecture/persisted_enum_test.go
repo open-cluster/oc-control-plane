@@ -119,10 +119,6 @@ var (
 		int(investigation.StatusRunning), int(investigation.StatusConcluded),
 		int(investigation.StatusFailed), int(investigation.StatusCancelled),
 	}
-	changeKindValues = []int{
-		int(changes.ChangeBaseline), int(changes.ChangeCreated),
-		int(changes.ChangeModified), int(changes.ChangeDeleted),
-	}
 	conversationRoleValues = []int{
 		int(conversation.RoleUser), int(conversation.RoleAssistant),
 	}
@@ -144,7 +140,8 @@ var enumColumns = map[string]map[string][]int{
 	"FailDisconnectedSlackReplies":        {"status": slackReplyValues},
 	"relay_job.go": {"status": append(append([]int(nil), jobStatusValues...),
 		investigationStatusValues...)},
-	"relay_roster.go":             {"status": jobStatusValues},
+	"CountRelayRoster":            {"status": jobStatusValues},
+	"ListRelayFailures":           {"status": jobStatusValues},
 	"UpsertAlertEvent":            {"status": alertEventStatusValues},
 	"OpenIncident":                {"status": incidentStatusValues},
 	"RefreshIncident":             {"status": alertEventStatusValues},
@@ -164,7 +161,6 @@ var enumColumns = map[string]map[string][]int{
 			incidentStatusValues...),
 		"role": conversationRoleValues,
 	},
-	"relay_inventory.go": {"change_kind": changeKindValues},
 }
 
 var scannedColumns = []string{

@@ -7,9 +7,233 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const clearRelaySessionConflict = `-- name: ClearRelaySessionConflict :execrows
+UPDATE relay_registration
+SET session_conflict_at = NULL, session_conflict_hosts = 0
+WHERE registration_id = $1 AND org_id = $2
+  AND session_conflict_at IS NOT NULL
+`
+
+type ClearRelaySessionConflictParams struct {
+	RegistrationID uuid.UUID
+	OrgID          uuid.UUID
+}
+
+func (q *Queries) ClearRelaySessionConflict(ctx context.Context, arg ClearRelaySessionConflictParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearRelaySessionConflict, arg.RegistrationID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const consumeRelayBootstrapToken = `-- name: ConsumeRelayBootstrapToken :execrows
+UPDATE relay_bootstrap_token
+   SET consumed_at = now()
+ WHERE bootstrap_digest = $1
+   AND org_id = $2
+   AND consumed_at IS NULL
+   AND revoked_at IS NULL
+   AND expires_at > now()
+`
+
+type ConsumeRelayBootstrapTokenParams struct {
+	TokenDigest []byte
+	OrgID       uuid.UUID
+}
+
+func (q *Queries) ConsumeRelayBootstrapToken(ctx context.Context, arg ConsumeRelayBootstrapTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, consumeRelayBootstrapToken, arg.TokenDigest, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const countRelayRoster = `-- name: CountRelayRoster :one
+SELECT count(*) AS total,
+       count(*) FILTER (WHERE (registration.revoked_at IS NULL
+                                       AND registration.session_ended_at IS NULL
+                                       AND registration.last_seen_at IS NOT NULL
+                                       AND registration.last_seen_at > now() - $1::interval)) AS connected,
+       count(*) FILTER (WHERE NOT (registration.revoked_at IS NULL
+                                       AND registration.session_ended_at IS NULL
+                                       AND registration.last_seen_at IS NOT NULL
+                                       AND registration.last_seen_at > now() - $1::interval) AND registration.revoked_at IS NULL) AS disconnected,
+       count(*) FILTER (WHERE registration.revoked_at IS NOT NULL) AS revoked,
+       count(*) FILTER (WHERE registration.session_conflict_at IS NOT NULL) AS degraded,
+       (SELECT count(*) FROM relay_job job WHERE job.org_id = $2 AND job.status = 1)::bigint AS active_requests
+FROM relay_registration registration
+WHERE registration.org_id = $2
+`
+
+type CountRelayRosterParams struct {
+	LivenessWindow pgtype.Interval
+	OrgID          uuid.UUID
+}
+
+type CountRelayRosterRow struct {
+	Total          int64
+	Connected      int64
+	Disconnected   int64
+	Revoked        int64
+	Degraded       int64
+	ActiveRequests int64
+}
+
+func (q *Queries) CountRelayRoster(ctx context.Context, arg CountRelayRosterParams) (CountRelayRosterRow, error) {
+	row := q.db.QueryRow(ctx, countRelayRoster, arg.LivenessWindow, arg.OrgID)
+	var i CountRelayRosterRow
+	err := row.Scan(
+		&i.Total,
+		&i.Connected,
+		&i.Disconnected,
+		&i.Revoked,
+		&i.Degraded,
+		&i.ActiveRequests,
+	)
+	return i, err
+}
+
+const getRelayBootstrapRefusal = `-- name: GetRelayBootstrapRefusal :one
+SELECT org_id,
+       (consumed_at IS NOT NULL)::boolean AS consumed,
+       (revoked_at IS NOT NULL)::boolean AS revoked,
+       (expires_at <= now())::boolean AS expired
+  FROM relay_bootstrap_token
+ WHERE bootstrap_digest = $1
+`
+
+type GetRelayBootstrapRefusalRow struct {
+	OrgID    uuid.UUID
+	Consumed bool
+	Revoked  bool
+	Expired  bool
+}
+
+func (q *Queries) GetRelayBootstrapRefusal(ctx context.Context, tokenDigest []byte) (GetRelayBootstrapRefusalRow, error) {
+	row := q.db.QueryRow(ctx, getRelayBootstrapRefusal, tokenDigest)
+	var i GetRelayBootstrapRefusalRow
+	err := row.Scan(
+		&i.OrgID,
+		&i.Consumed,
+		&i.Revoked,
+		&i.Expired,
+	)
+	return i, err
+}
+
+const insertRelayRegistration = `-- name: InsertRelayRegistration :exec
+INSERT INTO relay_registration
+    (registration_id, org_id, credential_digest,
+     cluster_fingerprint, relay_version, protocol_version, capabilities)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+`
+
+type InsertRelayRegistrationParams struct {
+	RegistrationID     uuid.UUID
+	OrgID              uuid.UUID
+	CredentialDigest   []byte
+	ClusterFingerprint string
+	RelayVersion       string
+	ProtocolVersion    pgtype.Int8
+	Capabilities       []byte
+}
+
+func (q *Queries) InsertRelayRegistration(ctx context.Context, arg InsertRelayRegistrationParams) error {
+	_, err := q.db.Exec(ctx, insertRelayRegistration,
+		arg.RegistrationID,
+		arg.OrgID,
+		arg.CredentialDigest,
+		arg.ClusterFingerprint,
+		arg.RelayVersion,
+		arg.ProtocolVersion,
+		arg.Capabilities,
+	)
+	return err
+}
+
+const issueRelayBootstrapToken = `-- name: IssueRelayBootstrapToken :exec
+INSERT INTO relay_bootstrap_token (bootstrap_digest, org_id, expires_at)
+VALUES ($1, $2, $3)
+`
+
+type IssueRelayBootstrapTokenParams struct {
+	TokenDigest []byte
+	OrgID       uuid.UUID
+	ExpiresAt   time.Time
+}
+
+func (q *Queries) IssueRelayBootstrapToken(ctx context.Context, arg IssueRelayBootstrapTokenParams) error {
+	_, err := q.db.Exec(ctx, issueRelayBootstrapToken, arg.TokenDigest, arg.OrgID, arg.ExpiresAt)
+	return err
+}
+
+const listRelayFailures = `-- name: ListRelayFailures :many
+SELECT job_id, capability_id, capability_version, integration_id, status, terminal_at
+FROM relay_job
+WHERE org_id = $1 AND registration_id = $2 AND status IN (3, 4)
+  AND ($3::timestamptz IS NULL OR
+       (terminal_at, job_id) < ($3::timestamptz, $4::uuid))
+ORDER BY terminal_at DESC, job_id DESC
+LIMIT $5::bigint
+`
+
+type ListRelayFailuresParams struct {
+	OrgID          uuid.UUID
+	RegistrationID uuid.UUID
+	AfterAt        pgtype.Timestamptz
+	AfterID        pgtype.UUID
+	RowLimit       int64
+}
+
+type ListRelayFailuresRow struct {
+	JobID             uuid.UUID
+	CapabilityID      string
+	CapabilityVersion int32
+	IntegrationID     uuid.UUID
+	Status            int16
+	TerminalAt        pgtype.Timestamptz
+}
+
+func (q *Queries) ListRelayFailures(ctx context.Context, arg ListRelayFailuresParams) ([]ListRelayFailuresRow, error) {
+	rows, err := q.db.Query(ctx, listRelayFailures,
+		arg.OrgID,
+		arg.RegistrationID,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRelayFailuresRow
+	for rows.Next() {
+		var i ListRelayFailuresRow
+		if err := rows.Scan(
+			&i.JobID,
+			&i.CapabilityID,
+			&i.CapabilityVersion,
+			&i.IntegrationID,
+			&i.Status,
+			&i.TerminalAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const recordRelaySessionClosed = `-- name: RecordRelaySessionClosed :exec
 UPDATE relay_registration
@@ -27,6 +251,28 @@ type RecordRelaySessionClosedParams struct {
 func (q *Queries) RecordRelaySessionClosed(ctx context.Context, arg RecordRelaySessionClosedParams) error {
 	_, err := q.db.Exec(ctx, recordRelaySessionClosed, arg.OrgID, arg.RegistrationID, arg.SessionID)
 	return err
+}
+
+const recordRelaySessionConflict = `-- name: RecordRelaySessionConflict :execrows
+UPDATE relay_registration
+SET session_conflict_at = now(),
+    -- Preserve the high-water mark across later quieter sightings.
+    session_conflict_hosts = GREATEST(session_conflict_hosts, $1::bigint::integer)
+WHERE registration_id = $2 AND org_id = $3
+`
+
+type RecordRelaySessionConflictParams struct {
+	DistinctHosts  int64
+	RegistrationID uuid.UUID
+	OrgID          uuid.UUID
+}
+
+func (q *Queries) RecordRelaySessionConflict(ctx context.Context, arg RecordRelaySessionConflictParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordRelaySessionConflict, arg.DistinctHosts, arg.RegistrationID, arg.OrgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const recordRelaySessionHeard = `-- name: RecordRelaySessionHeard :exec
@@ -71,4 +317,66 @@ func (q *Queries) RecordRelaySessionOpened(ctx context.Context, arg RecordRelayS
 		arg.RegistrationID,
 	)
 	return err
+}
+
+const relayRegistrationExists = `-- name: RelayRegistrationExists :one
+SELECT true::boolean AS present
+FROM relay_registration
+WHERE registration_id = $1 AND org_id = $2
+`
+
+type RelayRegistrationExistsParams struct {
+	RegistrationID uuid.UUID
+	OrgID          uuid.UUID
+}
+
+func (q *Queries) RelayRegistrationExists(ctx context.Context, arg RelayRegistrationExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, relayRegistrationExists, arg.RegistrationID, arg.OrgID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
+}
+
+const relaySessionConflict = `-- name: RelaySessionConflict :one
+SELECT session_conflict_at, session_conflict_hosts
+FROM relay_registration
+WHERE registration_id = $1 AND org_id = $2
+`
+
+type RelaySessionConflictParams struct {
+	RegistrationID uuid.UUID
+	OrgID          uuid.UUID
+}
+
+type RelaySessionConflictRow struct {
+	SessionConflictAt    pgtype.Timestamptz
+	SessionConflictHosts int32
+}
+
+func (q *Queries) RelaySessionConflict(ctx context.Context, arg RelaySessionConflictParams) (RelaySessionConflictRow, error) {
+	row := q.db.QueryRow(ctx, relaySessionConflict, arg.RegistrationID, arg.OrgID)
+	var i RelaySessionConflictRow
+	err := row.Scan(&i.SessionConflictAt, &i.SessionConflictHosts)
+	return i, err
+}
+
+const verifyRelayRegistrationCredential = `-- name: VerifyRelayRegistrationCredential :one
+SELECT (credential_digest = $1)::boolean AS matches
+  FROM relay_registration
+ WHERE registration_id = $2
+   AND org_id    = $3
+   AND revoked_at IS NULL
+`
+
+type VerifyRelayRegistrationCredentialParams struct {
+	CredentialDigest []byte
+	RegistrationID   uuid.UUID
+	OrgID            uuid.UUID
+}
+
+func (q *Queries) VerifyRelayRegistrationCredential(ctx context.Context, arg VerifyRelayRegistrationCredentialParams) (bool, error) {
+	row := q.db.QueryRow(ctx, verifyRelayRegistrationCredential, arg.CredentialDigest, arg.RegistrationID, arg.OrgID)
+	var matches bool
+	err := row.Scan(&matches)
+	return matches, err
 }
