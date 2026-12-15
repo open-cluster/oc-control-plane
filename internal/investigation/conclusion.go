@@ -35,7 +35,7 @@ func ParseConclusion(raw []byte) (Conclusion, error) {
 	if conclusion.Status != SupportedExplanation && conclusion.Status != Inconclusive {
 		return Conclusion{}, errors.New("the Conclusion needs a valid assessment")
 	}
-	if !boundedText(conclusion.Summary, MaxSummaryLength) {
+	if !isValidRequiredText(conclusion.Summary, MaxSummaryLength) {
 		return Conclusion{}, errors.New("the Conclusion needs a bounded summary")
 	}
 	if utf8.RuneCountInString(conclusion.Impact.Summary) > MaxSummaryLength {
@@ -48,7 +48,7 @@ func ParseConclusion(raw []byte) (Conclusion, error) {
 		default:
 			return Conclusion{}, errors.New("each Finding needs a valid kind")
 		}
-		if !boundedText(finding.Statement, MaxSummaryLength) || utf8.RuneCountInString(finding.Mechanism) > MaxSummaryLength {
+		if !isValidRequiredText(finding.Statement, MaxSummaryLength) || utf8.RuneCountInString(finding.Mechanism) > MaxSummaryLength {
 			return Conclusion{}, errors.New("each Finding needs a bounded statement and mechanism")
 		}
 	}
@@ -59,7 +59,7 @@ func ParseConclusion(raw []byte) (Conclusion, error) {
 		default:
 			return Conclusion{}, errors.New("each hypothesis needs a valid status")
 		}
-		if !boundedText(hypothesis.Statement, MaxSummaryLength) || !boundedText(hypothesis.Test, MaxSummaryLength) {
+		if !isValidRequiredText(hypothesis.Statement, MaxSummaryLength) || !isValidRequiredText(hypothesis.Test, MaxSummaryLength) {
 			return Conclusion{}, errors.New("each hypothesis needs a bounded statement and test")
 		}
 	}
@@ -69,21 +69,21 @@ func ParseConclusion(raw []byte) (Conclusion, error) {
 	conclusion.Actions = append([]ActionProposal{}, conclusion.Actions...)
 	for _, action := range conclusion.Actions {
 		for _, text := range []string{action.Title, action.Rationale, action.Verification} {
-			if !boundedText(text, MaxActionTextLength) {
+			if !isValidRequiredText(text, MaxActionTextLength) {
 				return Conclusion{}, errors.New("each proposed action needs a bounded title, rationale and verification")
 			}
 		}
 	}
 	conclusion.Limitations = append([]Limitation{}, conclusion.Limitations...)
 	for _, limitation := range conclusion.Limitations {
-		if limitation.Type != "" || !boundedText(limitation.Statement, MaxSummaryLength) {
+		if limitation.Type != "" || !isValidRequiredText(limitation.Statement, MaxSummaryLength) {
 			return Conclusion{}, errors.New("each limitation needs a bounded statement without a type")
 		}
 	}
 	return conclusion, nil
 }
 
-func boundedText(text string, limit int) bool {
+func isValidRequiredText(text string, limit int) bool {
 	return strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= limit
 }
 

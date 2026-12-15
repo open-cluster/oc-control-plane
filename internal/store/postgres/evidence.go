@@ -5,55 +5,50 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
-const toolRunOwnerJoins = `
-	LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
-	LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
-	LEFT JOIN conversation source ON source.org_id = r.org_id
-		AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)`
+const webInvestigationSource = `NOT EXISTS (
+SELECT 1
+FROM LATERAL (VALUES (i.org_id, i.conclusion))
+    AS investigation_source(org_id, body)
+CROSS JOIN LATERAL (
+    SELECT direct.conversation_id FROM (VALUES (i.conversation_id)) AS direct(conversation_id)
+    UNION ALL
+    SELECT related.conversation_id
+    FROM jsonb_path_query(investigation_source.body, '$.**.investigationId') ref(value)
+    JOIN investigation related ON related.org_id = investigation_source.org_id
+      AND related.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+          THEN (ref.value #>> '{}')::uuid END
+    UNION ALL
+    SELECT coalesce(owner_execution.conversation_id, owner_investigation.conversation_id)
+    FROM jsonb_path_query(investigation_source.body, '$.**.toolRunId') ref(value)
+    JOIN investigation_tool_run cited_run ON cited_run.org_id = investigation_source.org_id
+      AND cited_run.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+          THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution owner_execution ON owner_execution.org_id = cited_run.org_id
+      AND owner_execution.execution_id = cited_run.execution_id
+    LEFT JOIN investigation owner_investigation ON owner_investigation.org_id = cited_run.org_id
+      AND owner_investigation.investigation_id = coalesce(cited_run.investigation_id, owner_execution.investigation_id)
+) cited
+JOIN conversation private ON private.org_id = investigation_source.org_id
+  AND private.conversation_id = cited.conversation_id
+WHERE private.source = 'slack'
+)`
 
-const citationUUID = `CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
-	THEN (ref.value #>> '{}')::uuid END`
-
-const citedInvestigations = `
-	FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
-	JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = ` + citationUUID
-
-const citedToolRunConversations = `
-	SELECT source.conversation_id
-	  FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
-	  JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = ` + citationUUID + toolRunOwnerJoins
-
-const privateInvestigationSources = `
-	SELECT 1 FROM conversation private
-	 WHERE private.org_id = i.org_id AND private.source = 'slack'
-	   AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
-	        SELECT cited.conversation_id
-	          FROM (SELECT i.org_id, i.conclusion AS body) doc
-	          CROSS JOIN LATERAL (
-	              SELECT i.conversation_id ` + citedInvestigations + `
-	              UNION ALL ` + citedToolRunConversations + `
-	          ) cited))`
-
-const webInvestigationSource = "NOT EXISTS (" + privateInvestigationSources + ")"
-
-func (p *Database) EvidenceMissing(ctx context.Context,
+func (p *Database) HasMissingVisibleToolRunEvidence(ctx context.Context,
 	organization, conversationID uuid.UUID,
 	refs []investigation.EvidenceRef) (bool, error) {
-	db, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return false, err
 	}
-	return evidenceMissing(ctx, db, organization, conversationID, refs, false)
+	return hasMissingVisibleToolRunEvidence(ctx, p.queries, organization, conversationID, refs, false)
 }
 
-func evidenceMissing(ctx context.Context, pool dbgen.DBTX, org, conversationID uuid.UUID,
+func hasMissingVisibleToolRunEvidence(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID,
 	refs []investigation.EvidenceRef, allowFailed bool,
 ) (bool, error) {
 	if len(refs) == 0 {
@@ -63,13 +58,13 @@ func evidenceMissing(ctx context.Context, pool dbgen.DBTX, org, conversationID u
 	for _, ref := range refs {
 		ids = append(ids, ref.ToolRunID)
 	}
-	return dbgen.New(pool).MissingVisibleToolRunEvidence(ctx, dbgen.MissingVisibleToolRunEvidenceParams{
+	return queries.HasMissingVisibleToolRunEvidence(ctx, dbgen.HasMissingVisibleToolRunEvidenceParams{
 		OrgID: org, ToolRunIds: ids, Succeeded: int16(investigation.RunSucceeded),
 		ConversationID: optionalUUID(conversationID), AllowFailed: allowFailed,
 	})
 }
 
-func resolveHistoricalEvidence(ctx context.Context, pool *pgxpool.Pool, org, conversationID uuid.UUID,
+func resolveHistoricalEvidence(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID,
 	refs []investigation.HistoricalEvidenceRef,
 ) (map[investigation.HistoricalEvidenceRef]uuid.UUID, error) {
 	runIDs := make([]uuid.UUID, 0, len(refs))
@@ -80,7 +75,7 @@ func resolveHistoricalEvidence(ctx context.Context, pool *pgxpool.Pool, org, con
 		investigationIDs = append(investigationIDs, ref.InvestigationID)
 		ordinals = append(ordinals, int64(ref.ToolRunOrdinal))
 	}
-	rows, err := dbgen.New(pool).ResolveHistoricalToolRunEvidence(ctx, dbgen.ResolveHistoricalToolRunEvidenceParams{
+	rows, err := queries.ResolveHistoricalToolRunEvidence(ctx, dbgen.ResolveHistoricalToolRunEvidenceParams{
 		OrgID:            org,
 		ToolRunIds:       runIDs,
 		InvestigationIds: investigationIDs,

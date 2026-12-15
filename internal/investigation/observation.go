@@ -13,7 +13,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 )
 
-func boundText(text string, limit int) string {
+func truncateText(text string, limit int) string {
 	runes := []rune(text)
 	if len(runes) <= limit {
 		return text
@@ -45,8 +45,8 @@ func RedactToolInput(run *ToolRun, credentials ...string) {
 	if run.Arguments != nil {
 		run.Arguments = redactToolValue(run.Arguments, replace).(map[string]any)
 	}
-	run.Tool = boundText(replace.Replace(run.Tool), 128)
-	run.Purpose = boundText(replace.Replace(run.Purpose), 512)
+	run.Tool = truncateText(replace.Replace(run.Tool), 128)
+	run.Purpose = truncateText(replace.Replace(run.Purpose), 512)
 }
 
 func redactToolValue(value any, replace *strings.Replacer) any {
@@ -99,8 +99,8 @@ type toolObservation struct {
 // PrepareToolObservation encodes the same sanitized result for retention and model input.
 func PrepareToolObservation(run *ToolRun, credentials ...string) {
 	replace := toolRedactor(credentials)
-	run.Summary = boundText(replace.Replace(run.Summary), 512)
-	run.Error = boundText(replace.Replace(run.Error), 1024)
+	run.Summary = truncateText(replace.Replace(run.Summary), 512)
+	run.Error = truncateText(replace.Replace(run.Error), 1024)
 	if len(credentials) > 0 {
 		run.Sources = append([]string(nil), run.Sources...)
 		for index, source := range run.Sources {

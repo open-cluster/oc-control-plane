@@ -73,11 +73,10 @@ type SlackMessageOutcome struct {
 func (p *Database) RecordSlackMessage(
 	ctx context.Context, organization uuid.UUID, said SlackMessage,
 ) (SlackMessageOutcome, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return SlackMessageOutcome{}, err
 	}
-	transaction, err := pool.Begin(ctx)
+	transaction, err := p.pool.Begin(ctx)
 	if err != nil {
 		return SlackMessageOutcome{}, fmt.Errorf("beginning a slack message: %w", err)
 	}
@@ -111,7 +110,7 @@ func (p *Database) RecordSlackMessage(
 		return SlackMessageOutcome{Duplicate: true}, nil
 	}
 	if !opened {
-		duplicate, err := queries.SlackMessageAlreadyRecorded(ctx, dbgen.SlackMessageAlreadyRecordedParams{
+		duplicate, err := queries.IsSlackMessageRecorded(ctx, dbgen.IsSlackMessageRecordedParams{
 			OrgID:             organization,
 			ConversationID:    conversationID,
 			ProviderMessageID: said.MessageID,
@@ -151,7 +150,7 @@ func (p *Database) RecordSlackMessage(
 }
 
 func (p *Database) SlackThreadBound(ctx context.Context, org, integration uuid.UUID, channel, thread string) (bool, error) {
-	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return false, err
 	}
 	_, err := slackThreadConversation(ctx, p.queries, org, integration, channel, thread)

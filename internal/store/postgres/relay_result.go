@@ -21,7 +21,7 @@ type StoredJobOutcome struct {
 func (p *Database) JobOutcome(
 	ctx context.Context, organization uuid.UUID, jobID uuid.UUID,
 ) (StoredJobOutcome, bool, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return StoredJobOutcome{}, false, err
 	}
 	row, err := p.queries.GetRelayJobOutcome(ctx, dbgen.GetRelayJobOutcomeParams{
@@ -82,7 +82,7 @@ func (p *Database) RecordResult(
 	fence JobFence,
 	outcome JobOutcome,
 ) (ResultRefusal, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return 0, err
 	}
 
@@ -108,7 +108,7 @@ func (p *Database) explainRefusedResult(
 	organization uuid.UUID,
 	fence JobFence,
 ) (ResultRefusal, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return 0, err
 	}
 

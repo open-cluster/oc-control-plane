@@ -62,8 +62,7 @@ func (p *Database) ListRelays(
 	if principal.Organization() != organization {
 		return RelayRoster{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return RelayRoster{}, err
 	}
 	ordering, known := relayOrderings[query.SortField]
@@ -144,7 +143,7 @@ func (p *Database) ListRelays(
 		relayConnectedExpression, strings.Join(where, "\n   AND "),
 		ordering.column, direction, direction, len(arguments))
 
-	rows, err := pool.Query(ctx, statement, arguments...)
+	rows, err := p.pool.Query(ctx, statement, arguments...)
 	if err != nil {
 		return RelayRoster{}, fmt.Errorf("listing relays: %w", err)
 	}
@@ -266,7 +265,7 @@ func (p *Database) CountRelays(
 	if principal.Organization() != organization {
 		return RelayCounts{}, ErrNotAMember
 	}
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return RelayCounts{}, err
 	}
 	row, err := p.queries.CountRelayRoster(ctx, dbgen.CountRelayRosterParams{
@@ -307,7 +306,7 @@ func (p *Database) RelayFailures(
 	if principal.Organization() != organization {
 		return RelayFailureList{}, ErrNotAMember
 	}
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return RelayFailureList{}, err
 	}
 	limit := pageLimit(page.Limit)

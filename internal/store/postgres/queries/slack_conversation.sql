@@ -15,7 +15,7 @@ VALUES (gen_random_uuid(), sqlc.arg(org_id), sqlc.arg(integration_id), sqlc.arg(
         encode(sqlc.arg(content_digest)::bytea, 'hex'), '')
 ON CONFLICT (integration_id, provider_identity, lifecycle_phase) DO NOTHING;
 
--- name: SlackMessageAlreadyRecorded :one
+-- name: IsSlackMessageRecorded :one
 SELECT EXISTS (
     SELECT 1 FROM conversation_message
     WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)

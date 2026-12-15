@@ -93,12 +93,11 @@ func (p *Database) admitChat(
 		return AgentExecution{}, errors.New("client message ID and text are required")
 	}
 
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return AgentExecution{}, err
 	}
 	var execution AgentExecution
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		var err error
 		execution, err = p.admitAgentChat(ctx, tx, principal, organization, conversationID, clientMessageID, input, replayOnly)
 		return err
@@ -203,7 +202,7 @@ func (p *Database) admitAgentChat(
 	}
 	input.Role = conversation.RoleUser
 	input.AuthorID = authorID
-	input.AuthorName = conversation.Bounded(principal.DisplayName(), conversation.MaxAuthorNameLength)
+	input.AuthorName = conversation.TruncateText(principal.DisplayName(), conversation.MaxAuthorNameLength)
 	message, err := insertConversationMessage(ctx, queries, organization, conversationID, input, window, &clientMessageID, "")
 	if err != nil {
 		return AgentExecution{}, err
@@ -290,12 +289,11 @@ func (p *Database) ClaimAgentExecution(
 	if leaseFor <= 0 {
 		return AgentExecution{}, errors.New("agent execution lease must be positive")
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return AgentExecution{}, err
 	}
 	var execution AgentExecution
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		owner, err := p.queries.WithTx(tx).AgentExecutionOwner(ctx, dbgen.AgentExecutionOwnerParams{
 			OrgID: organization, ExecutionID: id,
 		})
@@ -393,11 +391,10 @@ func (p *Database) withAgentLease(ctx context.Context, organization uuid.UUID, e
 	if execution.LeaseToken == uuid.Nil {
 		return ErrAgentLeaseLost
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		return p.useAgentLease(ctx, tx, organization, execution, action)
 	})
 }
@@ -486,11 +483,10 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			}
 		}
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		conversationID := execution.ConversationID
 		var err error
 		if conversationID != uuid.Nil {

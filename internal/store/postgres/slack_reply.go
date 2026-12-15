@@ -97,7 +97,7 @@ func (p *Database) AdvanceSlackReply(ctx context.Context, org, id, owner uuid.UU
 }
 
 func (p *Database) SlackReplySnapshot(ctx context.Context, org uuid.UUID, reply slack.Reply) (execution.Snapshot, error) {
-	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return execution.Snapshot{}, err
 	}
 	row, err := p.queries.GetSlackReplyExecutionSnapshot(ctx, dbgen.GetSlackReplyExecutionSnapshotParams{
@@ -195,11 +195,10 @@ func (p *Database) withSlackReplyClaim(
 	ctx context.Context, org uuid.UUID, id, owner uuid.UUID,
 	write func(*dbgen.Queries) error,
 ) error {
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}

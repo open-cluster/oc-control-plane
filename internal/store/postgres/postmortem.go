@@ -24,12 +24,11 @@ var _ postmortem.Store = (*Database)(nil)
 func (p *Database) GenerationInput(
 	ctx context.Context, organization uuid.UUID, incidentID uuid.UUID,
 ) (postmortem.GenerationInput, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return postmortem.GenerationInput{}, err
 	}
 	var input postmortem.GenerationInput
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{
+	err := pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
 	}, func(tx pgx.Tx) error {
@@ -202,7 +201,7 @@ func readPostmortemGenerationInput(
 }
 
 func (p *Database) Postmortem(ctx context.Context, organization, incidentID uuid.UUID) (postmortem.Postmortem, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return postmortem.Postmortem{}, err
 	}
 	return readWebPostmortem(ctx, p.queries, organization, incidentID, false)
@@ -226,12 +225,11 @@ func (p *Database) CreateDraft(
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return postmortem.Postmortem{}, err
 	}
 	var result postmortem.Postmortem
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		var err error
 		result, err = p.createPostmortemDraft(ctx, tx, principal, organization, draft, sourceIDs)
 		return err
@@ -249,10 +247,10 @@ func (p *Database) createPostmortemDraft(
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
-	if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
+	queries := p.queries.WithTx(tx)
+	if err := validatePostmortemDraft(ctx, queries, organization, draft, document); err != nil {
 		return postmortem.Postmortem{}, err
 	}
-	queries := p.queries.WithTx(tx)
 	if err := checkPostmortemTestimony(ctx, queries, organization, draft.IncidentID, sourceIDs); err != nil {
 		return postmortem.Postmortem{}, err
 	}
@@ -280,12 +278,11 @@ func (p *Database) ReplaceDraft(
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return postmortem.Postmortem{}, err
 	}
 	var result postmortem.Postmortem
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		var err error
 		result, err = p.replacePostmortemDraft(ctx, tx, principal, organization, currentStatus, draft, sourceIDs)
 		return err
@@ -313,7 +310,7 @@ func (p *Database) replacePostmortemDraft(
 	if err != nil {
 		return postmortem.Postmortem{}, err
 	}
-	if err := validatePostmortemDraft(ctx, tx, organization, draft, document); err != nil {
+	if err := validatePostmortemDraft(ctx, queries, organization, draft, document); err != nil {
 		return postmortem.Postmortem{}, err
 	}
 	if err := checkPostmortemTestimony(ctx, queries, organization, draft.IncidentID, sourceIDs); err != nil {
@@ -352,7 +349,7 @@ func checkPostmortemTestimony(ctx context.Context, queries *dbgen.Queries, organ
 }
 
 func validatePostmortemDraft(
-	ctx context.Context, tx pgx.Tx, organization uuid.UUID, draft postmortem.Postmortem, document []byte,
+	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID, draft postmortem.Postmortem, document []byte,
 ) error {
 	var cited, timeline []investigation.EvidenceRef
 	for _, statements := range [][]postmortem.CitedStatement{draft.RootCauses, draft.ContributingFactors} {
@@ -366,21 +363,21 @@ func validatePostmortemDraft(
 	for _, entry := range draft.Timeline {
 		timeline = append(timeline, entry.EvidenceRefs...)
 	}
-	missing, err := evidenceMissing(ctx, tx, organization, uuid.Nil, cited, false)
+	missing, err := hasMissingVisibleToolRunEvidence(ctx, queries, organization, uuid.Nil, cited, false)
 	if err != nil {
 		return err
 	}
 	if missing {
 		return postmortem.ErrDraftGeneration
 	}
-	missing, err = evidenceMissing(ctx, tx, organization, uuid.Nil, timeline, true)
+	missing, err = hasMissingVisibleToolRunEvidence(ctx, queries, organization, uuid.Nil, timeline, true)
 	if err != nil {
 		return err
 	}
 	if missing {
 		return postmortem.ErrDraftGeneration
 	}
-	private, err := dbgen.New(tx).PostmortemDocumentUsesPrivateSources(ctx, dbgen.PostmortemDocumentUsesPrivateSourcesParams{
+	private, err := queries.PostmortemDocumentUsesPrivateSources(ctx, dbgen.PostmortemDocumentUsesPrivateSourcesParams{
 		OrgID: organization, Document: document,
 	})
 	if err != nil {
@@ -399,12 +396,11 @@ func (p *Database) Correct(
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return postmortem.Postmortem{}, err
 	}
 	var result postmortem.Postmortem
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		current, err := readWebPostmortem(ctx, queries, organization, incidentID, true)
 		if err != nil {
@@ -427,7 +423,7 @@ func (p *Database) Correct(
 				refs = append(refs, action.EvidenceRefs...)
 			}
 		}
-		missing, err := evidenceMissing(ctx, tx, organization, uuid.Nil, refs, false)
+		missing, err := hasMissingVisibleToolRunEvidence(ctx, queries, organization, uuid.Nil, refs, false)
 		if err != nil {
 			return err
 		}
@@ -439,7 +435,7 @@ func (p *Database) Correct(
 			for _, entry := range *corrections.Timeline {
 				timelineRefs = append(timelineRefs, entry.EvidenceRefs...)
 			}
-			missing, err := evidenceMissing(ctx, tx, organization, uuid.Nil, timelineRefs, true)
+			missing, err := hasMissingVisibleToolRunEvidence(ctx, queries, organization, uuid.Nil, timelineRefs, true)
 			if err != nil {
 				return err
 			}
@@ -482,12 +478,11 @@ func (p *Database) Review(
 	if principal.Organization() != organization {
 		return postmortem.Postmortem{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return postmortem.Postmortem{}, err
 	}
 	var result postmortem.Postmortem
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		reviewed, err := decodePostmortem(queries.ReviewWebPostmortem(ctx, dbgen.ReviewWebPostmortemParams{
 			IncidentID:     incidentID,

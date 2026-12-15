@@ -19,7 +19,7 @@ import (
 )
 
 func (p *Database) ChatExecutionSnapshot(ctx context.Context, viewer authz.Principal, org, conversationID, executionID uuid.UUID) (execution.Snapshot, error) {
-	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return execution.Snapshot{}, err
 	}
 	if viewer.Organization() != org {
@@ -61,7 +61,7 @@ func readChatExecutionSnapshot(ctx context.Context, queries *dbgen.Queries, view
 }
 
 func (p *Database) InvestigationExecutionSnapshot(ctx context.Context, org, id uuid.UUID) (execution.Snapshot, error) {
-	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return execution.Snapshot{}, err
 	}
 	row, err := p.queries.GetInvestigationExecutionSnapshot(ctx, dbgen.GetInvestigationExecutionSnapshotParams{
@@ -110,11 +110,10 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 	if principal.Organization() != org || !principal.HavePermission(authz.ConversationWrite) {
 		return snapshot, authz.ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return snapshot, err
 	}
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		if _, err := queries.LockWebConversation(ctx, dbgen.LockWebConversationParams{
 			OrgID: org, ConversationID: conversationID,

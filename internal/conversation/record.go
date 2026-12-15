@@ -110,7 +110,8 @@ type AcceptedMessage struct {
 	Status      execution.Status
 }
 
-func boundedRunes(text string, limit int) string {
+// TruncateText keeps at most limit Unicode code points.
+func TruncateText(text string, limit int) string {
 	runes := []rune(text)
 	if len(runes) <= limit {
 		return text
@@ -152,5 +153,3 @@ type Store interface {
 	AnswerChatInput(ctx context.Context, who authz.Principal, org, chat, id, occurrence uuid.UUID, answer tool.AskUserMetadata) error
 	CancelChatExecution(ctx context.Context, who authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
 }
-
-func Bounded(text string, limit int) string { return boundedRunes(text, limit) }

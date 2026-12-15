@@ -184,7 +184,7 @@ func subjectOf(trigger Trigger) string {
 	if title == "" {
 		return "an unnamed incident"
 	}
-	return conversation.Bounded(title, maxSubjectLength)
+	return conversation.TruncateText(title, maxSubjectLength)
 }
 
 type window struct {

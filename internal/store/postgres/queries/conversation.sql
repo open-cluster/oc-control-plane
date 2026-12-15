@@ -227,3 +227,49 @@ UPDATE conversation_message SET steering_applied = true
 WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
   AND steering_execution_id = sqlc.arg(execution_id)
   AND sequence = ANY(sqlc.arg(sequences)::bigint[]) AND NOT steering_applied;
+
+-- name: ListWebConversationMessages :many
+SELECT m.sequence, m.role, m.author_id, m.author_name, m.text, m.source_reference,
+       m.created_at, m.window_from, m.window_until,
+       coalesce(m.steering_execution_id, e.execution_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS execution_id,
+       (CASE WHEN m.steering_execution_id IS NULL THEN ''
+             WHEN m.steering_applied THEN 'applied'
+             WHEN e.status IN ('queued', 'running', 'needs_input') THEN 'accepted'
+             ELSE 'unapplied' END)::text AS steering_status
+FROM conversation_message m
+JOIN conversation c USING (org_id, conversation_id)
+LEFT JOIN investigation i ON i.org_id = m.org_id AND i.investigation_id = m.investigation_id
+LEFT JOIN agent_execution e ON e.org_id = m.org_id AND e.conversation_id = m.conversation_id
+  AND ((m.steering_execution_id IS NULL AND e.message_sequence = m.sequence AND m.role = 1)
+       OR e.execution_id = m.steering_execution_id)
+WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id)
+  AND c.source = 'web' AND c.deleted_at IS NULL AND m.sequence > sqlc.arg(after_sequence)::bigint
+  AND (m.investigation_id IS NULL OR NOT EXISTS (
+      SELECT 1
+      FROM LATERAL (VALUES (i.org_id, i.conclusion))
+          AS investigation_source(org_id, body)
+      CROSS JOIN LATERAL (
+          SELECT direct.conversation_id FROM (VALUES (i.conversation_id)) AS direct(conversation_id)
+          UNION ALL
+          SELECT related.conversation_id
+          FROM jsonb_path_query(investigation_source.body, '$.**.investigationId') ref(value)
+          JOIN investigation related ON related.org_id = investigation_source.org_id
+            AND related.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+                THEN (ref.value #>> '{}')::uuid END
+          UNION ALL
+          SELECT coalesce(owner_execution.conversation_id, owner_investigation.conversation_id)
+          FROM jsonb_path_query(investigation_source.body, '$.**.toolRunId') ref(value)
+          JOIN investigation_tool_run cited_run ON cited_run.org_id = investigation_source.org_id
+            AND cited_run.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+                THEN (ref.value #>> '{}')::uuid END
+          LEFT JOIN agent_execution owner_execution ON owner_execution.org_id = cited_run.org_id
+            AND owner_execution.execution_id = cited_run.execution_id
+          LEFT JOIN investigation owner_investigation ON owner_investigation.org_id = cited_run.org_id
+            AND owner_investigation.investigation_id = coalesce(cited_run.investigation_id, owner_execution.investigation_id)
+      ) cited
+      JOIN conversation private ON private.org_id = investigation_source.org_id
+        AND private.conversation_id = cited.conversation_id
+      WHERE private.source = 'slack'
+  ))
+ORDER BY m.sequence
+LIMIT sqlc.arg(row_limit)::integer;

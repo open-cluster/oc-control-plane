@@ -69,12 +69,11 @@ func (p *Database) CreateIntegration(
 	if principal.Organization() != organization {
 		return integrations.Integration{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return integrations.Integration{}, err
 	}
 	var result integrations.Integration
-	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		configuration, err := json.Marshal(orEmptyConfiguration(request.Configuration))
 		if err != nil {
@@ -145,7 +144,7 @@ func (p *Database) IntegrationByID(ctx context.Context, id uuid.UUID) (integrati
 func (p *Database) Integration(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
 ) (integrations.Integration, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return integrations.Integration{}, err
 	}
 	row, err := p.queries.IntegrationByOrganization(ctx, dbgen.IntegrationByOrganizationParams{
@@ -168,8 +167,7 @@ func (p *Database) QueryIntegrations(
 	if principal.Organization() != organization {
 		return integrations.List{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return integrations.List{}, err
 	}
 	sortField := query.Sort
@@ -220,7 +218,7 @@ func (p *Database) QueryIntegrations(
 		direction = "DESC"
 	}
 
-	rows, err := pool.Query(ctx, fmt.Sprintf(`
+	rows, err := p.pool.Query(ctx, fmt.Sprintf(`
 		SELECT %s
 		  FROM integration
 		 WHERE %s
@@ -259,12 +257,11 @@ func (p *Database) UpdateIntegration(
 	if principal.Organization() != organization {
 		return integrations.Integration{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return integrations.Integration{}, err
 	}
 	var result integrations.Integration
-	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		integration, err := lockIntegration(ctx, queries, organization, id)
 		if err != nil {
@@ -311,11 +308,10 @@ func (p *Database) DisconnectIntegration(
 	if principal.Organization() != organization {
 		return ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		params := dbgen.LockIntegrationForDisconnectParams{OrgID: organization, IntegrationID: id}
 		disconnected, err := queries.LockIntegrationForDisconnect(ctx, params)
@@ -354,11 +350,10 @@ func (p *Database) RotateIntegrationWebhookSecret(
 	if principal.Organization() != organization {
 		return ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		changed, err := queries.RotateIntegrationWebhookSecret(ctx, dbgen.RotateIntegrationWebhookSecretParams{
 			OrgID: organization, IntegrationID: id, WebhookSecretDigest: digest,
@@ -383,12 +378,11 @@ func (p *Database) ReplaceIntegrationCredential(
 	if principal.Organization() != organization {
 		return integrations.Integration{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return integrations.Integration{}, err
 	}
 	var result integrations.Integration
-	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		var configuration []byte
 		var err error
@@ -443,12 +437,11 @@ func (p *Database) RecordIntegrationVerification(
 	if principal.Organization() != organization {
 		return integrations.Integration{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return integrations.Integration{}, err
 	}
 	var result integrations.Integration
-	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		if err := checkExpectedIntegration(ctx, queries, organization, expectedIntegration); err != nil {
 			return err
@@ -481,7 +474,7 @@ func (p *Database) IntegrationRelayStatus(
 	if relayID == uuid.Nil {
 		return integrations.RelayStatus{}, nil
 	}
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return integrations.RelayStatus{}, err
 	}
 	row, err := p.queries.IntegrationRelayStatus(ctx, dbgen.IntegrationRelayStatusParams{
@@ -529,7 +522,7 @@ func decodeCapabilityNames(raw []byte) ([]string, error) {
 func (p *Database) LastAcceptedDelivery(
 	ctx context.Context, organization uuid.UUID, id uuid.UUID,
 ) (time.Time, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return time.Time{}, err
 	}
 	last, err := p.queries.LastAcceptedDelivery(ctx, dbgen.LastAcceptedDeliveryParams{

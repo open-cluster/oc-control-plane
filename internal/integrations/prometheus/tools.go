@@ -147,10 +147,10 @@ func queryTool() integrations.Tool {
 				count += len(one.Samples)
 			}
 			summary := fmt.Sprintf("Prometheus %s %q: %d series, %d samples; %s to %s; incomplete=%t",
-				mode, boundedText(query, 120), len(normalized), count, from.Format(time.RFC3339), until.Format(time.RFC3339), limited)
+				mode, truncateDisplayText(query, 120), len(normalized), count, from.Format(time.RFC3339), until.Format(time.RFC3339), limited)
 			if len(normalized) > 0 && len(normalized[0].Samples) > 0 {
 				last := normalized[0].Samples[len(normalized[0].Samples)-1]
-				summary += fmt.Sprintf("; retained %s=%s at %s", boundedText(normalized[0].Labels.String(), 80), last.Value, last.Timestamp.Format(time.RFC3339))
+				summary += fmt.Sprintf("; retained %s=%s at %s", truncateDisplayText(normalized[0].Labels.String(), 80), last.Value, last.Timestamp.Format(time.RFC3339))
 			}
 			return integrations.ToolResult{
 				Content:     content,
@@ -362,12 +362,12 @@ func annotations(values []string, credential string) []string {
 		if credential != "" {
 			value = strings.ReplaceAll(value, credential, "[redacted]")
 		}
-		bounded = append(bounded, boundedText(value, 256))
+		bounded = append(bounded, truncateDisplayText(value, 256))
 	}
 	return bounded
 }
 
-func boundedText(value string, limit int) string {
+func truncateDisplayText(value string, limit int) string {
 	runes := []rune(value)
 	if len(runes) > limit {
 		return string(runes[:limit]) + "…"

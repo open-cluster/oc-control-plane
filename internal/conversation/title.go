@@ -53,5 +53,5 @@ func CleanAutomaticTitle(text string) string {
 		}
 	}, text)
 	text = strings.Trim(strings.Join(strings.Fields(text), " "), " \"'`#*_")
-	return strings.TrimSpace(boundedRunes(text, 72))
+	return strings.TrimSpace(TruncateText(text, 72))
 }

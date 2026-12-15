@@ -6,9 +6,9 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
-	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 func (p *Database) ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (conversation.MessagePage, error) {
@@ -27,48 +27,31 @@ func (p *Database) ConversationMessages(ctx context.Context, org, id uuid.UUID, 
 			return conversation.MessagePage{}, conversation.ErrBadCursor
 		}
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
-		return conversation.MessagePage{}, err
-	}
 	limit = pageLimit(limit)
-	rows, err := pool.Query(ctx, `
-		SELECT m.sequence, m.role, m.author_id, m.author_name, m.text, m.source_reference,
-		       m.created_at, m.window_from, m.window_until, coalesce(m.steering_execution_id, e.execution_id),
-		       CASE WHEN m.steering_execution_id IS NULL THEN ''
-		            WHEN m.steering_applied THEN 'applied'
-		            WHEN e.status IN ('queued', 'running', 'needs_input') THEN 'accepted'
-		            ELSE 'unapplied' END
-		  FROM conversation_message m
-		  JOIN conversation c USING (org_id, conversation_id)
-		  LEFT JOIN investigation i ON i.org_id = m.org_id AND i.investigation_id = m.investigation_id
-		  LEFT JOIN agent_execution e ON e.org_id = m.org_id AND e.conversation_id = m.conversation_id
-		    AND ((m.steering_execution_id IS NULL AND e.message_sequence = m.sequence AND m.role = 1)
-		         OR e.execution_id = m.steering_execution_id)
-		 WHERE m.org_id = $1 AND m.conversation_id = $2
-		   AND c.source = 'web' AND c.deleted_at IS NULL AND m.sequence > $3
-		   AND (m.investigation_id IS NULL OR `+webInvestigationSource+`)
-		 ORDER BY m.sequence LIMIT $4`, org, id, after, limit+1)
+	rows, err := p.queries.ListWebConversationMessages(ctx, dbgen.ListWebConversationMessagesParams{
+		OrgID:          org,
+		ConversationID: id,
+		AfterSequence:  after,
+		RowLimit:       int32(limit + 1),
+	})
 	if err != nil {
 		return conversation.MessagePage{}, fmt.Errorf("reading a Conversation's Messages: %w", err)
 	}
-	defer rows.Close()
-	page := conversation.MessagePage{Messages: make([]conversation.Message, 0, limit+1)}
-	for rows.Next() {
-		var row dbgen.AcceptedConversationMessageRow
-		var execution uuid.NullUUID
-		var steeringStatus string
-		if err := rows.Scan(&row.Sequence, &row.Role, &row.AuthorID, &row.AuthorName, &row.Text,
-			&row.SourceReference, &row.CreatedAt, &row.WindowFrom, &row.WindowUntil, &execution, &steeringStatus); err != nil {
-			return conversation.MessagePage{}, fmt.Errorf("scanning a Message: %w", err)
-		}
-		message := conversationMessageFromRow(row)
-		message.ExecutionID = execution.UUID
-		message.SteeringStatus = steeringStatus
-		page.Messages = append(page.Messages, message)
-	}
-	if err := rows.Err(); err != nil {
-		return conversation.MessagePage{}, err
+	page := conversation.MessagePage{Messages: make([]conversation.Message, 0, len(rows))}
+	for _, row := range rows {
+		page.Messages = append(page.Messages, conversation.Message{
+			Sequence:        row.Sequence,
+			Role:            conversation.Role(row.Role),
+			AuthorID:        row.AuthorID,
+			AuthorName:      row.AuthorName,
+			Text:            row.Text,
+			SourceReference: row.SourceReference,
+			CreatedAt:       row.CreatedAt,
+			WindowFrom:      row.WindowFrom,
+			WindowUntil:     row.WindowUntil,
+			ExecutionID:     row.ExecutionID,
+			SteeringStatus:  row.SteeringStatus,
+		})
 	}
 	if len(page.Messages) > limit {
 		page.Messages = page.Messages[:limit]
