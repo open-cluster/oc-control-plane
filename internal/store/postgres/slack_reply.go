@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
@@ -35,67 +36,44 @@ func queueSlackChat(ctx context.Context, queries *dbgen.Queries, org, conversati
 func (p *Database) ClaimSlackReplies(
 	ctx context.Context, limit int, lease time.Duration,
 ) ([]slack.Reply, error) {
-	rows, err := p.pool.Query(ctx, `
-		WITH claimed AS (
-			UPDATE slack_reply
-			   SET status       = $1,
-			       lease_owner  = gen_random_uuid(),
-			       leased_until = now() + $2::interval,
-			       updated_at   = now()
-			 WHERE status IN ($3, $1) AND (org_id, reply_id) IN (
-			       SELECT org_id, reply_id
-			         FROM slack_reply
-			        WHERE status IN ($3, $1)
-			          AND next_attempt_at <= now()
-			          AND EXISTS (SELECT 1 FROM slack_conversation conversation JOIN integration
-			                       ON integration.org_id = conversation.org_id
-			                      AND integration.integration_id = conversation.integration_id
-			                      WHERE conversation.org_id = slack_reply.org_id
-			                        AND conversation.conversation_id = slack_reply.conversation_id
-			                        AND NOT integration.disconnected AND integration.verification_status = 'verified'
-			                        AND integration.verified_at IS NOT NULL
-			                        AND EXISTS (SELECT 1 FROM integration_installation installed
-			                            WHERE installed.org_id = integration.org_id
-			                              AND installed.integration_id = integration.integration_id
-			                              AND installed.provider = 'slack'))
-			          AND (leased_until IS NULL OR leased_until < now())
-			        ORDER BY next_attempt_at, reply_id
-			        LIMIT $4
-			          FOR UPDATE SKIP LOCKED)
-			RETURNING reply_id, org_id, conversation_id,
-			          stream_ts, attempts, lease_owner, leased_until, delivered_digest, posting_started
-		)
-		SELECT c.reply_id, c.org_id, s.integration_id,
-		       s.channel_id, s.thread_ts, c.stream_ts,
-		       c.attempts, c.lease_owner, c.leased_until, c.delivered_digest, c.posting_started
-		FROM claimed c JOIN slack_conversation s
-		  ON s.org_id = c.org_id AND s.conversation_id = c.conversation_id`,
-		SlackReplyDelivering, lease.String(), SlackReplyPending, limit)
+	rows, err := p.queries.ClaimSlackReplies(ctx, dbgen.ClaimSlackRepliesParams{
+		DeliveringStatus: SlackReplyDelivering,
+		LeaseDuration:    lease.String(),
+		PendingStatus:    SlackReplyPending,
+		BatchSize:        int64(limit),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("claiming slack replies: %w", err)
 	}
-	defer rows.Close()
-	var claimed []slack.Reply
-	for rows.Next() {
-		var one slack.Reply
-		if err := rows.Scan(&one.ID, &one.Organization, &one.Integration,
-			&one.Channel, &one.Thread, &one.MessageTS,
-			&one.Attempts, &one.ClaimToken, &one.LeaseExpiresAt, &one.DeliveredDigest, &one.PostingStarted); err != nil {
-			return nil, fmt.Errorf("scanning a slack reply: %w", err)
-		}
-		claimed = append(claimed, one)
+	if len(rows) == 0 {
+		return nil, nil
 	}
-	if err = rows.Err(); err != nil {
-		return nil, fmt.Errorf("claiming slack replies: %w", err)
+	claimed := make([]slack.Reply, 0, len(rows))
+	for _, row := range rows {
+		if !row.LeaseOwner.Valid || !row.LeasedUntil.Valid || row.LeasedUntil.InfinityModifier != pgtype.Finite {
+			return nil, errors.New("claiming slack replies: invalid lease")
+		}
+		claimed = append(claimed, slack.Reply{
+			ID:              row.ReplyID,
+			Organization:    row.OrgID,
+			Integration:     row.IntegrationID,
+			Channel:         row.ChannelID,
+			Thread:          row.ThreadTs,
+			MessageTS:       row.StreamTs,
+			Attempts:        int(row.Attempts),
+			ClaimToken:      uuid.UUID(row.LeaseOwner.Bytes),
+			LeaseExpiresAt:  row.LeasedUntil.Time,
+			DeliveredDigest: row.DeliveredDigest,
+			PostingStarted:  row.PostingStarted,
+		})
 	}
 	return claimed, nil
 }
 
 func (p *Database) BeginSlackReplyPost(ctx context.Context, org, id, owner uuid.UUID) error {
-	return p.withSlackReplyClaim(ctx, org, id, owner, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE slack_reply SET posting_started = true, updated_at = now()
-			WHERE org_id = $1 AND reply_id = $2 AND stream_ts = '' AND NOT posting_started`, org, id)
-		if err == nil && tag.RowsAffected() != 1 {
+	return p.withSlackReplyClaim(ctx, org, id, owner, func(queries *dbgen.Queries) error {
+		count, err := queries.BeginSlackReplyPost(ctx, dbgen.BeginSlackReplyPostParams{OrgID: org, ReplyID: id})
+		if err == nil && count != 1 {
 			return slack.ErrReplyClaimLost
 		}
 		return err
@@ -103,12 +81,14 @@ func (p *Database) BeginSlackReplyPost(ctx context.Context, org, id, owner uuid.
 }
 
 func (p *Database) AdvanceSlackReply(ctx context.Context, org, id, owner uuid.UUID, messageTS string, digest []byte) error {
-	return p.withSlackReplyClaim(ctx, org, id, owner, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE slack_reply SET stream_ts = $3, delivered_digest = $4,
-			posting_started = false, attempts = 0, note = '', updated_at = now()
-			WHERE org_id = $1 AND reply_id = $2 AND $3 <> ''
-			  AND (stream_ts = $3 OR (stream_ts = '' AND posting_started))`, org, id, messageTS, digest)
-		if err == nil && tag.RowsAffected() != 1 {
+	return p.withSlackReplyClaim(ctx, org, id, owner, func(queries *dbgen.Queries) error {
+		count, err := queries.AdvanceSlackReply(ctx, dbgen.AdvanceSlackReplyParams{
+			OrgID:           org,
+			ReplyID:         id,
+			MessageTs:       messageTS,
+			DeliveredDigest: digest,
+		})
+		if err == nil && count != 1 {
 			return slack.ErrReplyClaimLost
 		}
 		return err
@@ -164,12 +144,11 @@ func (p *Database) RecordCollaborationWrite(
 func (p *Database) CompleteSlackReply(
 	ctx context.Context, org, id, owner uuid.UUID,
 ) error {
-	return p.withSlackReplyClaim(ctx, org, id, owner, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE slack_reply
-			SET status = $3, leased_until = NULL, lease_owner = NULL, updated_at = now()
-			WHERE org_id = $1 AND reply_id = $2 AND stream_ts <> '' AND delivered_digest IS NOT NULL`,
-			org, id, SlackReplyDelivered)
-		if err == nil && tag.RowsAffected() != 1 {
+	return p.withSlackReplyClaim(ctx, org, id, owner, func(queries *dbgen.Queries) error {
+		count, err := queries.CompleteSlackReply(ctx, dbgen.CompleteSlackReplyParams{
+			OrgID: org, ReplyID: id, DeliveredStatus: SlackReplyDelivered,
+		})
+		if err == nil && count != 1 {
 			return slack.ErrReplyClaimLost
 		}
 		return err
@@ -180,23 +159,18 @@ func (p *Database) RetrySlackReply(
 	ctx context.Context, org, id, owner uuid.UUID,
 	at time.Time, note string, giveUp bool,
 ) error {
-	return p.withSlackReplyClaim(ctx, org, id, owner, func(tx pgx.Tx) error {
-		status := SlackReplyPending
+	return p.withSlackReplyClaim(ctx, org, id, owner, func(queries *dbgen.Queries) error {
+		status := int16(SlackReplyPending)
 		if giveUp {
 			status = SlackReplyFailed
 		}
-		if _, err := tx.Exec(ctx, `
-		UPDATE slack_reply
-		   SET status          = $3,
-		       attempts        = attempts + 1,
-                   posting_started = false,
-		       next_attempt_at = $4,
-		       note            = $5,
-		       leased_until    = NULL,
-		       lease_owner     = NULL,
-		       updated_at      = now()
-	 WHERE org_id = $1 AND reply_id = $2`,
-			org, id, status, at.UTC(), note); err != nil {
+		if err := queries.RetrySlackReply(ctx, dbgen.RetrySlackReplyParams{
+			OrgID:         org,
+			ReplyID:       id,
+			Status:        status,
+			NextAttemptAt: at.UTC(),
+			Note:          note,
+		}); err != nil {
 			return fmt.Errorf("rescheduling a slack reply: %w", err)
 		}
 		return nil
@@ -204,17 +178,19 @@ func (p *Database) RetrySlackReply(
 }
 
 func (p *Database) ReleaseSlackReply(ctx context.Context, org uuid.UUID, id, owner uuid.UUID, at time.Time) error {
-	return p.withSlackReplyClaim(ctx, org, id, owner, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE slack_reply SET status = $3, lease_owner = NULL,
-			leased_until = NULL, next_attempt_at = $4, updated_at = now()
-			WHERE org_id = $1 AND reply_id = $2`, org, id, SlackReplyPending, at.UTC())
-		return err
+	return p.withSlackReplyClaim(ctx, org, id, owner, func(queries *dbgen.Queries) error {
+		return queries.ReleaseSlackReply(ctx, dbgen.ReleaseSlackReplyParams{
+			OrgID:         org,
+			ReplyID:       id,
+			PendingStatus: SlackReplyPending,
+			NextAttemptAt: at.UTC(),
+		})
 	})
 }
 
 func (p *Database) withSlackReplyClaim(
 	ctx context.Context, org uuid.UUID, id, owner uuid.UUID,
-	write func(pgx.Tx) error,
+	write func(*dbgen.Queries) error,
 ) error {
 	pool, err := p.poolAfterOrganizationValidation(org)
 	if err != nil {
@@ -225,9 +201,8 @@ func (p *Database) withSlackReplyClaim(
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var locked uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT reply_id FROM slack_reply
-		WHERE org_id = $1 AND reply_id = $2 FOR UPDATE`, org, id).Scan(&locked)
+	queries := p.queries.WithTx(tx)
+	_, err = queries.LockSlackReply(ctx, dbgen.LockSlackReplyParams{OrgID: org, ReplyID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return slack.ErrReplyClaimLost
 	}
@@ -235,16 +210,19 @@ func (p *Database) withSlackReplyClaim(
 		return fmt.Errorf("locking a slack reply: %w", err)
 	}
 	// Check expiry after locking because the wait may outlive the claim.
-	var owned bool
-	if err = tx.QueryRow(ctx, `SELECT COALESCE(status = $4 AND lease_owner = $3
-		AND leased_until > clock_timestamp(), false) FROM slack_reply
-		WHERE org_id = $1 AND reply_id = $2`, org, id, owner, SlackReplyDelivering).Scan(&owned); err != nil {
+	owned, err := queries.SlackReplyClaimIsCurrent(ctx, dbgen.SlackReplyClaimIsCurrentParams{
+		OrgID:            org,
+		ReplyID:          id,
+		LeaseOwner:       owner,
+		DeliveringStatus: SlackReplyDelivering,
+	})
+	if err != nil {
 		return err
 	}
 	if !owned {
 		return slack.ErrReplyClaimLost
 	}
-	if err = write(tx); err != nil {
+	if err = write(queries); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
