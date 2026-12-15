@@ -49,3 +49,16 @@ UPDATE relay_job job
   FROM investigation_tool_run run
  WHERE job.org_id = sqlc.arg(org_id)::uuid AND run.org_id = job.org_id AND run.tool_run_id = job.tool_run_id
    AND run.execution_id = sqlc.arg(execution_id)::uuid AND job.status IN (sqlc.arg(pending_status)::smallint, sqlc.arg(leased_status)::smallint);
+-- name: AgentConclusionEvidenceMissing :one
+SELECT EXISTS (
+    SELECT 1
+    FROM ROWS FROM (
+        unnest(sqlc.arg(tool_run_ids)::uuid[]), unnest(sqlc.arg(success_required)::boolean[])
+    ) AS ref(tool_run_id, require_success)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM investigation_tool_run r
+        WHERE r.org_id = sqlc.arg(org_id) AND r.tool_run_id = ref.tool_run_id
+          AND r.execution_id = sqlc.arg(execution_id)::uuid
+          AND r.outcome IS NOT NULL AND (NOT ref.require_success OR r.outcome = sqlc.arg(success_outcome)::smallint)
+    )
+);

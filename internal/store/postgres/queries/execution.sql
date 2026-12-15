@@ -65,3 +65,67 @@ RETURNING execution_id, status;
 -- name: QueueSlackReply :exec
 INSERT INTO slack_reply (org_id, reply_id, execution_id, conversation_id, updated_at)
 VALUES (sqlc.arg(org_id), sqlc.arg(reply_id), sqlc.arg(reply_id), sqlc.arg(conversation_id), now());
+-- name: AcceptedChatExecution :one
+SELECT e.execution_id, e.conversation_id, e.investigation_id,
+       coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
+       e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
+       e.pending_input,
+       m.author_id = sqlc.arg(author_id) AND m.text = sqlc.arg(message_text)
+       AND m.window_from = coalesce(sqlc.narg(window_from)::timestamptz, m.created_at - sqlc.arg(window_lead)::text::interval)
+       AND m.window_until = coalesce(sqlc.narg(window_until)::timestamptz, m.created_at) AS identical
+FROM conversation_message m
+JOIN agent_execution e USING (org_id, conversation_id)
+WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id)
+  AND m.client_message_id = sqlc.arg(client_message_id)::uuid
+  AND e.message_sequence = m.sequence;
+
+-- name: NextAgentExecutionCandidate :one
+WITH chat AS MATERIALIZED (
+    SELECT e.org_id, e.execution_id, e.created_at
+    FROM agent_execution e
+    JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
+    WHERE c.deleted_at IS NULL AND e.status IN ('queued', 'running')
+      AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
+      AND NOT EXISTS (
+          SELECT 1 FROM agent_execution head
+          WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
+            AND head.message_sequence < e.message_sequence AND head.status IN ('queued', 'running', 'needs_input')
+      )
+    ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF c SKIP LOCKED
+), investigation_work AS MATERIALIZED (
+    SELECT e.org_id, e.execution_id, e.created_at
+    FROM agent_execution e
+    JOIN investigation i ON i.org_id = e.org_id AND i.investigation_id = e.investigation_id
+    WHERE e.status IN ('queued', 'running')
+      AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
+      AND NOT EXISTS (
+          SELECT 1 FROM agent_execution head
+          WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
+            AND head.message_sequence < e.message_sequence AND head.status IN ('queued', 'running', 'needs_input')
+      )
+    ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED
+)
+SELECT org_id, execution_id
+FROM (SELECT * FROM chat UNION ALL SELECT * FROM investigation_work) AS candidates
+ORDER BY created_at, execution_id LIMIT 1;
+
+-- name: ClaimEligibleAgentExecution :one
+UPDATE agent_execution AS e
+SET status = 'running',
+    lease_token = sqlc.arg(lease_token)::uuid,
+    lease_expires_at = clock_timestamp() + sqlc.arg(lease_duration)::text::interval,
+    started_at = coalesce(e.started_at, clock_timestamp())
+WHERE e.org_id = sqlc.arg(org_id) AND e.execution_id = sqlc.arg(execution_id)
+  AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_execution head
+      WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
+        AND head.message_sequence < e.message_sequence AND head.status IN ('queued', 'running', 'needs_input')
+  )
+RETURNING e.execution_id, e.conversation_id, e.investigation_id,
+       coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
+       e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
+       e.pending_input, EXISTS (
+    SELECT 1 FROM conversation c
+    WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'
+) AS slack_chat;

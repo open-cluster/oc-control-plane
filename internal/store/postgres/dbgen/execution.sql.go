@@ -12,6 +12,74 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptedChatExecution = `-- name: AcceptedChatExecution :one
+SELECT e.execution_id, e.conversation_id, e.investigation_id,
+       coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
+       e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
+       e.pending_input,
+       m.author_id = $1 AND m.text = $2
+       AND m.window_from = coalesce($3::timestamptz, m.created_at - $4::text::interval)
+       AND m.window_until = coalesce($5::timestamptz, m.created_at) AS identical
+FROM conversation_message m
+JOIN agent_execution e USING (org_id, conversation_id)
+WHERE m.org_id = $6 AND m.conversation_id = $7
+  AND m.client_message_id = $8::uuid
+  AND e.message_sequence = m.sequence
+`
+
+type AcceptedChatExecutionParams struct {
+	AuthorID        string
+	MessageText     string
+	WindowFrom      pgtype.Timestamptz
+	WindowLead      string
+	WindowUntil     pgtype.Timestamptz
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	ClientMessageID uuid.UUID
+}
+
+type AcceptedChatExecutionRow struct {
+	ExecutionID          uuid.UUID
+	ConversationID       pgtype.UUID
+	InvestigationID      pgtype.UUID
+	MessageSequence      int64
+	Status               string
+	LeaseToken           pgtype.UUID
+	LeaseExpiresAt       pgtype.Timestamptz
+	StartedAt            pgtype.Timestamptz
+	ReplyMessageSequence int64
+	PendingInput         []byte
+	Identical            pgtype.Bool
+}
+
+func (q *Queries) AcceptedChatExecution(ctx context.Context, arg AcceptedChatExecutionParams) (AcceptedChatExecutionRow, error) {
+	row := q.db.QueryRow(ctx, acceptedChatExecution,
+		arg.AuthorID,
+		arg.MessageText,
+		arg.WindowFrom,
+		arg.WindowLead,
+		arg.WindowUntil,
+		arg.OrgID,
+		arg.ConversationID,
+		arg.ClientMessageID,
+	)
+	var i AcceptedChatExecutionRow
+	err := row.Scan(
+		&i.ExecutionID,
+		&i.ConversationID,
+		&i.InvestigationID,
+		&i.MessageSequence,
+		&i.Status,
+		&i.LeaseToken,
+		&i.LeaseExpiresAt,
+		&i.StartedAt,
+		&i.ReplyMessageSequence,
+		&i.PendingInput,
+		&i.Identical,
+	)
+	return i, err
+}
+
 const agentExecutionOwner = `-- name: AgentExecutionOwner :one
 SELECT conversation_id, investigation_id FROM agent_execution
     WHERE org_id = $1 AND execution_id = $2
@@ -43,6 +111,73 @@ func (q *Queries) AgentLeaseIsCurrent(ctx context.Context, expiresAt pgtype.Time
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const claimEligibleAgentExecution = `-- name: ClaimEligibleAgentExecution :one
+UPDATE agent_execution AS e
+SET status = 'running',
+    lease_token = $1::uuid,
+    lease_expires_at = clock_timestamp() + $2::text::interval,
+    started_at = coalesce(e.started_at, clock_timestamp())
+WHERE e.org_id = $3 AND e.execution_id = $4
+  AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_execution head
+      WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
+        AND head.message_sequence < e.message_sequence AND head.status IN ('queued', 'running', 'needs_input')
+  )
+RETURNING e.execution_id, e.conversation_id, e.investigation_id,
+       coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
+       e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
+       e.pending_input, EXISTS (
+    SELECT 1 FROM conversation c
+    WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'
+) AS slack_chat
+`
+
+type ClaimEligibleAgentExecutionParams struct {
+	LeaseToken    uuid.UUID
+	LeaseDuration string
+	OrgID         uuid.UUID
+	ExecutionID   uuid.UUID
+}
+
+type ClaimEligibleAgentExecutionRow struct {
+	ExecutionID          uuid.UUID
+	ConversationID       pgtype.UUID
+	InvestigationID      pgtype.UUID
+	MessageSequence      int64
+	Status               string
+	LeaseToken           pgtype.UUID
+	LeaseExpiresAt       pgtype.Timestamptz
+	StartedAt            pgtype.Timestamptz
+	ReplyMessageSequence int64
+	PendingInput         []byte
+	SlackChat            bool
+}
+
+func (q *Queries) ClaimEligibleAgentExecution(ctx context.Context, arg ClaimEligibleAgentExecutionParams) (ClaimEligibleAgentExecutionRow, error) {
+	row := q.db.QueryRow(ctx, claimEligibleAgentExecution,
+		arg.LeaseToken,
+		arg.LeaseDuration,
+		arg.OrgID,
+		arg.ExecutionID,
+	)
+	var i ClaimEligibleAgentExecutionRow
+	err := row.Scan(
+		&i.ExecutionID,
+		&i.ConversationID,
+		&i.InvestigationID,
+		&i.MessageSequence,
+		&i.Status,
+		&i.LeaseToken,
+		&i.LeaseExpiresAt,
+		&i.StartedAt,
+		&i.ReplyMessageSequence,
+		&i.PendingInput,
+		&i.SlackChat,
+	)
+	return i, err
 }
 
 const countQueuedConversationExecutions = `-- name: CountQueuedConversationExecutions :one
@@ -128,6 +263,49 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))
 func (q *Queries) LockOrganizationAdmissions(ctx context.Context, orgID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockOrganizationAdmissions, orgID)
 	return err
+}
+
+const nextAgentExecutionCandidate = `-- name: NextAgentExecutionCandidate :one
+WITH chat AS MATERIALIZED (
+    SELECT e.org_id, e.execution_id, e.created_at
+    FROM agent_execution e
+    JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
+    WHERE c.deleted_at IS NULL AND e.status IN ('queued', 'running')
+      AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
+      AND NOT EXISTS (
+          SELECT 1 FROM agent_execution head
+          WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
+            AND head.message_sequence < e.message_sequence AND head.status IN ('queued', 'running', 'needs_input')
+      )
+    ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF c SKIP LOCKED
+), investigation_work AS MATERIALIZED (
+    SELECT e.org_id, e.execution_id, e.created_at
+    FROM agent_execution e
+    JOIN investigation i ON i.org_id = e.org_id AND i.investigation_id = e.investigation_id
+    WHERE e.status IN ('queued', 'running')
+      AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
+      AND NOT EXISTS (
+          SELECT 1 FROM agent_execution head
+          WHERE head.org_id = e.org_id AND head.conversation_id = e.conversation_id
+            AND head.message_sequence < e.message_sequence AND head.status IN ('queued', 'running', 'needs_input')
+      )
+    ORDER BY e.created_at, e.execution_id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED
+)
+SELECT org_id, execution_id
+FROM (SELECT org_id, execution_id, created_at FROM chat UNION ALL SELECT org_id, execution_id, created_at FROM investigation_work) AS candidates
+ORDER BY created_at, execution_id LIMIT 1
+`
+
+type NextAgentExecutionCandidateRow struct {
+	OrgID       uuid.UUID
+	ExecutionID uuid.UUID
+}
+
+func (q *Queries) NextAgentExecutionCandidate(ctx context.Context) (NextAgentExecutionCandidateRow, error) {
+	row := q.db.QueryRow(ctx, nextAgentExecutionCandidate)
+	var i NextAgentExecutionCandidateRow
+	err := row.Scan(&i.OrgID, &i.ExecutionID)
+	return i, err
 }
 
 const queueChatExecution = `-- name: QueueChatExecution :one
