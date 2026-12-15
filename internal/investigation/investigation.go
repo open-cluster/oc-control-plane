@@ -116,7 +116,6 @@ const (
 	MaxConclusionActions = 8
 	MaxActionTextLength  = 512
 	MaxSummaryLength     = 4096
-	MaxObservationBytes  = 64 << 10
 )
 
 type Usage struct {

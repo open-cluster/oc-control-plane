@@ -1,13 +1,14 @@
 package investigation
 
 import (
+	"bytes"
 	"encoding/json"
-	"fmt"
-	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 )
@@ -40,44 +41,64 @@ func toolRedactor(credentials []string) *strings.Replacer {
 
 // RedactToolInput prepares the Tool Run input for durable admission.
 func RedactToolInput(run *ToolRun, credentials ...string) {
-	redactToolInput(run, toolRedactor(credentials))
-}
-
-func redactToolInput(run *ToolRun, replace *strings.Replacer) {
-	var argument func(any) any
-	argument = func(value any) any {
-		switch typed := value.(type) {
-		case map[string]any:
-			safe := make(map[string]any, len(typed))
-			for key, value := range typed {
-				if !audit.NamesACredential(key) {
-					safe[replace.Replace(key)] = argument(value)
-				}
-			}
-			return safe
-		case []any:
-			safe := make([]any, len(typed))
-			for index, value := range typed {
-				safe[index] = argument(value)
-			}
-			return safe
-		case string:
-			return replace.Replace(typed)
-		default:
-			return value
-		}
-	}
+	replace := toolRedactor(credentials)
 	if run.Arguments != nil {
-		run.Arguments = argument(run.Arguments).(map[string]any)
+		run.Arguments = redactToolValue(run.Arguments, replace).(map[string]any)
 	}
 	run.Tool = boundText(replace.Replace(run.Tool), 128)
 	run.Purpose = boundText(replace.Replace(run.Purpose), 512)
 }
 
-// PrepareToolObservation retains bounded, sanitized evidence for the model and the store.
+func redactToolValue(value any, replace *strings.Replacer) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		safe := make(map[string]any, len(typed))
+		for key, child := range typed {
+			if !audit.NamesACredential(key) {
+				safe[replace.Replace(key)] = redactToolValue(child, replace)
+			}
+		}
+		return safe
+	case []any:
+		safe := make([]any, len(typed))
+		for index, child := range typed {
+			safe[index] = redactToolValue(child, replace)
+		}
+		return safe
+	case string:
+		return replace.Replace(typed)
+	case json.Number:
+		if text := replace.Replace(typed.String()); text != typed.String() {
+			return text
+		}
+		return typed
+	default:
+		return value
+	}
+}
+
+// MaxToolObservationBytes matches the PostgreSQL bound on retained observations.
+const MaxToolObservationBytes = 64 << 10
+
+type observationWindow struct {
+	From  string `json:"from"`
+	Until string `json:"until"`
+}
+
+type toolObservation struct {
+	ToolRunID    uuid.UUID          `json:"toolRunId"`
+	Summary      string             `json:"summary,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	Sources      []string           `json:"sources,omitempty"`
+	Window       *observationWindow `json:"window,omitempty"`
+	Truncated    bool               `json:"truncated,omitempty"`
+	ModelClipped bool               `json:"modelClipped,omitempty"`
+	Content      json.RawMessage    `json:"content,omitempty"`
+}
+
+// PrepareToolObservation encodes the same sanitized result for retention and model input.
 func PrepareToolObservation(run *ToolRun, credentials ...string) {
 	replace := toolRedactor(credentials)
-	redactToolInput(run, replace)
 	run.Summary = boundText(replace.Replace(run.Summary), 512)
 	run.Error = boundText(replace.Replace(run.Error), 1024)
 	if len(credentials) > 0 {
@@ -89,113 +110,161 @@ func PrepareToolObservation(run *ToolRun, credentials ...string) {
 	if run.WindowApplied == nil {
 		run.WindowApplied = new(bool)
 	}
-	// string building ----->
-	out := &strings.Builder{}
-	header := "[Tool Run " + run.ID.String() + "]"
-	out.WriteString(header + " " +
-		run.Tool + " " + compactArguments(run.Arguments) + "\n")
-	if run.Outcome == RunFailed {
-		out.WriteString("FAILED: " + run.Error + "\n")
-	} else {
-		if *run.WindowApplied {
-			out.WriteString("WINDOW: effective bounds " + run.WindowFrom.UTC().Format(time.RFC3339) + " to " +
-				run.WindowUntil.UTC().Format(time.RFC3339) + "\n")
-		}
-		if run.Summary != "" {
-			out.WriteString("SUMMARY: " + run.Summary + "\n")
-		}
-		if run.Truncated {
-			out.WriteString("SOURCE: this result may be incomplete; additional records are not proven.\n")
-		}
-		content, clipped := boundedJSON(run.Content, replace)
-		run.ModelClipped = clipped
-		out.WriteString("CONTENT: " + content + "\n")
+	observation := toolObservation{
+		ToolRunID: run.ID,
+		Summary:   run.Summary,
+		Error:     run.Error,
+		Sources:   run.Sources,
+		Truncated: run.Truncated,
 	}
-	text := out.String()
-	if len(text) > MaxObservationBytes {
-		run.Arguments = nil
-		run.ModelClipped = true
-		text = fmt.Sprintf("%s %s {}\nOBSERVATION UNAVAILABLE: prepared result exceeded %d bytes; arguments and content were omitted.\n",
-			header, run.Tool, MaxObservationBytes)
+	if *run.WindowApplied {
+		observation.Window = &observationWindow{
+			From:  run.WindowFrom.UTC().Format(time.RFC3339),
+			Until: run.WindowUntil.UTC().Format(time.RFC3339),
+		}
 	}
+	if run.Outcome != RunFailed && run.Content != nil {
+		content, err := sanitizeObservationContent(run.Content, replace)
+		observation.Content = content
+		observation.ModelClipped = err != nil
+	}
+	text, clipped := encodeObservation(observation)
 	run.ObservationText = &text
+	run.ModelClipped = clipped
 	run.Content = nil
 }
 
-const MaxToolContentBytes = 16 << 10
-
-func compactArguments(arguments map[string]any) string {
-	if len(arguments) == 0 {
-		return "{}"
-	}
-	encoded, err := json.Marshal(arguments)
-	if err != nil {
-		return fmt.Sprintf("%v", arguments)
-	}
-	return string(encoded)
-}
-
-func boundedJSON(content any, replace *strings.Replacer) (string, bool) {
-	if content == nil {
-		return "null", false
-	}
+func sanitizeObservationContent(content any, replace *strings.Replacer) (json.RawMessage, error) {
 	encoded, err := json.Marshal(content)
 	if err != nil {
-		return `"the content could not be rendered"`, true
+		return nil, err
 	}
-	text := replace.Replace(string(encoded))
-	if len(text) <= MaxToolContentBytes {
-		return text, false
+	// Integrations return typed records. Normalize once before redacting their
+	// string values and keys so replacement cannot change JSON syntax or numbers.
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
 	}
-	if elements := listElements(content); elements != nil {
-		if rendered, kept := boundedList(elements, replace); kept > 0 {
-			return rendered, true
-		}
-	}
-	return strings.ToValidUTF8(text[:MaxToolContentBytes], "") +
-		"… [cut at " + strconv.Itoa(MaxToolContentBytes) + " bytes]", true
+	return json.Marshal(redactToolValue(value, replace))
 }
 
-func listElements(content any) []any {
-	value := reflect.ValueOf(content)
-	if value.Kind() != reflect.Slice {
+func encodeObservation(observation toolObservation) (string, bool) {
+	// Content contains only JSON encoded by this package.
+	encoded, _ := json.Marshal(observation)
+	if len(encoded) <= MaxToolObservationBytes {
+		return string(encoded), observation.ModelClipped
+	}
+
+	content := observation.Content
+	observation.Content = nil
+	observation.ModelClipped = true
+	encoded, _ = json.Marshal(observation)
+	if len(encoded) > MaxToolObservationBytes {
+		// The complete Sources remain available in the Tool Run metadata.
+		observation.Sources = nil
+		encoded, _ = json.Marshal(observation)
+	}
+	budget := MaxToolObservationBytes - len(encoded) - len(",\"content\":")
+	observation.Content = fitObservationContent(content, budget, maxRecordWrappers)
+	encoded, _ = json.Marshal(observation)
+	return string(encoded), true
+}
+
+// Relay nests its record list inside a result object and a capability object.
+const maxRecordWrappers = 2
+
+func fitObservationContent(content json.RawMessage, budget, wrappers int) json.RawMessage {
+	if len(content) <= budget {
+		return content
+	}
+	if len(content) == 0 || budget < 2 {
 		return nil
 	}
-	elements := make([]any, value.Len())
-	for index := range elements {
-		elements[index] = value.Index(index).Interface()
+	switch content[0] {
+	case '"':
+		return fitObservationText(content, budget)
+	case '[':
+		return fitObservationRecords(content, budget)
+	case '{':
+		if wrappers > 0 {
+			return fitObservationObject(content, budget, wrappers-1)
+		}
 	}
-	return elements
+	return nil
 }
 
-func boundedList(elements []any, replace *strings.Replacer) (string, int) {
-	var rendered strings.Builder
-	rendered.WriteString("[")
+func fitObservationObject(content json.RawMessage, budget, wrappers int) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(content, &fields); err != nil {
+		return nil
+	}
+	var field string
+	var largest json.RawMessage
+	for name, value := range fields {
+		if len(value) == 0 || (value[0] != '[' && value[0] != '{' && value[0] != '"') {
+			continue
+		}
+		if len(value) > len(largest) || (len(value) == len(largest) && name < field) {
+			field, largest = name, value
+		}
+	}
+	if largest == nil {
+		return nil
+	}
+
+	delete(fields, field)
+	base, _ := json.Marshal(fields)
+	if len(base) > budget {
+		return nil
+	}
+	name, _ := json.Marshal(field)
+	remaining := budget - len(base) - len(name) - 1
+	if len(fields) > 0 {
+		remaining--
+	}
+	if fitted := fitObservationContent(largest, remaining, wrappers); fitted != nil {
+		fields[field] = fitted
+		base, _ = json.Marshal(fields)
+	}
+	return base
+}
+
+func fitObservationText(content json.RawMessage, budget int) json.RawMessage {
+	prefix := bytes.Clone(content[:budget])
+	for len(prefix) >= 2 {
+		prefix[len(prefix)-1] = '"'
+		// Move back over an unfinished JSON escape or UTF-8 rune.
+		if utf8.Valid(prefix) && json.Valid(prefix) {
+			return prefix
+		}
+		prefix = prefix[:len(prefix)-1]
+	}
+	return nil
+}
+
+func fitObservationRecords(content json.RawMessage, budget int) json.RawMessage {
+	var records []json.RawMessage
+	if err := json.Unmarshal(content, &records); err != nil {
+		return nil
+	}
 	kept := 0
-	for _, element := range elements {
-		encoded, err := json.Marshal(element)
-		if err != nil {
+	used := 2
+	for _, record := range records {
+		size := len(record)
+		if kept > 0 {
+			size++
+		}
+		if used+size > budget {
 			break
 		}
-		text := replace.Replace(string(encoded))
-		punctuation := 1
-		if kept > 0 {
-			punctuation++
-		}
-		if rendered.Len()+len(text)+punctuation > MaxToolContentBytes {
-			break
-		}
-		if kept > 0 {
-			rendered.WriteString(",")
-		}
-		rendered.WriteString(text)
 		kept++
+		used += size
 	}
-	rendered.WriteString("]")
-	if kept < len(elements) {
-		rendered.WriteString(" … [" + strconv.Itoa(kept) + " of " +
-			strconv.Itoa(len(elements)) + " items; the rest cut at " +
-			strconv.Itoa(MaxToolContentBytes) + " bytes]")
+	if kept == 0 {
+		return nil
 	}
-	return rendered.String(), kept
+	encoded, _ := json.Marshal(records[:kept])
+	return encoded
 }

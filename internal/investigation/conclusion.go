@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 )
 
+const maxConclusionResponseBytes = 64 << 10
+
 //go:embed conclusion.schema.json
 var conclusionSchema string
 
@@ -22,7 +24,7 @@ func ConclusionSchema() json.RawMessage {
 // ParseConclusion decodes an untrusted report into the canonical Conclusion.
 func ParseConclusion(raw []byte) (Conclusion, error) {
 	var conclusion Conclusion
-	if len(raw) > MaxObservationBytes || !json.Valid(raw) {
+	if len(raw) > maxConclusionResponseBytes || !json.Valid(raw) {
 		return conclusion, errors.New("the Conclusion must be one bounded JSON object")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
