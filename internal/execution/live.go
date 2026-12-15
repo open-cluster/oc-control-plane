@@ -10,26 +10,26 @@ import (
 // The durable execution snapshot remains authoritative for access and completion.
 type Live struct {
 	mu      sync.Mutex
-	replies map[[2]uuid.UUID]*liveReply
+	replies map[[3]uuid.UUID]*liveReply
 }
 
 type liveReply struct {
-	lease   uuid.UUID
 	call    string
 	text    string
 	changed chan struct{}
 }
 
-// Begin registers a leased attempt. A replacement attempt fences the previous publisher.
+// Begin registers a leased attempt. Only the durable lease can select its text.
+// The publisher supplies the accumulated text, which only grows within each call ID.
 func (l *Live) Begin(org, id, lease uuid.UUID) (publish func(string, string), end func()) {
 	if l == nil {
 		return nil, func() {}
 	}
-	key := [2]uuid.UUID{org, id}
-	reply := &liveReply{lease: lease, changed: make(chan struct{})}
+	key := [3]uuid.UUID{org, id, lease}
+	reply := &liveReply{changed: make(chan struct{})}
 	l.mu.Lock()
 	if l.replies == nil {
-		l.replies = make(map[[2]uuid.UUID]*liveReply)
+		l.replies = make(map[[3]uuid.UUID]*liveReply)
 	}
 	if prior := l.replies[key]; prior != nil {
 		close(prior.changed)
@@ -63,8 +63,8 @@ func (l *Live) Apply(org uuid.UUID, snapshot Snapshot) (Snapshot, <-chan struct{
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	reply := l.replies[[2]uuid.UUID{org, snapshot.ExecutionID}]
-	if reply == nil || reply.lease != snapshot.LeaseToken {
+	reply := l.replies[[3]uuid.UUID{org, snapshot.ExecutionID, snapshot.LeaseToken}]
+	if reply == nil {
 		return snapshot, nil
 	}
 	snapshot.DraftID, snapshot.DraftText = reply.call, reply.text

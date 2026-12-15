@@ -112,6 +112,7 @@ Findings require citations to successful reads. Failed or skipped reads can expl
 limitations. Action Proposals for obtaining missing evidence may omit citations. Chat and
 Investigation streams send the current execution snapshot on connect and reconnect.
 Chat can request incremental text directly from the running control-plane process between snapshots.
+Snapshot-only clients receive changes on the regular execution poll.
 The current provisional text is retained in memory, not stored in PostgreSQL. Browser reconnects
 to the same running process restore that text; a process restart recovers durable execution
 state, not the unfinished text. Live Chat text requires a single control-plane replica for now.

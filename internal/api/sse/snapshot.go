@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
@@ -77,12 +78,11 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 		}
 	}()
 	var durable execution.Snapshot
-	var nextRead time.Time
+	refresh := true
 	poll := time.NewTicker(pollInterval)
 	defer poll.Stop()
 	for stillAuthorized() {
-		refreshed := !time.Now().Before(nextRead)
-		if refreshed {
+		if refresh {
 			readCtx, stop := context.WithTimeout(ctx, readTimeout)
 			current, err := read(readCtx)
 			stop()
@@ -93,13 +93,14 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 				return
 			}
 			durable = current
-			nextRead = time.Now().Add(pollInterval)
+			refresh = false
 		}
 		snapshot, liveChanged := live.Apply(original.Organization(), durable)
-		// Read the committed state before clearing text from an ended local attempt.
-		if !refreshed && liveChanged == nil && last != nil && last.DraftID != "" && snapshot.Status == execution.Running {
-			nextRead = time.Time{}
-			continue
+		// A durable read can race publication and projection cleanup. Keep the last
+		// preview while the durable snapshot still authorizes that running lease.
+		if liveChanged == nil && last != nil && snapshot.Status == execution.Running &&
+			snapshot.LeaseToken != uuid.Nil && snapshot.LeaseToken == last.LeaseToken {
+			snapshot.DraftID, snapshot.DraftText = last.DraftID, last.DraftText
 		}
 		if !stillAuthorized() {
 			return
@@ -143,27 +144,28 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			}
 			lastWrite = time.Now()
 		}
+		if !incremental {
+			liveChanged = nil
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-poll.C:
-			nextRead = time.Time{}
+			refresh = true
 		case <-liveChanged:
 		}
 	}
 }
 
 func draftSuffix(previous, current execution.Snapshot) string {
-	if current.DraftID == "" || current.Terminal() {
-		return ""
-	}
-	suffix, appended := strings.CutPrefix(current.DraftText, previous.DraftText)
-	if !appended || suffix == "" {
+	offset := len(previous.DraftText)
+	if current.DraftID == "" || current.Terminal() || len(current.DraftText) <= offset {
 		return ""
 	}
 	previous.DraftText = current.DraftText
 	if !reflect.DeepEqual(previous, current) {
 		return ""
 	}
-	return suffix
+	// The live producer only appends sanitized text within one model call.
+	return current.DraftText[offset:]
 }

@@ -68,3 +68,28 @@ func TestLiveTextIsLocalToCurrentAuthorizedAttempt(t *testing.T) {
 		t.Fatalf("ended attempt retained text: %+v", final)
 	}
 }
+
+func TestLateAttemptCannotDisplaceCurrentLiveText(t *testing.T) {
+	org, id, currentLease := uuid.New(), uuid.New(), uuid.New()
+	live := &Live{}
+	publish, end := live.Begin(org, id, currentLease)
+	defer end()
+	publish("current", "first")
+
+	base := Snapshot{ExecutionID: id, Status: Running, LeaseToken: currentLease}
+	_, changed := live.Apply(org, base)
+	stale, finishStale := live.Begin(org, id, uuid.New())
+	stale("superseded", "do not show")
+	finishStale()
+	publish("current", "first and more")
+
+	select {
+	case <-changed:
+	default:
+		t.Fatal("the current attempt did not wake its subscriber")
+	}
+	snapshot, _ := live.Apply(org, base)
+	if snapshot.DraftText != "first and more" {
+		t.Fatalf("the current lease lost its text: %q", snapshot.DraftText)
+	}
+}

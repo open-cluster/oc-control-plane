@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -75,7 +76,7 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 			case <-t.Context().Done():
 				return
 			case <-time.After(5 * time.Millisecond):
-				writeChunk(strings.Repeat("x", chunkSize), "", "null")
+				writeChunk(strings.Repeat("界", chunkSize), "", "null")
 			}
 		}
 		select {
@@ -199,18 +200,18 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 		if snapshot.Terminal() {
 			break
 		}
-		if len(snapshot.DraftText) > 8192 {
+		if utf8.RuneCountInString(snapshot.DraftText) > 8192 {
 			close(finish)
 			break
 		}
 	}
-	if final.Terminal() || len(final.DraftText) <= 8192 || deltas == 0 {
-		t.Fatalf("expected a long provisional reply delivered incrementally, got %d bytes and %d deltas", len(final.DraftText), deltas)
+	if final.Terminal() || utf8.RuneCountInString(final.DraftText) <= 8192 || deltas == 0 {
+		t.Fatalf("expected a long provisional reply delivered incrementally, got %d characters and %d deltas", utf8.RuneCountInString(final.DraftText), deltas)
 	}
 	for snapshot, open := readSnapshot(scanner); open; snapshot, open = readSnapshot(scanner) {
 		final = snapshot
 	}
-	want := "Visible preview [redacted] " + strings.Repeat("x", chunks*chunkSize) + "."
+	want := "Visible preview [redacted] " + strings.Repeat("界", chunks*chunkSize) + "."
 	if final.Status != "completed" || final.DraftText != "" || final.Message == nil ||
 		final.Message.Sequence != 2 || final.Message.Text != want || scanner.Err() != nil {
 		t.Fatalf("invalid terminal Chat snapshot: status=%s, committed=%v, error=%v", final.Status, final.Message != nil, scanner.Err())
