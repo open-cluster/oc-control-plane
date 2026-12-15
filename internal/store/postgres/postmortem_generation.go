@@ -96,7 +96,7 @@ func (p *Database) QueuePostmortemGeneration(
 			return postmortem.ErrGenerationConflict
 		}
 
-		current, err := readWebPostmortem(ctx, tx, org, incidentID, false)
+		current, err := readWebPostmortem(ctx, queries, org, incidentID, false)
 		switch {
 		case regenerate && err != nil:
 			return err

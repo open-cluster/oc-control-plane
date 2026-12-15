@@ -13,6 +13,83 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const correctWebPostmortem = `-- name: CorrectWebPostmortem :one
+UPDATE postmortem p
+SET revision = $1::bigint::integer, document = $2::jsonb, updated_at = now()
+WHERE p.incident_id = $3 AND p.org_id = $4 AND NOT EXISTS (
+    SELECT 1 FROM (SELECT $4::uuid AS org_id, $2::jsonb AS body) doc
+    WHERE EXISTS (
+        SELECT 1 FROM (
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)) cited
+        JOIN conversation private ON private.org_id = doc.org_id AND private.conversation_id = cited.conversation_id
+        WHERE private.source = 'slack'
+    ) OR EXISTS (
+        SELECT 1
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END WHERE NOT (NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM LATERAL (VALUES (i.org_id, i.conclusion)) AS doc(org_id, body)
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited))))
+    )
+)
+RETURNING incident_id, org_id, status, revision, document, created_at, updated_at, reviewed_at, reviewed_by_user_id, source_restricted
+`
+
+type CorrectWebPostmortemParams struct {
+	Revision   int64
+	Document   []byte
+	IncidentID uuid.UUID
+	OrgID      uuid.UUID
+}
+
+func (q *Queries) CorrectWebPostmortem(ctx context.Context, arg CorrectWebPostmortemParams) (Postmortem, error) {
+	row := q.db.QueryRow(ctx, correctWebPostmortem,
+		arg.Revision,
+		arg.Document,
+		arg.IncidentID,
+		arg.OrgID,
+	)
+	var i Postmortem
+	err := row.Scan(
+		&i.IncidentID,
+		&i.OrgID,
+		&i.Status,
+		&i.Revision,
+		&i.Document,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ReviewedAt,
+		&i.ReviewedByUserID,
+		&i.SourceRestricted,
+	)
+	return i, err
+}
+
 const createPostmortemDraft = `-- name: CreatePostmortemDraft :one
 INSERT INTO postmortem (incident_id, org_id, status, revision, document, updated_at)
 VALUES ($1, $2, $3, 1, $4, now())
@@ -49,6 +126,505 @@ func (q *Queries) CreatePostmortemDraft(ctx context.Context, arg CreatePostmorte
 	return i, err
 }
 
+const listPostmortemAlertEvents = `-- name: ListPostmortemAlertEvents :many
+SELECT title, summary, started_at
+  FROM alert_event
+ WHERE incident_id = $1::uuid AND org_id = $2
+ ORDER BY started_at, alert_event_id LIMIT $3::bigint
+`
+
+type ListPostmortemAlertEventsParams struct {
+	IncidentID uuid.UUID
+	OrgID      uuid.UUID
+	RowLimit   int64
+}
+
+type ListPostmortemAlertEventsRow struct {
+	Title     string
+	Summary   string
+	StartedAt time.Time
+}
+
+func (q *Queries) ListPostmortemAlertEvents(ctx context.Context, arg ListPostmortemAlertEventsParams) ([]ListPostmortemAlertEventsRow, error) {
+	rows, err := q.db.Query(ctx, listPostmortemAlertEvents, arg.IncidentID, arg.OrgID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPostmortemAlertEventsRow
+	for rows.Next() {
+		var i ListPostmortemAlertEventsRow
+		if err := rows.Scan(&i.Title, &i.Summary, &i.StartedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPostmortemConclusions = `-- name: ListPostmortemConclusions :many
+SELECT i.investigation_id, i.conclusion
+          FROM investigation i
+    LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
+         WHERE i.incident_id = $1::uuid AND i.org_id = $2 AND CASE
+    WHEN e.status = 'completed' THEN 2
+    WHEN e.status = 'failed' THEN 3
+    WHEN e.status = 'cancelled' THEN 4
+    WHEN e.execution_id IS NOT NULL THEN 1
+    ELSE i.status
+END::smallint = $3::smallint
+           AND NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM (SELECT i.org_id, i.conclusion AS body) doc
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited)))
+         ORDER BY i.created_at, i.investigation_id LIMIT $4::bigint
+`
+
+type ListPostmortemConclusionsParams struct {
+	IncidentID      uuid.UUID
+	OrgID           uuid.UUID
+	ConcludedStatus int16
+	RowLimit        int64
+}
+
+type ListPostmortemConclusionsRow struct {
+	InvestigationID uuid.UUID
+	Conclusion      []byte
+}
+
+func (q *Queries) ListPostmortemConclusions(ctx context.Context, arg ListPostmortemConclusionsParams) ([]ListPostmortemConclusionsRow, error) {
+	rows, err := q.db.Query(ctx, listPostmortemConclusions,
+		arg.IncidentID,
+		arg.OrgID,
+		arg.ConcludedStatus,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPostmortemConclusionsRow
+	for rows.Next() {
+		var i ListPostmortemConclusionsRow
+		if err := rows.Scan(&i.InvestigationID, &i.Conclusion); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPostmortemMessages = `-- name: ListPostmortemMessages :many
+SELECT m.conversation_id, m.author_name, m.text, m.created_at
+      FROM conversation_message m
+      JOIN conversation c
+        ON c.org_id = m.org_id AND c.conversation_id = m.conversation_id
+      LEFT JOIN investigation i
+        ON i.org_id = m.org_id AND i.investigation_id = m.investigation_id
+     WHERE c.incident_id = $1::uuid AND m.org_id = $2 AND c.source = 'web' AND c.deleted_at IS NULL
+       AND m.role = $3 AND btrim(m.author_id) <> '' AND btrim(m.author_name) <> '' AND NOT EXISTS (
+SELECT 1 FROM conversation private
+ WHERE private.org_id = i.org_id AND private.source = 'slack'
+   AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+        SELECT cited.conversation_id
+          FROM (SELECT i.org_id, i.conclusion AS body) doc
+          CROSS JOIN LATERAL (
+              SELECT i.conversation_id
+FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+THEN (ref.value #>> '{}')::uuid END
+              UNION ALL
+SELECT source.conversation_id
+  FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+  JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+THEN (ref.value #>> '{}')::uuid END
+LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+LEFT JOIN conversation source ON source.org_id = r.org_id
+    AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+          ) cited)))
+     ORDER BY m.created_at, m.conversation_id, m.sequence LIMIT $4::bigint
+`
+
+type ListPostmortemMessagesParams struct {
+	IncidentID  uuid.UUID
+	OrgID       uuid.UUID
+	MessageRole int16
+	RowLimit    int64
+}
+
+type ListPostmortemMessagesRow struct {
+	ConversationID uuid.UUID
+	AuthorName     string
+	Text           string
+	CreatedAt      time.Time
+}
+
+func (q *Queries) ListPostmortemMessages(ctx context.Context, arg ListPostmortemMessagesParams) ([]ListPostmortemMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listPostmortemMessages,
+		arg.IncidentID,
+		arg.OrgID,
+		arg.MessageRole,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPostmortemMessagesRow
+	for rows.Next() {
+		var i ListPostmortemMessagesRow
+		if err := rows.Scan(
+			&i.ConversationID,
+			&i.AuthorName,
+			&i.Text,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPostmortemRunEvidence = `-- name: ListPostmortemRunEvidence :many
+SELECT i.investigation_id, r.tool_run_id, coalesce(r.ordinal, 0)::integer AS ordinal, r.tool, r.purpose,
+           r.outcome, r.summary, r.started_at, r.finished_at
+      FROM investigation_tool_run r
+LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+LEFT JOIN conversation source ON source.org_id = r.org_id
+    AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+     WHERE i.incident_id = $1::uuid AND r.org_id = $2 AND r.outcome IS NOT NULL AND NOT EXISTS (
+SELECT 1 FROM conversation private
+ WHERE private.org_id = i.org_id AND private.source = 'slack'
+   AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+        SELECT cited.conversation_id
+          FROM (SELECT i.org_id, i.conclusion AS body) doc
+          CROSS JOIN LATERAL (
+              SELECT i.conversation_id
+FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+THEN (ref.value #>> '{}')::uuid END
+              UNION ALL
+SELECT source.conversation_id
+  FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+  JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+THEN (ref.value #>> '{}')::uuid END
+LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+LEFT JOIN conversation source ON source.org_id = r.org_id
+    AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+          ) cited)))
+     ORDER BY i.created_at, r.ordinal, r.started_at, r.tool_run_id LIMIT $3::bigint
+`
+
+type ListPostmortemRunEvidenceParams struct {
+	IncidentID uuid.UUID
+	OrgID      uuid.UUID
+	RowLimit   int64
+}
+
+type ListPostmortemRunEvidenceRow struct {
+	InvestigationID pgtype.UUID
+	ToolRunID       uuid.UUID
+	Ordinal         int32
+	Tool            string
+	Purpose         string
+	Outcome         pgtype.Int2
+	Summary         string
+	StartedAt       time.Time
+	FinishedAt      pgtype.Timestamptz
+}
+
+func (q *Queries) ListPostmortemRunEvidence(ctx context.Context, arg ListPostmortemRunEvidenceParams) ([]ListPostmortemRunEvidenceRow, error) {
+	rows, err := q.db.Query(ctx, listPostmortemRunEvidence, arg.IncidentID, arg.OrgID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPostmortemRunEvidenceRow
+	for rows.Next() {
+		var i ListPostmortemRunEvidenceRow
+		if err := rows.Scan(
+			&i.InvestigationID,
+			&i.ToolRunID,
+			&i.Ordinal,
+			&i.Tool,
+			&i.Purpose,
+			&i.Outcome,
+			&i.Summary,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPostmortemTimeline = `-- name: ListPostmortemTimeline :many
+SELECT i.investigation_id::text AS investigation_id, point.at::timestamptz AS occurred_at, point.description::text AS description
+          FROM investigation i
+          LEFT JOIN agent_execution e ON e.org_id = i.org_id AND e.investigation_id = i.investigation_id
+          CROSS JOIN LATERAL (VALUES
+              (e.started_at, 'Investigation started'),
+              (i.concluded_at,
+               CASE CASE
+    WHEN e.status = 'completed' THEN 2
+    WHEN e.status = 'failed' THEN 3
+    WHEN e.status = 'cancelled' THEN 4
+    WHEN e.execution_id IS NOT NULL THEN 1
+    ELSE i.status
+END::smallint WHEN 2 THEN 'Investigation concluded'
+                             WHEN 3 THEN 'Investigation failed'
+                             WHEN 4 THEN 'Investigation cancelled' END)
+          ) point(at, description)
+         WHERE i.incident_id = $1::uuid AND i.org_id = $2 AND point.at IS NOT NULL AND point.description IS NOT NULL
+           AND NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM (SELECT i.org_id, i.conclusion AS body) doc
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited))) ORDER BY occurred_at, i.investigation_id LIMIT $3::bigint
+`
+
+type ListPostmortemTimelineParams struct {
+	IncidentID uuid.UUID
+	OrgID      uuid.UUID
+	RowLimit   int64
+}
+
+type ListPostmortemTimelineRow struct {
+	InvestigationID string
+	OccurredAt      pgtype.Timestamptz
+	Description     string
+}
+
+func (q *Queries) ListPostmortemTimeline(ctx context.Context, arg ListPostmortemTimelineParams) ([]ListPostmortemTimelineRow, error) {
+	rows, err := q.db.Query(ctx, listPostmortemTimeline, arg.IncidentID, arg.OrgID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPostmortemTimelineRow
+	for rows.Next() {
+		var i ListPostmortemTimelineRow
+		if err := rows.Scan(&i.InvestigationID, &i.OccurredAt, &i.Description); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockPostmortemTestimony = `-- name: LockPostmortemTestimony :many
+SELECT conversation_id
+FROM conversation
+WHERE org_id = $1 AND incident_id = $2::uuid
+  AND source = 'web' AND deleted_at IS NULL
+  AND conversation_id = ANY($3::uuid[])
+FOR SHARE
+`
+
+type LockPostmortemTestimonyParams struct {
+	OrgID           uuid.UUID
+	IncidentID      uuid.UUID
+	ConversationIds []uuid.UUID
+}
+
+func (q *Queries) LockPostmortemTestimony(ctx context.Context, arg LockPostmortemTestimonyParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockPostmortemTestimony, arg.OrgID, arg.IncidentID, arg.ConversationIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var conversation_id uuid.UUID
+		if err := rows.Scan(&conversation_id); err != nil {
+			return nil, err
+		}
+		items = append(items, conversation_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockWebPostmortem = `-- name: LockWebPostmortem :one
+SELECT p.incident_id, p.org_id, p.status, p.revision, p.document, p.created_at, p.updated_at, p.reviewed_at, p.reviewed_by_user_id, p.source_restricted
+FROM postmortem p
+WHERE p.incident_id = $1 AND p.org_id = $2 AND NOT p.source_restricted AND NOT EXISTS (
+    SELECT 1 FROM LATERAL (VALUES (p.org_id, p.document)) AS doc(org_id, body) WHERE EXISTS (
+        SELECT 1 FROM (
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)) cited
+        JOIN conversation private ON private.org_id = doc.org_id AND private.conversation_id = cited.conversation_id
+        WHERE private.source = 'slack'
+    ) OR EXISTS (
+        SELECT 1
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END WHERE NOT (NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM LATERAL (VALUES (i.org_id, i.conclusion)) AS doc(org_id, body)
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited))))
+    ))
+FOR UPDATE
+`
+
+type LockWebPostmortemParams struct {
+	IncidentID uuid.UUID
+	OrgID      uuid.UUID
+}
+
+func (q *Queries) LockWebPostmortem(ctx context.Context, arg LockWebPostmortemParams) (Postmortem, error) {
+	row := q.db.QueryRow(ctx, lockWebPostmortem, arg.IncidentID, arg.OrgID)
+	var i Postmortem
+	err := row.Scan(
+		&i.IncidentID,
+		&i.OrgID,
+		&i.Status,
+		&i.Revision,
+		&i.Document,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ReviewedAt,
+		&i.ReviewedByUserID,
+		&i.SourceRestricted,
+	)
+	return i, err
+}
+
+const postmortemDocumentUsesPrivateSources = `-- name: PostmortemDocumentUsesPrivateSources :one
+SELECT EXISTS (
+    SELECT 1 FROM (SELECT $1::uuid AS org_id, $2::jsonb AS body) doc
+    WHERE EXISTS (
+        SELECT 1 FROM (
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)) cited
+        JOIN conversation private ON private.org_id = doc.org_id AND private.conversation_id = cited.conversation_id
+        WHERE private.source = 'slack'
+    ) OR EXISTS (
+        SELECT 1
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END WHERE NOT (NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM LATERAL (VALUES (i.org_id, i.conclusion)) AS doc(org_id, body)
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited))))
+    )
+)::boolean AS uses_private_sources
+`
+
+type PostmortemDocumentUsesPrivateSourcesParams struct {
+	OrgID    uuid.UUID
+	Document []byte
+}
+
+func (q *Queries) PostmortemDocumentUsesPrivateSources(ctx context.Context, arg PostmortemDocumentUsesPrivateSourcesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, postmortemDocumentUsesPrivateSources, arg.OrgID, arg.Document)
+	var uses_private_sources bool
+	err := row.Scan(&uses_private_sources)
+	return uses_private_sources, err
+}
+
 const postmortemIncident = `-- name: PostmortemIncident :one
 SELECT title, status, first_seen_at, resolved_at
 FROM incident
@@ -75,6 +651,229 @@ func (q *Queries) PostmortemIncident(ctx context.Context, arg PostmortemIncident
 		&i.Status,
 		&i.FirstSeenAt,
 		&i.ResolvedAt,
+	)
+	return i, err
+}
+
+const replaceWebPostmortemDraft = `-- name: ReplaceWebPostmortemDraft :one
+UPDATE postmortem p
+SET status = $1, revision = $2::bigint::integer, document = $3,
+    updated_at = now(), reviewed_at = NULL, reviewed_by_user_id = NULL
+WHERE p.incident_id = $4 AND p.org_id = $5 AND NOT p.source_restricted AND NOT EXISTS (
+    SELECT 1 FROM LATERAL (VALUES (p.org_id, p.document)) AS doc(org_id, body) WHERE EXISTS (
+        SELECT 1 FROM (
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)) cited
+        JOIN conversation private ON private.org_id = doc.org_id AND private.conversation_id = cited.conversation_id
+        WHERE private.source = 'slack'
+    ) OR EXISTS (
+        SELECT 1
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END WHERE NOT (NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM LATERAL (VALUES (i.org_id, i.conclusion)) AS doc(org_id, body)
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited))))
+    ))
+RETURNING incident_id, org_id, status, revision, document, created_at, updated_at, reviewed_at, reviewed_by_user_id, source_restricted
+`
+
+type ReplaceWebPostmortemDraftParams struct {
+	Status     string
+	Revision   int64
+	Document   []byte
+	IncidentID uuid.UUID
+	OrgID      uuid.UUID
+}
+
+func (q *Queries) ReplaceWebPostmortemDraft(ctx context.Context, arg ReplaceWebPostmortemDraftParams) (Postmortem, error) {
+	row := q.db.QueryRow(ctx, replaceWebPostmortemDraft,
+		arg.Status,
+		arg.Revision,
+		arg.Document,
+		arg.IncidentID,
+		arg.OrgID,
+	)
+	var i Postmortem
+	err := row.Scan(
+		&i.IncidentID,
+		&i.OrgID,
+		&i.Status,
+		&i.Revision,
+		&i.Document,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ReviewedAt,
+		&i.ReviewedByUserID,
+		&i.SourceRestricted,
+	)
+	return i, err
+}
+
+const reviewWebPostmortem = `-- name: ReviewWebPostmortem :one
+UPDATE postmortem p
+SET status = $1, reviewed_at = now(),
+    reviewed_by_user_id = $2::uuid, updated_at = now()
+WHERE p.incident_id = $3 AND p.org_id = $4 AND p.status = $5 AND NOT p.source_restricted AND NOT EXISTS (
+    SELECT 1 FROM LATERAL (VALUES (p.org_id, p.document)) AS doc(org_id, body) WHERE EXISTS (
+        SELECT 1 FROM (
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)) cited
+        JOIN conversation private ON private.org_id = doc.org_id AND private.conversation_id = cited.conversation_id
+        WHERE private.source = 'slack'
+    ) OR EXISTS (
+        SELECT 1
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END WHERE NOT (NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM LATERAL (VALUES (i.org_id, i.conclusion)) AS doc(org_id, body)
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited))))
+    ))
+RETURNING incident_id, org_id, status, revision, document, created_at, updated_at, reviewed_at, reviewed_by_user_id, source_restricted
+`
+
+type ReviewWebPostmortemParams struct {
+	ReviewedStatus string
+	UserID         uuid.UUID
+	IncidentID     uuid.UUID
+	OrgID          uuid.UUID
+	DraftStatus    string
+}
+
+func (q *Queries) ReviewWebPostmortem(ctx context.Context, arg ReviewWebPostmortemParams) (Postmortem, error) {
+	row := q.db.QueryRow(ctx, reviewWebPostmortem,
+		arg.ReviewedStatus,
+		arg.UserID,
+		arg.IncidentID,
+		arg.OrgID,
+		arg.DraftStatus,
+	)
+	var i Postmortem
+	err := row.Scan(
+		&i.IncidentID,
+		&i.OrgID,
+		&i.Status,
+		&i.Revision,
+		&i.Document,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ReviewedAt,
+		&i.ReviewedByUserID,
+		&i.SourceRestricted,
+	)
+	return i, err
+}
+
+const webPostmortem = `-- name: WebPostmortem :one
+SELECT p.incident_id, p.org_id, p.status, p.revision, p.document, p.created_at, p.updated_at, p.reviewed_at, p.reviewed_by_user_id, p.source_restricted
+FROM postmortem p
+WHERE p.incident_id = $1 AND p.org_id = $2 AND NOT p.source_restricted AND NOT EXISTS (
+    SELECT 1 FROM LATERAL (VALUES (p.org_id, p.document)) AS doc(org_id, body) WHERE EXISTS (
+        SELECT 1 FROM (
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)) cited
+        JOIN conversation private ON private.org_id = doc.org_id AND private.conversation_id = cited.conversation_id
+        WHERE private.source = 'slack'
+    ) OR EXISTS (
+        SELECT 1
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END WHERE NOT (NOT EXISTS (
+    SELECT 1 FROM conversation private
+     WHERE private.org_id = i.org_id AND private.source = 'slack'
+       AND (private.conversation_id = i.conversation_id OR private.conversation_id IN (
+            SELECT cited.conversation_id
+              FROM LATERAL (VALUES (i.org_id, i.conclusion)) AS doc(org_id, body)
+              CROSS JOIN LATERAL (
+                  SELECT i.conversation_id
+    FROM jsonb_path_query(doc.body, '$.**.investigationId') ref(value)
+    JOIN investigation i ON i.org_id = doc.org_id AND i.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+                  UNION ALL
+    SELECT source.conversation_id
+      FROM jsonb_path_query(doc.body, '$.**.toolRunId') ref(value)
+      JOIN investigation_tool_run r ON r.org_id = doc.org_id AND r.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+    THEN (ref.value #>> '{}')::uuid END
+    LEFT JOIN agent_execution e ON e.org_id = r.org_id AND e.execution_id = r.execution_id
+    LEFT JOIN investigation i ON i.org_id = r.org_id AND i.investigation_id = coalesce(r.investigation_id, e.investigation_id)
+    LEFT JOIN conversation source ON source.org_id = r.org_id
+        AND source.conversation_id = coalesce(e.conversation_id, i.conversation_id)
+              ) cited))))
+    ))
+`
+
+type WebPostmortemParams struct {
+	IncidentID uuid.UUID
+	OrgID      uuid.UUID
+}
+
+func (q *Queries) WebPostmortem(ctx context.Context, arg WebPostmortemParams) (Postmortem, error) {
+	row := q.db.QueryRow(ctx, webPostmortem, arg.IncidentID, arg.OrgID)
+	var i Postmortem
+	err := row.Scan(
+		&i.IncidentID,
+		&i.OrgID,
+		&i.Status,
+		&i.Revision,
+		&i.Document,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ReviewedAt,
+		&i.ReviewedByUserID,
+		&i.SourceRestricted,
 	)
 	return i, err
 }
