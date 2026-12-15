@@ -8,9 +8,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 var ErrEnrolmentRefused = errors.New("relay enrolment refused")
@@ -70,12 +72,13 @@ func (p *Database) EnrolRelay(
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 
-	spent, err := spendBootstrapToken(ctx, transaction, organization, enrolment.TokenDigest)
+	queries := p.queries.WithTx(transaction)
+	spent, err := spendBootstrapToken(ctx, queries, organization, enrolment.TokenDigest)
 	if err != nil {
 		return uuid.Nil, RefusalNone, err
 	}
 	if !spent {
-		refusal, reasonErr := explainUnspendableToken(ctx, transaction, organization, enrolment.TokenDigest)
+		refusal, reasonErr := explainUnspendableToken(ctx, queries, organization, enrolment.TokenDigest)
 		if reasonErr != nil {
 			return uuid.Nil, RefusalNone, reasonErr
 		}
@@ -87,7 +90,7 @@ func (p *Database) EnrolRelay(
 		organization: organization,
 		enrolment:    enrolment,
 	}
-	if err = insertRegistration(ctx, transaction, registration); err != nil {
+	if err = insertRegistration(ctx, queries, registration); err != nil {
 		return uuid.Nil, RefusalNone, err
 	}
 	registrationID := registration.id
@@ -97,55 +100,30 @@ func (p *Database) EnrolRelay(
 	return registrationID, RefusalNone, nil
 }
 
-func spendBootstrapToken(
-	ctx context.Context,
-	transaction pgx.Tx,
-	organization uuid.UUID,
-	tokenDigest []byte,
-) (bool, error) {
-	tag, err := transaction.Exec(ctx, `
-		UPDATE relay_bootstrap_token
-		   SET consumed_at = now()
-		 WHERE bootstrap_digest = $1
-		   AND org_id = $2
-		   AND consumed_at IS NULL
-		   AND revoked_at IS NULL
-		   AND expires_at > now()`,
-		tokenDigest, organization)
+func spendBootstrapToken(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID, tokenDigest []byte) (bool, error) {
+	count, err := queries.ConsumeRelayBootstrapToken(ctx, dbgen.ConsumeRelayBootstrapTokenParams{
+		OrgID: organization, TokenDigest: tokenDigest,
+	})
 	if err != nil {
 		return false, fmt.Errorf("consuming bootstrap token: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return count == 1, nil
 }
 
-func explainUnspendableToken(ctx context.Context, transaction pgx.Tx,
-	organization uuid.UUID, tokenDigest []byte) (EnrolmentRefusal, error) {
-	var (
-		tokenOrganization uuid.UUID
-		consumed          bool
-		revoked           bool
-		expired           bool
-	)
-	err := transaction.QueryRow(ctx, `
-		SELECT org_id,
-		       consumed_at IS NOT NULL,
-		       revoked_at IS NOT NULL,
-		       expires_at <= now()
-		  FROM relay_bootstrap_token
-		 WHERE bootstrap_digest = $1`, tokenDigest).
-		Scan(&tokenOrganization, &consumed, &revoked, &expired)
+func explainUnspendableToken(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID, tokenDigest []byte) (EnrolmentRefusal, error) {
+	token, err := queries.GetRelayBootstrapRefusal(ctx, tokenDigest)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return RefusalTokenUnknown, nil
 	case err != nil:
 		return RefusalNone, fmt.Errorf("auditing refused enrolment: %w", err)
-	case tokenOrganization != organization:
+	case token.OrgID != organization:
 		return RefusalOrganizationMismatch, nil
-	case revoked:
+	case token.Revoked:
 		return RefusalTokenRevoked, nil
-	case consumed:
+	case token.Consumed:
 		return RefusalTokenAlreadyConsumed, nil
-	case expired:
+	case token.Expired:
 		return RefusalTokenExpired, nil
 	default:
 		return RefusalTokenAlreadyConsumed, nil
@@ -158,20 +136,17 @@ type relayRegistration struct {
 	enrolment    RelayEnrolment
 }
 
-func insertRegistration(ctx context.Context, transaction pgx.Tx, registration relayRegistration) error {
+func insertRegistration(ctx context.Context, queries *dbgen.Queries, registration relayRegistration) error {
 	enrolment := registration.enrolment
-	var protocolVersion any
-	if enrolment.ProtocolVersion != 0 {
-		protocolVersion = int64(enrolment.ProtocolVersion)
-	}
-	_, err := transaction.Exec(ctx, `
-		INSERT INTO relay_registration
-			(registration_id, org_id, credential_digest,
-			 cluster_fingerprint, relay_version, protocol_version, capabilities)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		registration.id, registration.organization, enrolment.CredentialDigest,
-		enrolment.ClusterFingerprint, enrolment.RelayVersion, protocolVersion,
-		enrolment.Capabilities)
+	err := queries.InsertRelayRegistration(ctx, dbgen.InsertRelayRegistrationParams{
+		RegistrationID:     registration.id,
+		OrgID:              registration.organization,
+		CredentialDigest:   enrolment.CredentialDigest,
+		ClusterFingerprint: enrolment.ClusterFingerprint,
+		RelayVersion:       enrolment.RelayVersion,
+		ProtocolVersion:    pgtype.Int8{Int64: int64(enrolment.ProtocolVersion), Valid: enrolment.ProtocolVersion != 0},
+		Capabilities:       enrolment.Capabilities,
+	})
 	if err != nil {
 		return fmt.Errorf("recording relay registration: %w", err)
 	}
@@ -184,18 +159,14 @@ func (p *Database) VerifyRelayCredential(
 	registrationID uuid.UUID,
 	credentialDigest []byte,
 ) (bool, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return false, err
 	}
-	var matches bool
-	err = pool.QueryRow(ctx, `
-		SELECT credential_digest = $3
-		  FROM relay_registration
-		 WHERE registration_id = $1
-		   AND org_id    = $2
-		   AND revoked_at IS NULL`,
-		registrationID, organization, credentialDigest).Scan(&matches)
+	matches, err := p.queries.VerifyRelayRegistrationCredential(ctx, dbgen.VerifyRelayRegistrationCredentialParams{
+		OrgID:            organization,
+		RegistrationID:   registrationID,
+		CredentialDigest: credentialDigest,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -217,13 +188,13 @@ func (p *Database) IssueOperatorBootstrapToken(
 		return err
 	}
 	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-		if _, err := transaction.Exec(ctx, `
-				INSERT INTO relay_bootstrap_token (bootstrap_digest, org_id, expires_at)
-				VALUES ($1, $2, $3)`,
-			tokenDigest, organization, expiresAt); err != nil {
+		queries := p.queries.WithTx(transaction)
+		if err := queries.IssueRelayBootstrapToken(ctx, dbgen.IssueRelayBootstrapTokenParams{
+			OrgID: organization, TokenDigest: tokenDigest, ExpiresAt: expiresAt,
+		}); err != nil {
 			return fmt.Errorf("issuing a bootstrap token: %w", err)
 		}
-		return recordMutationAudit(ctx, p.queries.WithTx(transaction), principal, audit.ActionRelayBootstrapIssued,
+		return recordMutationAudit(ctx, queries, principal, audit.ActionRelayBootstrapIssued,
 			audit.Target{Kind: audit.TargetRelay, ID: "bootstrap-token"}, audit.Detail{
 				"expiresAt": expiresAt.UTC().Format(time.RFC3339),
 				"effect": "a single-use relay enrolment token was issued and shown once; " +

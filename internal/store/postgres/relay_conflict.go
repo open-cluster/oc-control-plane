@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 type SessionConflict struct {
@@ -34,24 +35,18 @@ func (p *Database) RecordSessionConflict(
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 
-	tag, err := transaction.Exec(ctx, `
-		UPDATE relay_registration
-		   SET session_conflict_at    = now(),
-		       -- The high-water mark, not the latest reading. A conflict that involved two
-		       -- hosts an hour ago is still a conflict that involved two hosts, and a later
-		       -- quieter sighting must not talk an operator out of it.
-		       session_conflict_hosts = GREATEST(session_conflict_hosts, $3)
-		 WHERE registration_id = $1
-		   AND org_id    = $2`,
-		registrationID, organization, distinctHosts)
+	queries := p.queries.WithTx(transaction)
+	count, err := queries.RecordRelaySessionConflict(ctx, dbgen.RecordRelaySessionConflictParams{
+		OrgID: organization, RegistrationID: registrationID, DistinctHosts: int64(distinctHosts),
+	})
 	if err != nil {
 		return fmt.Errorf("recording a session conflict: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if count == 0 {
 		return fmt.Errorf("recording a session conflict: registration %s not found", registrationID)
 	}
 
-	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
+	if err = writeEvent(ctx, queries, audit.Event{
 		Organization: organization.String(),
 		Actor:        audit.System("relay session guard"),
 		Action:       audit.ActionRelaySessionConflictDetected,
@@ -70,30 +65,25 @@ func (p *Database) RecordSessionConflict(
 func (p *Database) SessionConflict(
 	ctx context.Context, organization uuid.UUID, registrationID uuid.UUID,
 ) (SessionConflict, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return SessionConflict{}, err
 	}
-
-	var (
-		detectedAt *time.Time
-		hosts      int
-	)
-	err = pool.QueryRow(ctx, `
-		SELECT session_conflict_at, session_conflict_hosts
-		  FROM relay_registration
-		 WHERE registration_id = $1 AND org_id = $2`,
-		registrationID, organization).Scan(&detectedAt, &hosts)
+	row, err := p.queries.RelaySessionConflict(ctx, dbgen.RelaySessionConflictParams{
+		OrgID: organization, RegistrationID: registrationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionConflict{}, nil
 	}
 	if err != nil {
 		return SessionConflict{}, fmt.Errorf("reading a session conflict: %w", err)
 	}
-	if detectedAt == nil {
+	if err := checkFiniteTimestamps(row.SessionConflictAt); err != nil {
+		return SessionConflict{}, fmt.Errorf("reading a session conflict: %w", err)
+	}
+	if !row.SessionConflictAt.Valid {
 		return SessionConflict{}, nil
 	}
-	return SessionConflict{DetectedAt: *detectedAt, DistinctHosts: hosts}, nil
+	return SessionConflict{DetectedAt: row.SessionConflictAt.Time, DistinctHosts: int(row.SessionConflictHosts)}, nil
 }
 
 type ConflictWithdrawal int
@@ -123,22 +113,18 @@ func (p *Database) ClearSessionConflict(
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 
-	tag, err := transaction.Exec(ctx, `
-		UPDATE relay_registration
-		   SET session_conflict_at    = NULL,
-		       session_conflict_hosts = 0
-		 WHERE registration_id     = $1
-		   AND org_id        = $2
-		   AND session_conflict_at IS NOT NULL`,
-		registrationID, organization)
+	queries := p.queries.WithTx(transaction)
+	count, err := queries.ClearRelaySessionConflict(ctx, dbgen.ClearRelaySessionConflictParams{
+		OrgID: organization, RegistrationID: registrationID,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("withdrawing a session conflict: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if count == 0 {
 		return p.explainUnwithdrawn(ctx, organization, registrationID)
 	}
 
-	if err = writeEvent(ctx, p.queries.WithTx(transaction), audit.Event{
+	if err = writeEvent(ctx, queries, audit.Event{
 		Organization:  organization.String(),
 		Actor:         principal.Actor(),
 		Action:        audit.ActionRelaySessionConflictCleared,
@@ -162,15 +148,12 @@ func (p *Database) ClearSessionConflict(
 func (p *Database) explainUnwithdrawn(
 	ctx context.Context, organization uuid.UUID, registrationID uuid.UUID,
 ) (ConflictWithdrawal, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return 0, err
 	}
-	var exists bool
-	err = pool.QueryRow(ctx, `
-		SELECT true FROM relay_registration
-		 WHERE registration_id = $1 AND org_id = $2`,
-		registrationID, organization).Scan(&exists)
+	_, err := p.queries.RelayRegistrationExists(ctx, dbgen.RelayRegistrationExistsParams{
+		OrgID: organization, RegistrationID: registrationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WithdrawalRelayUnknown, nil
 	}

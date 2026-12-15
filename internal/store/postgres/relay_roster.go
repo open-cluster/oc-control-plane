@@ -8,8 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 type RelaySummary struct {
@@ -264,30 +266,24 @@ func (p *Database) CountRelays(
 	if principal.Organization() != organization {
 		return RelayCounts{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return RelayCounts{}, err
 	}
-
-	summary := RelayCounts{LivenessWindow: liveness}
-	err = pool.QueryRow(ctx, `
-		SELECT count(*),
-		       count(*) FILTER (WHERE `+relayConnectedExpression+`),
-		       count(*) FILTER (WHERE NOT `+relayConnectedExpression+`
-		                          AND registration.revoked_at IS NULL),
-		       count(*) FILTER (WHERE registration.revoked_at IS NOT NULL),
-		       count(*) FILTER (WHERE registration.session_conflict_at IS NOT NULL),
-		       (SELECT count(*) FROM relay_job
-		         WHERE org_id = $1 AND status = 1)
-		  FROM relay_registration registration
-		 WHERE registration.org_id = $1`,
-		organization, liveness).
-		Scan(&summary.Total, &summary.Connected, &summary.Disconnected, &summary.Revoked,
-			&summary.Degraded, &summary.ActiveRequests)
+	row, err := p.queries.CountRelayRoster(ctx, dbgen.CountRelayRosterParams{
+		OrgID: organization, LivenessWindow: sessionInterval(liveness),
+	})
 	if err != nil {
 		return RelayCounts{}, fmt.Errorf("summarising relays: %w", err)
 	}
-	return summary, nil
+	return RelayCounts{
+		LivenessWindow: liveness,
+		Total:          int(row.Total),
+		Connected:      int(row.Connected),
+		Disconnected:   int(row.Disconnected),
+		Revoked:        int(row.Revoked),
+		Degraded:       int(row.Degraded),
+		ActiveRequests: int(row.ActiveRequests),
+	}, nil
 }
 
 type RelayFailure struct {
@@ -311,8 +307,7 @@ func (p *Database) RelayFailures(
 	if principal.Organization() != organization {
 		return RelayFailureList{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return RelayFailureList{}, err
 	}
 	limit := pageLimit(page.Limit)
@@ -321,40 +316,36 @@ func (p *Database) RelayFailures(
 		return RelayFailureList{}, err
 	}
 
-	rows, err := pool.Query(ctx, `
-		SELECT job_id, capability_id, capability_version, integration_id, status, terminal_at
-		  FROM relay_job
-		 WHERE org_id = $1 AND registration_id = $2 AND status IN (3, 4)
-		   AND ($4::timestamptz IS NULL
-		        OR (terminal_at, job_id) < ($4::timestamptz, $5::uuid))
-		 ORDER BY terminal_at DESC, job_id DESC
-		 LIMIT $3`,
-		organization, registration, limit+1, after, afterID)
+	params := dbgen.ListRelayFailuresParams{OrgID: organization, RegistrationID: registration, RowLimit: int64(limit) + 1}
+	if after != nil {
+		params.AfterAt = pgtype.Timestamptz{Time: *after, Valid: true}
+		params.AfterID = pgtype.UUID{Bytes: *afterID, Valid: true}
+	}
+	rows, err := p.queries.ListRelayFailures(ctx, params)
 	if err != nil {
 		return RelayFailureList{}, fmt.Errorf("reading a relay's failures: %w", err)
 	}
-	defer rows.Close()
-
 	list := RelayFailureList{Failures: make([]RelayFailure, 0, limit)}
-	for rows.Next() {
-		var (
-			failure RelayFailure
-			status  int16
-		)
-		if err = rows.Scan(&failure.JobID, &failure.CapabilityID, &failure.CapabilityVersion,
-			&failure.Integration, &status, &failure.At); err != nil {
+	for _, row := range rows {
+		if err := checkFiniteTimestamps(row.TerminalAt); err != nil {
 			return RelayFailureList{}, fmt.Errorf("reading a relay failure: %w", err)
+		}
+		if !row.TerminalAt.Valid {
+			return RelayFailureList{}, fmt.Errorf("reading a relay failure: missing terminal time")
 		}
 		if len(list.Failures) == limit {
 			last := list.Failures[limit-1]
 			list.Next = encodeCursor("-at", last.At, last.JobID)
 			break
 		}
-		failure.Cancelled = JobStatus(status) == JobCancelled
-		list.Failures = append(list.Failures, failure)
-	}
-	if err = rows.Err(); err != nil {
-		return RelayFailureList{}, fmt.Errorf("reading a relay's failures: %w", err)
+		list.Failures = append(list.Failures, RelayFailure{
+			JobID:             row.JobID,
+			CapabilityID:      row.CapabilityID,
+			CapabilityVersion: int(row.CapabilityVersion),
+			Integration:       row.IntegrationID,
+			Cancelled:         JobStatus(row.Status) == JobCancelled,
+			At:                row.TerminalAt.Time,
+		})
 	}
 	return list, nil
 }

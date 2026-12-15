@@ -10,16 +10,17 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/open-cluster/oc-control-plane/internal/changes"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 func (p *Database) OpenInventoryScopes(
 	ctx context.Context, organization uuid.UUID,
 	registrationID uuid.UUID, requestedInterval time.Duration,
 ) ([]changes.Scope, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return nil, err
 	}
 	seconds := int64(requestedInterval / time.Second)
@@ -27,49 +28,21 @@ func (p *Database) OpenInventoryScopes(
 		return nil, fmt.Errorf("a non-positive synchronization interval cannot be requested")
 	}
 
-	rows, err := pool.Query(ctx, `
-		WITH served AS (
-			SELECT integration_id
-			  FROM integration
-			 WHERE org_id = $1
-			   AND relay_id = $2
-			   -- A Relay watches Kubernetes Integrations.
-			   AND provider = 'kubernetes'
-			   AND NOT disconnected
-			 FOR SHARE
-		)
-		INSERT INTO change_scope
-			(integration_id, org_id, requested_interval_seconds, updated_at)
-		SELECT integration_id, $1, $3, now() FROM served
-		ON CONFLICT (integration_id) DO UPDATE
-			SET requested_interval_seconds = EXCLUDED.requested_interval_seconds,
-			    -- The revision moves exactly when the request changed, so a delta or a
-			    -- freshness stamp can say which request it answered and "monotonic" stays
-			    -- a true statement rather than a constant one.
-			    policy_revision = change_scope.policy_revision
-			        + CASE WHEN change_scope.requested_interval_seconds
-			                    <> EXCLUDED.requested_interval_seconds THEN 1 ELSE 0 END,
-			    updated_at = now()
-		RETURNING integration_id, policy_revision, requested_interval_seconds`,
-		organization, registrationID, seconds)
+	rows, err := p.queries.OpenRelayInventoryScopes(ctx, dbgen.OpenRelayInventoryScopesParams{
+		OrgID:           organization,
+		RegistrationID:  registrationID,
+		IntervalSeconds: seconds,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("opening inventory scopes: %w", err)
 	}
-	defer rows.Close()
-
 	var scopes []changes.Scope
-	for rows.Next() {
-		var scope changes.Scope
-		var intervalSeconds int64
-		if err = rows.Scan(&scope.IntegrationID,
-			&scope.PolicyRevision, &intervalSeconds); err != nil {
-			return nil, fmt.Errorf("reading an inventory scope: %w", err)
-		}
-		scope.RequestedInterval = time.Duration(intervalSeconds) * time.Second
-		scopes = append(scopes, scope)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, fmt.Errorf("opening inventory scopes: %w", err)
+	for _, row := range rows {
+		scopes = append(scopes, changes.Scope{
+			IntegrationID:     row.IntegrationID,
+			PolicyRevision:    row.PolicyRevision,
+			RequestedInterval: time.Duration(row.RequestedIntervalSeconds) * time.Second,
+		})
 	}
 	return scopes, nil
 }
@@ -89,15 +62,10 @@ func (p *Database) RecordInventoryDelta(
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 
-	var served bool
-	err = transaction.QueryRow(ctx, `
-		SELECT TRUE
-		  FROM integration
-		 WHERE integration_id = $1
-		   AND org_id = $2
-		   AND relay_id = $3
-		   AND NOT disconnected FOR SHARE`,
-		delta.IntegrationID, organization, registrationID).Scan(&served)
+	queries := p.queries.WithTx(transaction)
+	_, err = queries.LockRelayInventoryIntegration(ctx, dbgen.LockRelayInventoryIntegrationParams{
+		OrgID: organization, IntegrationID: delta.IntegrationID, RegistrationID: registrationID,
+	})
 	if err == pgx.ErrNoRows {
 		return changes.Recorded{Refused: true}, nil
 	}
@@ -116,23 +84,26 @@ func (p *Database) RecordInventoryDelta(
 		if marshalErr != nil {
 			return changes.Recorded{}, fmt.Errorf("encoding field changes: %w", marshalErr)
 		}
-		tag, execErr := transaction.Exec(ctx, `
-			INSERT INTO change_event
-				(org_id, integration_id, namespace, object_kind,
-				 object_name, object_uid, observed_revision, change_kind, observed_at, fields)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			ON CONFLICT (integration_id, object_uid, observed_revision) DO NOTHING`,
-			organization, delta.IntegrationID, change.Namespace,
-			int16(change.Kind), change.Name, change.UID, change.ObservedRevision, kind,
-			delta.ObservedAt, fields)
+		count, execErr := queries.RecordRelayChangeEvent(ctx, dbgen.RecordRelayChangeEventParams{
+			OrgID:            organization,
+			IntegrationID:    delta.IntegrationID,
+			Namespace:        change.Namespace,
+			ObjectKind:       int16(change.Kind),
+			ObjectName:       change.Name,
+			ObjectUid:        change.UID,
+			ObservedRevision: change.ObservedRevision,
+			ChangeKind:       kind,
+			ObservedAt:       delta.ObservedAt,
+			Fields:           fields,
+		})
 		if execErr != nil {
 			return changes.Recorded{}, fmt.Errorf("recording a change event: %w", execErr)
 		}
-		inserted += int(tag.RowsAffected())
+		inserted += int(count)
 	}
 
 	if err = advanceChangeScope(
-		ctx, transaction, organization, delta, inserted,
+		ctx, queries, organization, delta, inserted,
 	); err != nil {
 		return changes.Recorded{}, err
 	}
@@ -143,37 +114,21 @@ func (p *Database) RecordInventoryDelta(
 	return changes.Recorded{Inserted: inserted}, nil
 }
 
-func advanceChangeScope(
-	ctx context.Context, transaction pgx.Tx, organization uuid.UUID,
-	delta changes.Delta, inserted int,
-) error {
+func advanceChangeScope(ctx context.Context, queries *dbgen.Queries, organization uuid.UUID, delta changes.Delta, inserted int) error {
+	at := pgtype.Timestamptz{Time: delta.ObservedAt, Valid: true}
 	var err error
 	if delta.Baseline {
-		_, err = transaction.Exec(ctx, `
-			UPDATE change_scope
-			   SET covered_since = CASE
-			           WHEN covered_since IS NULL
-			             OR $3 > 0
-			             OR last_confirmed_at IS NULL
-			             OR $2::timestamptz - last_confirmed_at >
-			                    make_interval(secs => requested_interval_seconds * 2)
-			           THEN $2::timestamptz
-			           ELSE covered_since
-			       END,
-			       baseline_at = GREATEST(coalesce(baseline_at, $2), $2),
-			       last_confirmed_at = GREATEST(coalesce(last_confirmed_at, $2), $2),
-			       policy_revision = GREATEST(policy_revision, $4),
-			       updated_at = now()
-			 WHERE integration_id = $1 AND org_id = $5`,
-			delta.IntegrationID, delta.ObservedAt, inserted, delta.PolicyRevision,
-			organization)
+		err = queries.AdvanceRelayInventoryBaseline(ctx, dbgen.AdvanceRelayInventoryBaselineParams{
+			OrgID:          organization,
+			IntegrationID:  delta.IntegrationID,
+			ObservedAt:     at,
+			Inserted:       int64(inserted),
+			PolicyRevision: delta.PolicyRevision,
+		})
 	} else {
-		_, err = transaction.Exec(ctx, `
-			UPDATE change_scope
-			   SET last_confirmed_at = GREATEST(coalesce(last_confirmed_at, $2), $2),
-			       updated_at = now()
-			 WHERE integration_id = $1 AND org_id = $3`,
-			delta.IntegrationID, delta.ObservedAt, organization)
+		err = queries.AdvanceRelayInventoryDelta(ctx, dbgen.AdvanceRelayInventoryDeltaParams{
+			OrgID: organization, IntegrationID: delta.IntegrationID, ObservedAt: at,
+		})
 	}
 	if err != nil {
 		return fmt.Errorf("advancing the scope's coverage: %w", err)
@@ -188,53 +143,39 @@ func (p *Database) RecordInventoryFreshness(
 	if len(stamps) == 0 {
 		return nil
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return err
 	}
 	for _, stamp := range stamps {
-		var confirmed *time.Time
+		var confirmed pgtype.Timestamptz
 		if stamp.CompletedAt != nil && !stamp.Faulted {
-			confirmed = stamp.CompletedAt
+			confirmed = pgtype.Timestamptz{Time: *stamp.CompletedAt, Valid: true}
 		}
-		if _, err = pool.Exec(ctx, `
-			UPDATE change_scope
-			   SET last_confirmed_at = GREATEST(coalesce(last_confirmed_at, $2), coalesce($2, last_confirmed_at)),
-			       faulted = $3,
-			       truncated = $4,
-			       updated_at = now()
-			 WHERE integration_id = $1
-			   AND org_id = $5
-			   AND integration_id IN (
-			       SELECT integration_id FROM integration
-			        WHERE org_id = $5 AND relay_id = $6)`,
-			stamp.IntegrationID, confirmed, stamp.Faulted, stamp.Truncated,
-			organization, registrationID); err != nil {
+		if err := p.queries.RecordRelayInventoryFreshness(ctx, dbgen.RecordRelayInventoryFreshnessParams{
+			OrgID:          organization,
+			IntegrationID:  stamp.IntegrationID,
+			RegistrationID: registrationID,
+			ConfirmedAt:    confirmed,
+			Faulted:        stamp.Faulted,
+			Truncated:      stamp.Truncated,
+		}); err != nil {
 			return fmt.Errorf("recording inventory freshness: %w", err)
 		}
 	}
 	return nil
 }
 
-func (p *Database) PruneChangesBefore(
-	ctx context.Context, before time.Time, limit int,
-) (int64, error) {
+func (p *Database) PruneChangesBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
-	tag, err := p.pool.Exec(ctx, `
-			DELETE FROM change_event
-			 WHERE change_event_id IN (
-			       SELECT change_event_id
-			         FROM change_event
-			        WHERE received_at < $1
-			        ORDER BY received_at, change_event_id
-			        LIMIT $2
-			       )`, before, limit)
+	count, err := p.queries.PruneRelayInventoryChanges(ctx, dbgen.PruneRelayInventoryChangesParams{
+		BeforeAt: pgtype.Timestamptz{Time: before, Valid: true}, RowLimit: int64(limit),
+	})
 	if err != nil {
 		return 0, fmt.Errorf("pruning the changes: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return count, nil
 }
 
 func compareChanges(a, b changes.Change) int {
@@ -254,50 +195,36 @@ func orEmptyFields(fields []changes.FieldChange) []changes.FieldChange {
 func (p *Database) WorkloadInventory(
 	ctx context.Context, organization uuid.UUID, limit int,
 ) ([]string, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `
-		SELECT latest.integration_id, scope.covered_since, scope.last_confirmed_at,
-		       scope.faulted, scope.truncated, namespace, object_kind, object_name
-		  FROM (
-		      SELECT DISTINCT ON (integration_id, namespace, object_kind, object_name)
-		             integration_id, namespace, object_kind, object_name, change_kind
-		        FROM change_event
-		       WHERE org_id = $1 AND object_kind IN ($2, $3, $4)
-		       ORDER BY integration_id, namespace, object_kind, object_name, observed_at DESC, change_event_id DESC
-		  ) latest
-		  JOIN change_scope scope
-		    ON scope.org_id = $1 AND scope.integration_id = latest.integration_id
-		 WHERE change_kind <> $5
-		 ORDER BY namespace, object_name, latest.integration_id
-		 LIMIT $6`,
-		organization, int16(changes.KindDeployment),
-		int16(changes.KindStatefulSet), int16(changes.KindDaemonSet),
-		int16(changes.ChangeDeleted), limit)
+	rows, err := p.queries.ListWorkloadInventory(ctx, dbgen.ListWorkloadInventoryParams{
+		OrgID:       organization,
+		Deployment:  int16(changes.KindDeployment),
+		StatefulSet: int16(changes.KindStatefulSet),
+		DaemonSet:   int16(changes.KindDaemonSet),
+		DeletedKind: int16(changes.ChangeDeleted),
+		RowLimit:    int64(limit),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("reading the workload inventory: %w", err)
 	}
-	defer rows.Close()
 
 	var digest []string
-	for rows.Next() {
-		var integration uuid.UUID
-		var namespace, name string
-		var coveredSince, lastConfirmed *time.Time
-		var faulted, truncated bool
-		var kind int16
-		if err := rows.Scan(&integration, &coveredSince, &lastConfirmed,
-			&faulted, &truncated, &namespace, &kind, &name); err != nil {
+	for _, row := range rows {
+		if err := checkFiniteTimestamps(row.CoveredSince, row.LastConfirmedAt); err != nil {
 			return nil, fmt.Errorf("reading a workload identity: %w", err)
 		}
-		digest = append(digest, "integration "+integration.String()+" "+
-			inventoryCoverage(coveredSince, lastConfirmed, faulted, truncated)+" "+
-			namespace+"/"+changes.ObjectKind(kind).String()+" "+name)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading the workload inventory: %w", err)
+		var coveredSince, lastConfirmed *time.Time
+		if row.CoveredSince.Valid {
+			coveredSince = &row.CoveredSince.Time
+		}
+		if row.LastConfirmedAt.Valid {
+			lastConfirmed = &row.LastConfirmedAt.Time
+		}
+		digest = append(digest, "integration "+row.WorkloadIntegrationID.String()+" "+
+			inventoryCoverage(coveredSince, lastConfirmed, row.Faulted, row.Truncated)+" "+
+			row.Namespace+"/"+changes.ObjectKind(row.ObjectKind).String()+" "+row.ObjectName)
 	}
 	return digest, nil
 }
