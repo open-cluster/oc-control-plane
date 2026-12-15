@@ -152,10 +152,13 @@ var enumColumns = map[string]map[string][]int{
 	"slack_reply.go":              {"status": append(append([]int(nil), slackReplyValues...), investigationStatusValues...), "role": conversationRoleValues},
 	"investigation.go": {"status": append(append(append([]int(nil), investigationStatusValues...),
 		incidentStatusValues...), jobStatusValues...)},
-	"execution.go":             {"status": investigationStatusValues, "role": conversationRoleValues},
-	"execution_snapshot.go":    {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "role": conversationRoleValues},
-	"conversation_messages.go": {"role": conversationRoleValues},
-	"investigation_lease.go":   {"status": investigationStatusValues},
+	"execution.go": {"status": investigationStatusValues, "role": conversationRoleValues},
+
+	"GetChatExecutionSnapshot":          {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "role": conversationRoleValues},
+	"GetInvestigationExecutionSnapshot": {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "status": investigationStatusValues},
+	"GetSlackReplyExecutionSnapshot":    {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "role": conversationRoleValues},
+	"conversation_messages.go":          {"role": conversationRoleValues},
+	"investigation_lease.go":            {"status": investigationStatusValues},
 	"conversation.go": {
 		"status": append(append([]int(nil), investigationStatusValues...),
 			incidentStatusValues...),
