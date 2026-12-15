@@ -65,17 +65,22 @@ func TestAgentRecoveryKeepsLastCompletedConversation(t *testing.T) {
 	if err := database.AgentStateSaver(org, interrupted).SaveState(ctx, interrupted.SessionID(), snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.SaveChatDraft(ctx, org, interrupted, "An unfinished reply", "fixture"); err != nil {
-		t.Fatal(err)
-	}
+	live := &execution.Live{}
+	publish, end := live.Begin(org, interrupted.ID, interrupted.LeaseToken)
+	defer end()
+	publish("fixture", "An unfinished reply")
 	for range 2 {
 		state, err := database.CancelChatExecution(ctx, principal, org, chat.ID, interrupted.ID)
+		state, _ = live.Apply(org, state)
 		if err != nil || state.Status != "cancelled" || state.DraftText != "" || state.Message != nil {
 			t.Fatalf("cancelled execution = %+v: %v", state, err)
 		}
 	}
-	if err := database.SaveChatDraft(ctx, org, interrupted, "A stale reply", "fixture"); !errors.Is(err, storage.ErrAgentLeaseLost) {
-		t.Fatalf("draft write after cancellation = %v", err)
+	publish("fixture", "A stale reply")
+	cancelled, err := database.ChatExecutionSnapshot(ctx, principal, org, chat.ID, interrupted.ID)
+	cancelled, _ = live.Apply(org, cancelled)
+	if err != nil || cancelled.Status != execution.Cancelled || cancelled.DraftText != "" {
+		t.Fatalf("stale text after cancellation: %+v, %v", cancelled, err)
 	}
 	state, err := database.CancelChatExecution(ctx, principal, org, chat.ID, first.ID)
 	if err != nil || state.Status != "completed" || state.Message == nil || state.Message.Text != "Port saved." {
@@ -1159,13 +1164,18 @@ func writeAgentAnswer(w http.ResponseWriter, answer string) {
 	_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 }
 
-func startFixtureAgentWorker(t *testing.T, ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare ocagent.PrepareExecution) <-chan struct{} {
+func startFixtureAgentWorker(t *testing.T, ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare ocagent.PrepareExecution, previews ...*execution.Live) <-chan struct{} {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var live *execution.Live
+		if len(previews) > 0 {
+			live = previews[0]
+		}
 		ocagent.Workers{
+			Live:     live,
 			Database: db,
 			Count:    1,
 			Wake:     wake,

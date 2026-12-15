@@ -13,6 +13,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/auth/identity"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/incident"
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
@@ -32,6 +33,7 @@ type Handlers struct {
 	AgentAvailable           bool
 	PostmortemAvailable      bool
 	StreamContext            context.Context
+	Live                     *execution.Live
 	InvestigationWindowLead  time.Duration
 	Sealer                   seal.Sealer
 	Origin                   string
@@ -125,6 +127,7 @@ func (h Handlers) Routes() []authz.Route {
 		MaxPending:     h.MaxPendingInvestigations,
 	}.Routes()...)
 	routes = append(routes, conversation.Handlers{
+		Live:           h.Live,
 		Resolve:        h.Identity.Resolve,
 		StreamContext:  h.StreamContext,
 		Store:          h.Database,

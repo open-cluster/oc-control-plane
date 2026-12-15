@@ -118,10 +118,10 @@ func (p *Database) AdvanceSlackReply(ctx context.Context, org, id, owner uuid.UU
 const slackReplySnapshotQuery = `
 	SELECT e.execution_id, r.conversation_id, e.investigation_id,
 	       ` + snapshotExecutionStatus + `,
-	       CASE WHEN ` + activeSnapshotLease + ` THEN e.draft_text END,
+	       CASE WHEN ` + activeSnapshotLease + ` THEN e.lease_token END,
 	       m.sequence, m.text,
 	       activity.tools,
-	       CASE WHEN e.status = 'needs_input' THEN jsonb_build_object('occurrenceId', e.pending_input -> 'occurrenceId') END, ''::text, 0::bigint
+	       CASE WHEN e.status = 'needs_input' THEN jsonb_build_object('occurrenceId', e.pending_input -> 'occurrenceId') END, 0::bigint
 	  FROM slack_reply r
 	  JOIN slack_conversation s USING (org_id, conversation_id)
 	  JOIN conversation c USING (org_id, conversation_id)

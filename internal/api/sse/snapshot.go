@@ -25,7 +25,7 @@ const (
 
 // Stream writes changes from authorized execution snapshots. Its request context never owns the execution.
 func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.Context,
-	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission, allowDeltas bool,
+	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission, allowDeltas bool, live *execution.Live,
 	read func(context.Context) (execution.Snapshot, error), fail func(http.ResponseWriter, *http.Request, error),
 ) {
 	incremental := allowDeltas && request.URL.RawQuery == "format=delta"
@@ -76,19 +76,35 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			_ = controller.SetWriteDeadline(time.Now().Add(writeTimeout))
 		}
 	}()
+	var durable execution.Snapshot
+	var nextRead time.Time
+	poll := time.NewTicker(pollInterval)
+	defer poll.Stop()
 	for stillAuthorized() {
-		readCtx, stop := context.WithTimeout(ctx, readTimeout)
-		snapshot, err := read(readCtx)
-		stop()
-		if err != nil {
-			if last == nil && ctx.Err() == nil {
-				fail(writer, request, err)
+		refreshed := !time.Now().Before(nextRead)
+		if refreshed {
+			readCtx, stop := context.WithTimeout(ctx, readTimeout)
+			current, err := read(readCtx)
+			stop()
+			if err != nil {
+				if last == nil && ctx.Err() == nil {
+					fail(writer, request, err)
+				}
+				return
 			}
-			return
+			durable = current
+			nextRead = time.Now().Add(pollInterval)
+		}
+		snapshot, liveChanged := live.Apply(original.Organization(), durable)
+		// Read the committed state before clearing text from an ended local attempt.
+		if !refreshed && liveChanged == nil && last != nil && last.DraftID != "" && snapshot.Status == execution.Running {
+			nextRead = time.Time{}
+			continue
 		}
 		if !stillAuthorized() {
 			return
 		}
+		var err error
 		changed := last == nil || !reflect.DeepEqual(*last, snapshot)
 		if changed || time.Since(lastWrite) >= heartbeat {
 			if err := controller.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
@@ -130,7 +146,9 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(pollInterval):
+		case <-poll.C:
+			nextRead = time.Time{}
+		case <-liveChanged:
 		}
 	}
 }

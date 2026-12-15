@@ -802,8 +802,11 @@ paths:
       description: >
         Connect or reconnect to receive a full snapshot. With format=delta, a text-delta
         event carries executionId and text to append to the current draft. Snapshot
-        events replace the draft and carry state changes, resets and committed output.
-        Disconnecting leaves the execution running.
+        events replace the provisional text and carry state changes, resets and committed output.
+        Live text is held by the running process; reconnecting to that process restores
+        the current text. A process restart restores durable execution state, not the
+        provisional text. Disconnecting leaves execution running. Live Chat streaming
+        currently requires a single control-plane replica.
       tags: [Conversations]
       parameters:
         - name: format

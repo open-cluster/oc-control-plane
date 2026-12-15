@@ -13,6 +13,7 @@ type Snapshot struct {
 	ConversationID   uuid.UUID         `json:"conversationId,omitzero"`
 	InvestigationID  uuid.UUID         `json:"investigationId,omitzero"`
 	Status           Status            `json:"status"`
+	LeaseToken       uuid.UUID         `json:"-"`
 	DraftID          string            `json:"-"`
 	SteeringRevision int64             `json:"steeringRevision,omitempty"`
 	DraftText        string            `json:"draftText,omitempty"`

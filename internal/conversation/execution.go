@@ -25,6 +25,7 @@ func (h Handlers) readExecution(writer http.ResponseWriter, request *http.Reques
 		h.fail(writer, request, err)
 		return
 	}
+	snapshot, _ = h.Live.Apply(org, snapshot)
 	writer.Header().Set("Cache-Control", "no-store")
 	writeJSON(writer, http.StatusOK, snapshot)
 }
@@ -34,7 +35,7 @@ func (h Handlers) streamExecution(writer http.ResponseWriter, request *http.Requ
 	if !ok {
 		return
 	}
-	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.ConversationRead, true,
+	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.ConversationRead, true, h.Live,
 		func(ctx context.Context) (execution.Snapshot, error) {
 			return h.Store.ChatExecutionSnapshot(ctx, principal, org, conversationID, executionID)
 		}, h.fail)

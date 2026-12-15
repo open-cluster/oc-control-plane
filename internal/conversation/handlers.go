@@ -17,6 +17,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
@@ -31,6 +32,7 @@ type Handlers struct {
 	AgentAvailable bool
 	Resolve        func(*http.Request) (authz.Principal, error)
 	StreamContext  context.Context
+	Live           *execution.Live
 }
 
 func (h Handlers) Routes() []authz.Route {

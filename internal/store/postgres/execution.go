@@ -334,7 +334,7 @@ func (p *Database) claimEligibleAgentExecution(
 	var slackChat bool
 	execution, err := scanAgentExecution(tx.QueryRow(ctx, `
 		UPDATE agent_execution AS e
-		   SET status = 'running', lease_token = $3, lease_expires_at = clock_timestamp() + $4::interval, draft_text = NULL, draft_id = '',
+		   SET status = 'running', lease_token = $3, lease_expires_at = clock_timestamp() + $4::interval,
 		       started_at = coalesce(e.started_at, clock_timestamp())
 		 WHERE e.org_id = $1 AND e.execution_id = $2
 		   `+agentExecutionEligible+`

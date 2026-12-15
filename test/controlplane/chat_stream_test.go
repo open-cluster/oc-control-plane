@@ -98,13 +98,7 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 		dsn = cfg.DatabaseDSN
 	}, app.Options{ModelBaseURL: provider.URL})
 	plane := &integrationPlane{controlPlane: running, api: address, intake: address}
-	readAddress := freeAddress(t)
-	replica := startControlPlaneRunning(t, func(cfg *config.Config) {
-		cfg.HTTPListenAddress = readAddress
-		cfg.DatabaseDSN = dsn
-	}, app.Options{})
-	reconnect := &integrationPlane{controlPlane: replica, api: readAddress}
-	reconnect.sessionCookie = plane.sessionCookie
+	reconnect := plane
 	proxied := *plane
 	proxied.api = startEventProxy(t, address)
 	status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/conversations", map[string]string{"title": "Streaming"})
@@ -223,7 +217,7 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 	}
 	var writes, reads int
 	err = conn.QueryRow(t.Context(), `
-		SELECT coalesce(sum(calls) FILTER (WHERE query ILIKE '%UPDATE agent_execution%SET draft_text = nullif%'), 0),
+		SELECT coalesce(sum(calls) FILTER (WHERE query ILIKE '%UPDATE agent_execution%SET draft_text%'), 0),
 		       coalesce(sum(calls) FILTER (WHERE query LIKE 'SELECT e.execution_id, c.conversation_id,%activity.tools%'), 0)
 		  FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&writes, &reads)
 	if err != nil {
@@ -231,8 +225,8 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 	}
 	t.Logf("first text through proxy in %s, %d draft writes and %d snapshot reads for %d trailing deltas",
 		latency, writes, reads, chunks)
-	if writes < 2 || writes > 12 || reads < 3 || reads > 12 {
-		t.Fatalf("expected bounded database activity, got %d writes and %d reads", writes, reads)
+	if writes != 0 || reads < 2 || reads > 12 {
+		t.Fatalf("expected no provisional writes and bounded snapshot reads, got %d writes and %d reads", writes, reads)
 	}
 	if calls.Load() != 1 {
 		t.Fatal("reconnect requested a second native reply")

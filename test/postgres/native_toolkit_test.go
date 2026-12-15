@@ -119,11 +119,12 @@ func TestNativeToolkitCommitsFastReadBeforeTheBatchCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	live := &executionview.Live{}
 	startFixtureAgentWorker(t, ctx, database, nil, func(ctx context.Context, org uuid.UUID, claim storage.AgentExecution) (ocagent.ExecutionProfile, error) {
 		profile := ocagent.ExecutionProfile{Config: ocagent.Config{Name: "fixture", Model: client}}
 		err := profile.UseIntegrationTools(ctx, database, catalog, sealer, slog.Default(), org, claim)
 		return profile, err
-	})
+	}, live)
 	for range 2 {
 		select {
 		case query := <-started:
@@ -160,6 +161,7 @@ func TestNativeToolkitCommitsFastReadBeforeTheBatchCompletes(t *testing.T) {
 		t.Fatal("the fast observation was not committed safely before native batch publication")
 	}
 	snapshot, err := database.ChatExecutionSnapshot(ctx, authz.Principal{}, org, chat.ID, execution.ID)
+	snapshot, _ = live.Apply(org, snapshot)
 	if err != nil || snapshot.DraftText != "Checking metrics." || !slices.ContainsFunc(snapshot.Tools, func(run executionview.ToolActivity) bool {
 		return run.ToolRunID == id && run.Status == "succeeded" && run.FinishedAt != nil
 	}) || !slices.ContainsFunc(snapshot.Tools, func(run executionview.ToolActivity) bool {
@@ -175,6 +177,7 @@ func TestNativeToolkitCommitsFastReadBeforeTheBatchCompletes(t *testing.T) {
 	}
 	for {
 		current, err := database.ChatExecutionSnapshot(ctx, authz.Principal{}, org, chat.ID, execution.ID)
+		current, _ = live.Apply(org, current)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -3,7 +3,7 @@ SELECT conversation_id, investigation_id FROM agent_execution
     WHERE org_id = sqlc.arg(org_id) AND execution_id = sqlc.arg(execution_id);
 
 -- name: EndAgentLease :exec
-UPDATE agent_execution SET status = sqlc.arg(status)::text, lease_token = NULL, lease_expires_at = NULL, draft_text = NULL, draft_id = '',
+UPDATE agent_execution SET status = sqlc.arg(status)::text, lease_token = NULL, lease_expires_at = NULL,
        reply_message_sequence = nullif(sqlc.arg(reply_sequence)::bigint, 0),
        pending_input = CASE
            WHEN sqlc.arg(status)::text = 'cancelled' OR (sqlc.arg(status)::text = 'failed' AND NOT coalesce(pending_input ? 'answerDigest', false)) THEN NULL
@@ -30,7 +30,7 @@ WHERE org_id = sqlc.arg(org_id) AND execution_id = sqlc.arg(execution_id);
 
 -- name: RevokeAgentExecution :one
 WITH revoked AS (
-    UPDATE agent_execution execution SET status = 'cancelled', lease_token = NULL, lease_expires_at = NULL, draft_text = NULL, draft_id = '', pending_input = NULL
+    UPDATE agent_execution execution SET status = 'cancelled', lease_token = NULL, lease_expires_at = NULL, pending_input = NULL
      WHERE execution.org_id = sqlc.arg(org_id)::uuid AND ((execution.conversation_id = sqlc.narg(conversation_id)::uuid AND execution.execution_id = sqlc.narg(execution_id)::uuid) OR execution.investigation_id = sqlc.narg(investigation_id)::uuid)
        AND execution.status IN ('queued', 'running', 'needs_input')
      RETURNING execution.execution_id
@@ -42,12 +42,6 @@ SELECT coalesce((SELECT r.execution_id FROM revoked r), '00000000-0000-0000-0000
        EXISTS (SELECT 1 FROM revoked) AS revoked,
        EXISTS (SELECT 1 FROM agent_execution e WHERE e.org_id = sqlc.arg(org_id)::uuid
     AND ((e.conversation_id = sqlc.narg(conversation_id)::uuid AND e.execution_id = sqlc.narg(execution_id)::uuid) OR e.investigation_id = sqlc.narg(investigation_id)::uuid)) AS found;
-
--- name: UpdateChatDraft :exec
-UPDATE agent_execution
-SET draft_text = nullif(sqlc.arg(draft_text)::text, ''), draft_id = sqlc.arg(draft_id)::text
-WHERE org_id = sqlc.arg(org_id) AND execution_id = sqlc.arg(execution_id)
-  AND (draft_text IS DISTINCT FROM nullif(sqlc.arg(draft_text)::text, '') OR draft_id IS DISTINCT FROM sqlc.arg(draft_id)::text);
 
 -- name: QueueInvestigationExecution :one
 INSERT INTO agent_execution (org_id, execution_id, investigation_id)
