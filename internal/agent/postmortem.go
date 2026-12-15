@@ -22,10 +22,7 @@ import (
 //go:embed postmortem.schema.json
 var postmortemDraftSchema json.RawMessage
 
-const (
-	maxPostmortemPromptBytes = 32 * 1024
-	maxPostmortemOutputBytes = 16 * 1024
-)
+const maxPostmortemPromptBytes = 32 * 1024
 
 type postmortemSnapshot struct {
 	IncidentID          uuid.UUID
@@ -116,9 +113,6 @@ func PostmortemDraft(chat model.ChatModel, modelSecret string) postmortem.DraftG
 			}
 			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 		}
-		if len(response) > maxPostmortemOutputBytes {
-			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
-		}
 		return parsePostmortemReport(snapshot, []byte(redactModelSecret(string(response), secrets)))
 	}
 }
@@ -174,7 +168,7 @@ func newPostmortemSnapshot(input postmortem.GenerationInput, author string) post
 
 func parsePostmortemReport(snapshot postmortemSnapshot, raw []byte) (postmortem.Postmortem, error) {
 	var report postmortemReport
-	if len(raw) > maxPostmortemOutputBytes || !json.Valid(raw) {
+	if !json.Valid(raw) {
 		return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
