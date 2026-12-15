@@ -1,12 +1,14 @@
 package sse
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
@@ -22,12 +24,13 @@ const (
 	authTimeout  = 5 * time.Second
 )
 
-// Stream writes changed snapshots. Its request context never owns the execution.
+// Stream writes changes from authorized execution snapshots. Its request context never owns the execution.
 func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.Context,
-	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission,
+	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission, allowDeltas bool, live *execution.Live,
 	read func(context.Context) (execution.Snapshot, error), fail func(http.ResponseWriter, *http.Request, error),
 ) {
-	if request.URL.RawQuery != "" {
+	incremental := allowDeltas && request.URL.RawQuery == "format=delta"
+	if request.URL.RawQuery != "" && !incremental {
 		writer.Header().Set("Content-Type", "application/json")
 		writer.WriteHeader(http.StatusBadRequest)
 		_, _ = fmt.Fprintln(writer, `{"error":"snapshot streams do not accept query parameters"}`)
@@ -66,7 +69,7 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			current.HavePermission(permission)
 	}
 	controller := http.NewResponseController(writer)
-	var last []byte
+	var last *execution.Snapshot
 	var lastWrite time.Time
 	defer func() {
 		if last != nil {
@@ -74,21 +77,36 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			_ = controller.SetWriteDeadline(time.Now().Add(writeTimeout))
 		}
 	}()
+	var durable execution.Snapshot
+	refresh := true
+	poll := time.NewTicker(pollInterval)
+	defer poll.Stop()
 	for stillAuthorized() {
-		readCtx, stop := context.WithTimeout(ctx, readTimeout)
-		snapshot, err := read(readCtx)
-		stop()
-		if err != nil {
-			if last == nil && ctx.Err() == nil {
-				fail(writer, request, err)
+		if refresh {
+			readCtx, stop := context.WithTimeout(ctx, readTimeout)
+			current, err := read(readCtx)
+			stop()
+			if err != nil {
+				if last == nil && ctx.Err() == nil {
+					fail(writer, request, err)
+				}
+				return
 			}
+			durable = current
+			refresh = false
+		}
+		snapshot, liveChanged := live.Apply(original.Organization(), durable)
+		// A durable read can race publication and projection cleanup. Keep the last
+		// preview while the durable snapshot still authorizes that running lease.
+		if liveChanged == nil && last != nil && snapshot.Status == execution.Running &&
+			snapshot.LeaseToken != uuid.Nil && snapshot.LeaseToken == last.LeaseToken {
+			snapshot.DraftID, snapshot.DraftText = last.DraftID, last.DraftText
+		}
+		if !stillAuthorized() {
 			return
 		}
-		body, err := json.Marshal(snapshot)
-		if err != nil || !stillAuthorized() {
-			return
-		}
-		changed := !bytes.Equal(last, body)
+		var err error
+		changed := last == nil || !reflect.DeepEqual(*last, snapshot)
 		if changed || time.Since(lastWrite) >= heartbeat {
 			if err := controller.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 				if last == nil {
@@ -102,8 +120,22 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 				writer.Header().Set("X-Accel-Buffering", "no")
 			}
 			if changed {
-				_, err = fmt.Fprintf(writer, "event: snapshot\ndata: %s\n\n", body)
-				last = body
+				name, payload := "snapshot", any(snapshot)
+				if incremental && last != nil {
+					if suffix := draftSuffix(*last, snapshot); suffix != "" {
+						name = "text-delta"
+						payload = struct {
+							ExecutionID string `json:"executionId"`
+							Text        string `json:"text"`
+						}{ExecutionID: snapshot.ExecutionID.String(), Text: suffix}
+					}
+				}
+				body, encodeErr := json.Marshal(payload)
+				if encodeErr != nil || !stillAuthorized() {
+					return
+				}
+				_, err = fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", name, body)
+				last = &snapshot
 			} else {
 				_, err = fmt.Fprint(writer, ": keep-alive\n\n")
 			}
@@ -112,10 +144,28 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			}
 			lastWrite = time.Now()
 		}
+		if !incremental {
+			liveChanged = nil
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(pollInterval):
+		case <-poll.C:
+			refresh = true
+		case <-liveChanged:
 		}
 	}
+}
+
+func draftSuffix(previous, current execution.Snapshot) string {
+	offset := len(previous.DraftText)
+	if current.DraftID == "" || current.Terminal() || len(current.DraftText) <= offset {
+		return ""
+	}
+	previous.DraftText = current.DraftText
+	if !reflect.DeepEqual(previous, current) {
+		return ""
+	}
+	// The live producer only appends sanitized text within one model call.
+	return current.DraftText[offset:]
 }

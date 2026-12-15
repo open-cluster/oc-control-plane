@@ -752,7 +752,8 @@ func TestChatTitlesRunConcurrentlyWithOneExecutionWorker(t *testing.T) {
 }
 func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	var modelCalls atomic.Int32
-	questioner := recoveryFixtureModel(t, serveWebAskUser(t, &modelCalls))
+	note := "Grant permission to query the revoked metrics Integration. " + strings.Repeat("x", 9000)
+	questioner := recoveryFixtureModel(t, serveWebAskUser(t, &modelCalls, note))
 	plane, _ := agentPlane(t, questioner)
 	org := uuid.MustParse(surfaceOrg)
 	db := openDatabase(t, plane.dsn)
@@ -848,7 +849,7 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	address = restarted.base(surfaceOrg) + "/conversations/" + chat + "/executions/" + admission.ExecutionID
 	answer := func(option string) map[string]any {
 		return map[string]any{"occurrenceId": occurrence, "answers": []map[string]any{{"question": "Which region?", "selected": []string{option},
-			"other": "Grant permission to query the revoked metrics Integration."}}}
+			"other": note}}}
 	}
 	answerURL := address + "/input"
 	conn, err := pgx.Connect(t.Context(), plane.dsn)
@@ -895,7 +896,7 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	}
 	setRole("admin")
 	oversized := answer("West")
-	oversized["answers"].([]map[string]any)[0]["other"] = strings.Repeat("x", 8193)
+	oversized["answers"].([]map[string]any)[0]["other"] = strings.Repeat("x", 32<<10)
 	if code, body := restarted.call(t, http.MethodPost, answerURL, oversized); code != http.StatusBadRequest {
 		t.Fatalf("oversized clarification answer = %d %s", code, body)
 	}
@@ -951,7 +952,7 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	}
 }
 
-func serveWebAskUser(t *testing.T, calls *atomic.Int32) http.HandlerFunc {
+func serveWebAskUser(t *testing.T, calls *atomic.Int32, note string) http.HandlerFunc {
 	const queued = "Check the next rollout too."
 	return func(w http.ResponseWriter, r *http.Request) {
 		request, ok := readRecoveryProviderRequest(t, w, r)
@@ -974,7 +975,7 @@ func serveWebAskUser(t *testing.T, calls *atomic.Int32) http.HandlerFunc {
 				}
 				var output string
 				_ = json.Unmarshal(msg.Content, &output)
-				answered = answered || (msg.ToolCallID == "ask-region" && strings.Contains(output, "West"))
+				answered = answered || (msg.ToolCallID == "ask-region" && strings.Contains(output, "West") && strings.Contains(output, note))
 				denied = denied || (msg.ToolCallID == "disallowed-operation" && strings.Contains(output, "not found or not active"))
 			}
 			switch {

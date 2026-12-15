@@ -110,8 +110,13 @@ bounded Incident snapshot. OpenCluster verifies citations and revisions before s
 
 Findings require citations to successful reads. Failed or skipped reads can explain
 limitations. Action Proposals for obtaining missing evidence may omit citations. Chat and
-Investigation streams send the current execution snapshot on connect. Chat can show
-provisional text from the current model call. A terminal snapshot links to the committed
+Investigation streams send the current execution snapshot on connect and reconnect.
+Chat can request incremental text directly from the running control-plane process between snapshots.
+Snapshot-only clients receive changes on the regular execution poll.
+The current provisional text is retained in memory, not stored in PostgreSQL. Browser reconnects
+to the same running process restore that text; a process restart recovers durable execution
+state, not the unfinished text. Live Chat text requires a single control-plane replica for now.
+Model-call resets and execution state changes send full snapshots. A terminal snapshot links to the committed
 Investigation or includes the committed Chat Message. Expired executions available for
 another claim appear as queued. Active Tools stay above recent results, and interrupted
 attempts are distinguishable from failed reads. Tool completion appears after the

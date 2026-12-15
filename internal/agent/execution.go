@@ -44,12 +44,12 @@ type ExecutionProfile struct {
 type PrepareExecution func(context.Context, uuid.UUID, storage.AgentExecution) (ExecutionProfile, error)
 
 func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan struct{}, prepare PrepareExecution,
-	logger *slog.Logger, modelSecret string,
+	logger *slog.Logger, modelSecret string, live *executionstate.Live,
 ) {
 	for ctx.Err() == nil {
 		org, execution, err := db.ClaimNextAgentExecution(ctx, executionLease)
 		if err == nil {
-			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, modelSecret)
+			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, modelSecret, live)
 			if err == nil || errors.Is(err, storage.ErrAgentLeaseLost) {
 				continue
 			}
@@ -72,7 +72,7 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 }
 
 func runClaimedExecution(processCtx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
-	prepare PrepareExecution, logger *slog.Logger, modelSecret string,
+	prepare PrepareExecution, logger *slog.Logger, modelSecret string, live *executionstate.Live,
 ) error {
 	ctx, revoke := context.WithCancelCause(processCtx)
 	monitored := make(chan struct{})
@@ -178,6 +178,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		recovering:     recovering,
 		recoveredUsage: recoveredUsage,
 		modelSecret:    modelSecret,
+		live:           live,
 	}
 	if execution.ConversationID != uuid.Nil {
 		return reply.runChat(processCtx, ctx, runCtx, stop, profile)
@@ -194,6 +195,7 @@ type claimedReply struct {
 	recovering     bool
 	recoveredUsage investigation.Usage
 	modelSecret    string
+	live           *executionstate.Live
 }
 
 // runNativeReply returns a terminal checkpoint for product publication. A nil
@@ -202,7 +204,7 @@ func (r claimedReply) runNativeReply(
 	processCtx, leaseCtx, runCtx context.Context,
 	stop context.CancelFunc,
 	input func(context.Context) (string, error),
-	saveDraft func(context.Context, string) error,
+	publishText func(string, string),
 	askUser func(event.RequireExternalExecutionEvent) (bool, error),
 ) (*agent.AgentState, investigation.Usage, error) {
 	var (
@@ -230,7 +232,7 @@ func (r claimedReply) runNativeReply(
 		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 	}
 
-	outcome, runErr := drainExecution(runCtx, stream, saveDraft, askUser, r.modelSecret)
+	outcome, runErr := drainExecution(runCtx, stream, publishText, askUser, r.modelSecret)
 	usage = r.recoveredUsage.Add(outcome.usage)
 	if outcome.unsupportedInput || outcome.parked || runErr != nil {
 		stop()
@@ -303,28 +305,17 @@ type executionOutcome struct {
 	usage            investigation.Usage
 }
 
-func drainExecution(ctx context.Context, stream <-chan event.Event, saveDraft func(context.Context, string) error,
+func drainExecution(ctx context.Context, stream <-chan event.Event, publishText func(string, string),
 	askUser func(event.RequireExternalExecutionEvent) (bool, error), modelSecret string,
 ) (executionOutcome, error) {
 	var outcome executionOutcome
-	draft := executionDraft{
-		persist:     saveDraft,
-		secretForms: modelSecretForms(modelSecret),
-		savedText:   new(""),
-	}
-	defer draft.stopTimer()
+	preview := liveText{publish: publishText, secrets: modelSecretForms(modelSecret)}
 	for {
 		select {
 		case <-ctx.Done():
 			return outcome, context.Cause(ctx)
-		case <-draft.flushReady():
-			draft.timer = nil
-			draft.flush(ctx)
 		case item, open := <-stream:
 			if !open {
-				if outcome.completed {
-					draft.flush(ctx)
-				}
 				return outcome, nil
 			}
 			switch item := item.(type) {
@@ -344,9 +335,9 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, saveDraft fu
 			case event.ReplyEndEvent:
 				outcome.completed = item.FinishedReason == types.ReplyCompleted && item.Error == nil
 			case event.ModelCallStartEvent:
-				draft.startModelCall(ctx)
+				preview.start(item.GetEventID())
 			case event.TextBlockDeltaEvent:
-				draft.appendText(ctx, item.Delta)
+				preview.append(item.Delta)
 			case event.ModelCallEndEvent:
 				outcome.usage.InputTokens += int64(item.InputTokens) + int64(item.CacheCreationTokens) + int64(item.CacheReadTokens)
 				outcome.usage.OutputTokens += int64(item.OutputTokens)

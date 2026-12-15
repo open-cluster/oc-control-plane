@@ -14,7 +14,7 @@ func (h Handlers) streamEvents(writer http.ResponseWriter, request *http.Request
 	if !ok {
 		return
 	}
-	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.InvestigationRead,
+	sse.Stream(writer, request, h.StreamContext, h.Resolve, authz.InvestigationRead, false, nil,
 		func(ctx context.Context) (execution.Snapshot, error) {
 			snapshot, err := h.Store.InvestigationExecutionSnapshot(ctx, organization, id)
 			if err == nil && snapshot.Status == execution.Completed {

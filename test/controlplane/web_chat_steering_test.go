@@ -23,6 +23,7 @@ func TestChatSteeringUsesTheActiveTurnAndPreservesQueuedInput(t *testing.T) {
 	const duringTool = "Exclude canary traffic"
 	modelStarted, releaseModel := make(chan struct{}), make(chan struct{})
 	toolStarted, releaseTool := make(chan struct{}), make(chan struct{})
+	applied, releaseReply := make(chan struct{}), make(chan struct{})
 
 	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(toolStarted)
@@ -60,7 +61,13 @@ func TestChatSteeringUsesTheActiveTurnAndPreservesQueuedInput(t *testing.T) {
 			}
 		case call == 2 && toolResult && strings.Count(text, duringModel) == 1 &&
 			strings.Count(text, duringTool) == 1 && !strings.Contains(text, queued):
-			writeRecoveryText(w, "Rollout scoped to West.")
+			close(applied)
+			select {
+			case <-releaseReply:
+				writeRecoveryText(w, "Rollout scoped to West.")
+			case <-r.Context().Done():
+			case <-t.Context().Done():
+			}
 		case call == 3 && toolResult && strings.Count(text, duringModel) == 1 &&
 			strings.Count(text, duringTool) == 1 && strings.Count(text, queued) == 1:
 			writeRecoveryText(w, "Billing checked separately.")
@@ -110,6 +117,19 @@ func TestChatSteeringUsesTheActiveTurnAndPreservesQueuedInput(t *testing.T) {
 			t.Fatalf("steer during inference = %d: %s", status, body)
 		}
 	}
+	assertRevision := func(want int64) {
+		t.Helper()
+		status, body := plane.call(t, http.MethodGet, base+"/executions/"+active, nil)
+		var snapshot struct {
+			Status           string
+			SteeringRevision int64
+		}
+		decodeInto(t, body, &snapshot)
+		if status != http.StatusOK || snapshot.Status != "running" || snapshot.SteeringRevision != want {
+			t.Fatalf("running steering revision = %d: %s", status, body)
+		}
+	}
+	assertRevision(1)
 	close(releaseModel)
 	select {
 	case <-toolStarted:
@@ -122,6 +142,13 @@ func TestChatSteeringUsesTheActiveTurnAndPreservesQueuedInput(t *testing.T) {
 		t.Fatalf("steer during Tool execution = %d: %s", status, body)
 	}
 	close(releaseTool)
+	select {
+	case <-applied:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the model did not receive applied steering")
+	}
+	assertRevision(4)
+	close(releaseReply)
 	awaitChatMessages(t, plane, path+"/messages", 6)
 	status, body = plane.call(t, http.MethodGet, base+"/messages", nil)
 	if status != http.StatusOK || strings.Count(body, `"steeringStatus":"applied"`) != 2 || calls.Load() != 3 {

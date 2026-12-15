@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
@@ -29,6 +32,7 @@ type Handlers struct {
 	AgentAvailable bool
 	Resolve        func(*http.Request) (authz.Principal, error)
 	StreamContext  context.Context
+	Live           *execution.Live
 }
 
 func (h Handlers) Routes() []authz.Route {
@@ -187,9 +191,8 @@ func (h Handlers) say(writer http.ResponseWriter, request *http.Request) {
 	case text == "":
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a message"})
 		return
-	case len([]rune(text)) > MaxMessageTextLength:
-		writeJSON(writer, http.StatusBadRequest, errorView{
-			Error: "the message must be at most 8192 characters"})
+	case strings.ContainsRune(text, 0):
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "the message must not contain NUL characters"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
@@ -319,14 +322,23 @@ func (h Handlers) decode(
 ) bool {
 	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, maxRequestBytes))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(into); err != nil {
+	err := decoder.Decode(into)
+	if err == nil {
+		// Consume the entire bounded body and accept exactly one JSON value.
+		err = decoder.Decode(new(json.RawMessage))
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
 		writeJSON(writer, http.StatusBadRequest,
-			errorView{
-				Error: "the request body is not what this operation accepts",
-			})
+			errorView{Error: fmt.Sprintf("the request body exceeds %d bytes", maxRequestBytes)})
 		return false
 	}
-	return true
+	writeJSON(writer, http.StatusBadRequest,
+		errorView{Error: "the request body is not what this operation accepts"})
+	return false
 }
 
 func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err error) {
