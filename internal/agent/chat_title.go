@@ -10,13 +10,13 @@ import (
 )
 
 // GenerateChatTitle suggests a bounded title using the configured Chat model.
-func GenerateChatTitle(ctx context.Context, chatModel model.ChatModel, modelSecret, input string) string {
+func GenerateChatTitle(ctx context.Context, llm model.ChatModel, modelSecret, input string) string {
 	var options []model.CallOption
-	if capable, ok := chatModel.(model.ThinkingDisabler); ok {
+	if capable, ok := llm.(model.ThinkingDisabler); ok {
 		options = append(options, capable.DisableThinkingOptions()...)
 	}
 	options = append(options, model.WithMaxTokens(64), model.WithTools(nil))
-	reply, err := chatModel.Chat(ctx, []*message.Msg{
+	reply, err := llm.Chat(ctx, []*message.Msg{
 		message.NewMsg("title", message.RoleSystem, TitleInstructions),
 		message.NewMsg("user", message.RoleUser, input),
 	}, options...)

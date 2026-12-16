@@ -14,11 +14,11 @@ import (
 )
 
 func Start(ctx context.Context, db *storage.Database, logger *slog.Logger,
-	chatModel model.ChatModel, modelSecret string, objects *s3.Store,
+	llm model.ChatModel, modelSecret string, objects *s3.Store,
 ) (func(context.Context) error, error) {
 	workers := river.NewWorkers()
-	river.AddWorker(workers, chatTitleWorker(db, chatModel, modelSecret))
-	river.AddWorker(workers, postmortemGenerationWorker(db, chatModel, modelSecret))
+	river.AddWorker(workers, chatTitleWorker(db, llm, modelSecret))
+	river.AddWorker(workers, postmortemGenerationWorker(db, llm, modelSecret))
 	river.AddWorker(workers, sessionCleanupWorker(db, logger))
 	river.AddWorker(workers, auditRetentionWorker(db, logger))
 	river.AddWorker(workers, changeRetentionWorker(db, logger))
