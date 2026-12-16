@@ -59,18 +59,18 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 	}
 	maxTokens := 0
 
-	var native model.ChatModel
+	var llm model.ChatModel
 	var err error
 	switch provider {
 	case "openrouter":
-		chat := newOpenRouterChatModel(name, key, baseURL, client)
+		router := newOpenRouterChatModel(name, key, baseURL, client)
 		if baseURL == "" {
-			chat.resolveContextWindow(ctx)
+			router.resolveContextWindow(ctx)
 		}
-		return chat, nil
+		return router, nil
 	case "anthropic":
 		maxTokens = anthropicOutputLimit(name)
-		native, err = model.NewAnthropicChatModel(&model.AnthropicConfig{
+		llm, err = model.NewAnthropicChatModel(&model.AnthropicConfig{
 			SecretAPIKey:    credential,
 			BaseURL:         baseURL,
 			Model:           name,
@@ -78,42 +78,42 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 			HTTPClient:      client,
 		})
 	case "openai":
-		native, err = model.NewOpenAIChatModel(model.OpenAIConfig{
+		llm, err = model.NewOpenAIChatModel(model.OpenAIConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "gemini":
-		native, err = model.NewGeminiChatModel(model.GeminiConfig{
+		llm, err = model.NewGeminiChatModel(model.GeminiConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "deepseek":
-		native, err = model.NewDeepSeekChatModel(model.DeepSeekConfig{
+		llm, err = model.NewDeepSeekChatModel(model.DeepSeekConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "dashscope":
-		native, err = model.NewDashScopeChatModel(model.DashScopeConfig{
+		llm, err = model.NewDashScopeChatModel(model.DashScopeConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "moonshot", "kimi":
-		native, err = model.NewMoonshotChatModel(model.MoonshotConfig{
+		llm, err = model.NewMoonshotChatModel(model.MoonshotConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "xai":
-		native, err = model.NewXAIChatModel(model.XAIConfig{
+		llm, err = model.NewXAIChatModel(model.XAIConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
@@ -134,7 +134,7 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 				DefaultHeaders: map[string]string{"Authorization": "Bearer " + key},
 			}
 		}
-		native, err = model.NewOllamaNativeChatModel(ollama)
+		llm, err = model.NewOllamaNativeChatModel(ollama)
 	default:
 		return nil, errors.New("unsupported AI provider")
 	}
@@ -142,7 +142,7 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 		return nil, errors.New("AI provider configuration is invalid")
 	}
 	return deploymentModel{
-		ChatModel: native,
+		ChatModel: llm,
 		identity:  provider + "/" + name,
 		maxTokens: maxTokens,
 	}, nil
@@ -158,15 +158,15 @@ func anthropicOutputLimit(name string) int {
 }
 
 // checkpointIdentity follows transparent SDK wrappers without bypassing them for inference.
-func checkpointIdentity(chat model.ChatModel) string {
-	for chat != nil {
-		switch actual := chat.(type) {
+func checkpointIdentity(llm model.ChatModel) string {
+	for llm != nil {
+		switch actual := llm.(type) {
 		case deploymentModel:
 			return actual.identity
 		case *openRouterChatModel:
 			return "openrouter/" + actual.ModelName()
 		case model.ChatModelUnwrapper:
-			chat = actual.Unwrap()
+			llm = actual.Unwrap()
 		default:
 			return ""
 		}

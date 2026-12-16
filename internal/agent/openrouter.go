@@ -445,7 +445,7 @@ func (m *openRouterChatModel) request(msgs []*message.Msg, streaming bool, opts 
 }
 
 func openRouterMessages(msgs []*message.Msg) ([]components.ChatMessages, error) {
-	native := formatter.NewOpenAIFormatter()
+	openAI := formatter.NewOpenAIFormatter()
 	var wire []map[string]any
 	for _, msg := range msgs {
 		if msg == nil {
@@ -466,7 +466,7 @@ func openRouterMessages(msgs []*message.Msg) ([]components.ChatMessages, error) 
 			// Keep each reasoning signature with the assistant frame preceding its result.
 			part := *msg
 			part.Content = blocks[start:end]
-			formatted, err := native.Format([]*message.Msg{&part})
+			formatted, err := openAI.Format([]*message.Msg{&part})
 			if err != nil {
 				return nil, errOpenRouter
 			}

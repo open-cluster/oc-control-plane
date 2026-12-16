@@ -14,9 +14,9 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func chatTitleWorker(db *storage.Database, chatModel model.ChatModel, modelSecret string) river.Worker[storage.ChatTitleJob] {
+func chatTitleWorker(db *storage.Database, llm model.ChatModel, modelSecret string) river.Worker[storage.ChatTitleJob] {
 	return river.WorkFunc(func(ctx context.Context, job *river.Job[storage.ChatTitleJob]) error {
-		if chatModel == nil {
+		if llm == nil {
 			return nil
 		}
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -33,7 +33,7 @@ func chatTitleWorker(db *storage.Database, chatModel model.ChatModel, modelSecre
 		if input == "" {
 			return nil
 		}
-		title := agent.GenerateChatTitle(ctx, chatModel, modelSecret, input)
+		title := agent.GenerateChatTitle(ctx, llm, modelSecret, input)
 		if title == "" {
 			return nil
 		}
@@ -45,8 +45,8 @@ func chatTitleWorker(db *storage.Database, chatModel model.ChatModel, modelSecre
 	})
 }
 
-func postmortemGenerationWorker(db *storage.Database, chatModel model.ChatModel, modelSecret string) river.Worker[storage.PostmortemGenerationJob] {
-	generate := agent.PostmortemDraft(chatModel, modelSecret)
+func postmortemGenerationWorker(db *storage.Database, llm model.ChatModel, modelSecret string) river.Worker[storage.PostmortemGenerationJob] {
+	generate := agent.PostmortemDraft(llm, modelSecret)
 	return river.WorkFunc(func(ctx context.Context, job *river.Job[storage.PostmortemGenerationJob]) error {
 		if err := db.RunPostmortemGeneration(ctx, job.Args.OrgID, job, generate); err != nil {
 			return errors.New("could not process postmortem generation")

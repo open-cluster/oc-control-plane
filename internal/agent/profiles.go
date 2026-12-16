@@ -15,14 +15,14 @@ import (
 // PrepareAgentExecution builds the authorized profile for each claimed execution.
 func PrepareAgentExecution(
 	db *storage.Database, catalog integrations.Catalog, sealer seal.Sealer, logger *slog.Logger,
-	chatModel model.ChatModel, slackInteractivity bool,
+	llm model.ChatModel, slackInteractivity bool,
 ) PrepareExecution {
 	return func(ctx context.Context, org uuid.UUID, execution storage.AgentExecution) (ExecutionProfile, error) {
 		profile := ExecutionProfile{
 			Config: Config{
 				Name:         "chat",
 				Instructions: ChatInstructions,
-				Model:        chatModel,
+				Model:        llm,
 			},
 			slackInteractivity: slackInteractivity,
 		}
