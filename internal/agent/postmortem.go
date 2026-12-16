@@ -22,8 +22,6 @@ import (
 //go:embed postmortem.schema.json
 var postmortemDraftSchema json.RawMessage
 
-const maxPostmortemPromptBytes = 32 * 1024
-
 type postmortemSnapshot struct {
 	IncidentID          uuid.UUID
 	Title               string
@@ -89,25 +87,37 @@ func PostmortemDraft(chat model.ChatModel, modelSecret string) postmortem.DraftG
 		return nil
 	}
 	secrets := modelSecretForms(modelSecret)
+	provider := chat
+	if deployment, ok := chat.(deploymentModel); ok {
+		provider = deployment.ChatModel
+	}
+	ollama, _ := provider.(*model.OllamaNativeChatModel)
 	return func(ctx context.Context, input postmortem.GenerationInput, author string) (postmortem.Postmortem, error) {
 		snapshot := newPostmortemSnapshot(input, author)
 		encoded, err := json.Marshal(snapshot)
 		if err != nil {
 			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 		}
-		if len(encoded) > maxPostmortemPromptBytes {
-			return postmortem.Postmortem{}, postmortem.ErrSnapshotTooLarge
-		}
 		safe := redactModelSecret(string(encoded), secrets)
-		if len(safe) > maxPostmortemPromptBytes || json.Unmarshal([]byte(safe), &snapshot) != nil {
+		if json.Unmarshal([]byte(safe), &snapshot) != nil {
 			return postmortem.Postmortem{}, postmortem.ErrDraftGeneration
 		}
 		prompt := []*message.Msg{
 			message.NewMsg("system", message.RoleSystem, PostmortemInstructions),
 			message.NewMsg("operator", message.RoleUser, safe),
 		}
+		// Ollama can truncate context instead of returning an overflow error.
+		if ollama != nil {
+			schema := model.ToolSchema{Function: model.ToolFunction{Parameters: postmortemDraftSchema}}
+			if window := ollama.ContextSize(); window > 0 && ollama.CountTokens(prompt, []model.ToolSchema{schema}) >= window {
+				return postmortem.Postmortem{}, postmortem.ErrSnapshotTooLarge
+			}
+		}
 		response, err := model.GenerateStructuredOutput(ctx, chat, prompt, postmortemDraftSchema)
 		if err != nil {
+			if errors.Is(err, aserr.ErrModelContextLimit) {
+				return postmortem.Postmortem{}, postmortem.ErrSnapshotTooLarge
+			}
 			if aserr.IsRetryable(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return postmortem.Postmortem{}, err
 			}

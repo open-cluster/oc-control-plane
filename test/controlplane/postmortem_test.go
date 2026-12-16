@@ -109,6 +109,12 @@ type postmortemModel struct {
 	failures chan error
 }
 
+func (postmortemModel) ContextSize() int { return 128_000 }
+
+func (postmortemModel) CountTokens(prompt []*message.Msg, tools []model.ToolSchema) int {
+	return (&model.OpenAIChatModel{}).CountTokens(prompt, tools)
+}
+
 func (m postmortemModel) Chat(
 	ctx context.Context, prompt []*message.Msg, options ...model.CallOption,
 ) (*model.ChatResponse, error) {
@@ -178,6 +184,17 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		  FROM sources CROSS JOIN private_investigation WHERE source = 'web'`, surfaceOrg, incidentID)
 	if err != nil || seeded.RowsAffected() != 3 {
 		t.Fatalf("seeding Web and Slack testimony: %d rows, %v", seeded.RowsAffected(), err)
+	}
+	if _, err := connection.Exec(t.Context(), `
+		INSERT INTO conversation_message (org_id, conversation_id, sequence, role, author_id, author_name,
+		    text, window_from, window_until)
+		SELECT c.org_id, c.conversation_id, sample.sequence, 1, 'author', 'On call',
+		       format('Public update %s. ', sample.sequence) ||
+		       repeat('Checked checkout latency against the database acquisition window. ', 48),
+		       now()-interval '1 hour', now()
+		FROM conversation c CROSS JOIN generate_series(3, 18) sample(sequence)
+		WHERE c.org_id = $1 AND c.incident_id = $2 AND c.source = 'web'`, surfaceOrg, incidentID); err != nil {
+		t.Fatal(err)
 	}
 	assessment, successfulRead, failedRead := uuid.New(), uuid.New(), uuid.New()
 	if _, err := connection.Exec(t.Context(), `
@@ -319,6 +336,11 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 			t.Fatalf("expected one prepared snapshot, got %d messages", len(captured))
 		}
 		snapshot := *captured[1].GetTextContent("")
+		if len(snapshot) <= 32*1024 || !strings.Contains(snapshot, "Public update 18.") {
+			t.Fatalf("provider did not receive the complete large source snapshot (%d bytes)", len(snapshot))
+		}
+		t.Logf("qualified %d snapshot bytes at %d prompt tokens in a %d-token model window",
+			len(snapshot), agent.CountTokens(captured, nil), agent.ContextSize())
 		for _, fact := range []string{incidentID, name, "On call", "Observed the rollback.", "Rolled back the deployment.",
 			assessment.String(), successfulRead.String()} {
 			if !strings.Contains(snapshot, fact) {
