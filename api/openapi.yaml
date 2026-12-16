@@ -683,6 +683,50 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/attachments:
+    post:
+      <<: *privileged-write
+      operationId: uploadAttachment
+      summary: Stage one private attachment
+      description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
+      tags: [Conversations]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: The upload is complete.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, mediaType, size]
+                properties:
+                  id: { type: string, format: uuid }
+                  name: { type: string }
+                  mediaType: { type: string, enum: [text/plain, image/png, image/jpeg] }
+                  size: { type: integer, format: int64 }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/attachments/{attachmentId}:
+    delete:
+      <<: *privileged-write
+      operationId: removeAttachment
+      summary: Remove your unsubmitted attachment
+      tags: [Conversations]
+      parameters:
+        - name: attachmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: The attachment is unavailable and queued for deletion. }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations:
     get:
       <<: *privileged-read

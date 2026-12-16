@@ -137,6 +137,7 @@ func TestExportedStorageFunctionsTakeAnOrganization(t *testing.T) {
 		"RecoverLocalPassword":               "deployment operator recovery of an existing local User; no tenant authority applies",
 		"DeleteCurrentSession":               "deletes only the authenticated User's current global session",
 		"FailAbandonedPostmortemGenerations": "bounded cleanup fails abandoned Postmortem generations across Organizations",
+		"CleanupAttachments":                 "bounded cleanup of expired objects across Organizations, keyed by Organization and attachment ID",
 		"PruneSessions":                      "bounded deployment housekeeping of unusable User-owned sessions; no Organization authority applies",
 		"StartDeploymentSignIn":              "stores an opaque deployment OIDC transaction with no tenant authority",
 		"OIDCIdentity":                       "resolves a User and current Membership from issuer and subject",

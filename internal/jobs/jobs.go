@@ -10,10 +10,11 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
+	"github.com/open-cluster/oc-control-plane/internal/store/s3"
 )
 
 func Start(ctx context.Context, db *storage.Database, logger *slog.Logger,
-	chatModel model.ChatModel, modelSecret string,
+	chatModel model.ChatModel, modelSecret string, objects *s3.Store,
 ) (func(context.Context) error, error) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, chatTitleWorker(db, chatModel, modelSecret))
@@ -22,8 +23,9 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger,
 	river.AddWorker(workers, auditRetentionWorker(db, logger))
 	river.AddWorker(workers, changeRetentionWorker(db, logger))
 	river.AddWorker(workers, postmortemCleanupWorker(db))
+	river.AddWorker(workers, attachmentCleanupWorker(db, objects))
 
-	return db.StartRiver(ctx, &river.Config{
+	cfg := &river.Config{
 		Logger:      logger,
 		MaxAttempts: 3,
 		Workers:     workers,
@@ -38,7 +40,11 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger,
 			sweepEvery(changeRetention{}, time.Hour),
 			sweepEvery(postmortemCleanup{}, time.Hour),
 		},
-	})
+	}
+	if objects != nil {
+		cfg.PeriodicJobs = append(cfg.PeriodicJobs, sweepEvery(attachmentCleanup{}, time.Minute))
+	}
+	return db.StartRiver(ctx, cfg)
 }
 
 func sweepEvery(args river.JobArgs, interval time.Duration) *river.PeriodicJob {

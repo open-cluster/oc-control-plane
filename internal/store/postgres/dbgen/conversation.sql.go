@@ -263,16 +263,21 @@ func (q *Queries) DeleteConversationCheckpoints(ctx context.Context, arg DeleteC
 const findChatSteering = `-- name: FindChatSteering :one
 SELECT sequence, steering_applied,
        coalesce(steering_execution_id = $1::uuid AND
-       author_id = $2::text AND text = $3::text, false)::boolean AS matches
-FROM conversation_message
-WHERE org_id = $4 AND conversation_id = $5
-  AND client_message_id = $6::uuid
+       author_id = $2::text AND text = $3::text
+       AND ARRAY(SELECT a.attachment_id FROM attachment a
+                 WHERE a.org_id = m.org_id AND a.conversation_id = m.conversation_id
+                   AND a.message_sequence = m.sequence ORDER BY a.position)
+           = coalesce($4::uuid[], '{}'::uuid[]), false)::boolean AS matches
+FROM conversation_message m
+WHERE m.org_id = $5 AND m.conversation_id = $6
+  AND m.client_message_id = $7::uuid
 `
 
 type FindChatSteeringParams struct {
 	ExecutionID     uuid.UUID
 	AuthorID        string
 	MessageText     string
+	AttachmentIds   []uuid.UUID
 	OrgID           uuid.UUID
 	ConversationID  uuid.UUID
 	ClientMessageID uuid.UUID
@@ -289,6 +294,7 @@ func (q *Queries) FindChatSteering(ctx context.Context, arg FindChatSteeringPara
 		arg.ExecutionID,
 		arg.AuthorID,
 		arg.MessageText,
+		arg.AttachmentIds,
 		arg.OrgID,
 		arg.ConversationID,
 		arg.ClientMessageID,

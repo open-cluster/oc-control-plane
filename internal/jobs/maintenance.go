@@ -11,7 +11,12 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/changes"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
+	"github.com/open-cluster/oc-control-plane/internal/store/s3"
 )
+
+type attachmentCleanup struct{}
+
+func (attachmentCleanup) Kind() string { return "attachment_cleanup" }
 
 type sessionCleanup struct{}
 type auditRetention struct{}
@@ -25,6 +30,18 @@ func (changeRetention) Kind() string { return "change_retention" }
 func (postmortemCleanup) Kind() string {
 	// Keep the persisted kind so existing jobs still run after an upgrade.
 	return "postmortem_input_retention"
+}
+
+func attachmentCleanupWorker(db *storage.Database, objects *s3.Store) river.Worker[attachmentCleanup] {
+	return river.WorkFunc(func(ctx context.Context, _ *river.Job[attachmentCleanup]) error {
+		if objects == nil {
+			return nil
+		}
+		if err := db.CleanupAttachments(ctx, objects.Delete); err != nil {
+			return errors.New("attachment cleanup failed")
+		}
+		return nil
+	})
 }
 
 func sessionCleanupWorker(db *storage.Database, logger *slog.Logger) river.Worker[sessionCleanup] {

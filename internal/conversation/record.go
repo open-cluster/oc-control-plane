@@ -96,12 +96,22 @@ type NewConversation struct {
 	CreatedBy  string
 }
 
+var ErrAttachment = errors.New("attachment unavailable")
+
+type Attachment struct {
+	ID        uuid.UUID `json:"id"`
+	Name      string    `json:"name"`
+	MediaType string    `json:"mediaType"`
+	Size      int64     `json:"size"`
+}
+
 type NewMessage struct {
-	Window     *Window
-	Role       Role
-	AuthorID   string
-	AuthorName string
-	Text       string
+	AttachmentIDs []uuid.UUID
+	Window        *Window
+	Role          Role
+	AuthorID      string
+	AuthorName    string
+	Text          string
 }
 
 type AcceptedMessage struct {
@@ -148,7 +158,7 @@ type Store interface {
 	DeleteConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID) error
 	ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (MessagePage, error)
 	AdmitConversationMessage(ctx context.Context, who authz.Principal, org, id, clientMessageID uuid.UUID, input NewMessage, replayOnly bool) (AcceptedMessage, error)
-	SteerChatExecution(ctx context.Context, who authz.Principal, org, chat, id, clientMessageID uuid.UUID, text string) (Message, error)
+	SteerChatExecution(ctx context.Context, who authz.Principal, org, chat, id, clientMessageID uuid.UUID, input NewMessage) (Message, error)
 	ChatExecutionSnapshot(ctx context.Context, viewer authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
 	AnswerChatInput(ctx context.Context, who authz.Principal, org, chat, id, occurrence uuid.UUID, answer tool.AskUserMetadata) error
 	CancelChatExecution(ctx context.Context, who authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)

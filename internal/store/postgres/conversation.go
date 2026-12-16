@@ -207,6 +207,9 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 		}); err != nil {
 			return err
 		}
+		if err := queries.ExpireConversationAttachments(ctx, dbgen.ExpireConversationAttachmentsParams{OrgID: org, Chat: id}); err != nil {
+			return err
+		}
 		if err := queries.SoftDeleteConversation(ctx, dbgen.SoftDeleteConversationParams{
 			OrgID: org, ConversationID: id,
 		}); err != nil {

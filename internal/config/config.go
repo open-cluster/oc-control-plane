@@ -35,6 +35,9 @@ var SupportedEnvironmentKeys = []string{
 	EnvRelayAddress,
 	EnvRelaySPKIPins,
 
+	EnvS3Bucket, EnvS3Region, EnvS3Endpoint,
+	EnvS3AccessKey, EnvS3AccessKeyFile, EnvS3SecretKey, EnvS3SecretKeyFile,
+
 	EnvModelProvider,
 	EnvModelName,
 	EnvModelKey,
@@ -73,6 +76,13 @@ const (
 	EnvOIDCClientSecretFile   = "OC_OIDC_CLIENT_SECRET_FILE"
 	EnvRelayAddress           = "OC_RELAY_ADDRESS"
 	EnvRelaySPKIPins          = "OC_RELAY_SPKI_PINS"
+	EnvS3Bucket               = "OC_S3_BUCKET"
+	EnvS3Region               = "OC_S3_REGION"
+	EnvS3Endpoint             = "OC_S3_ENDPOINT"
+	EnvS3AccessKey            = "OC_S3_ACCESS_KEY"
+	EnvS3AccessKeyFile        = "OC_S3_ACCESS_KEY_FILE"
+	EnvS3SecretKey            = "OC_S3_SECRET_KEY"
+	EnvS3SecretKeyFile        = "OC_S3_SECRET_KEY_FILE"
 	EnvModelProvider          = "OC_AI_PROVIDER"
 	EnvModelName              = "OC_AI_MODEL"
 	EnvModelKey               = "OC_AI_API_KEY"
@@ -115,6 +125,12 @@ type Config struct {
 	GitHubClientSecret  string
 	GitHubAppID         string
 	GitHubAppPrivateKey []byte
+
+	S3Bucket    string
+	S3Region    string
+	S3Endpoint  string
+	S3AccessKey string
+	S3SecretKey string
 
 	ModelProvider string
 	ModelName     string
@@ -182,6 +198,15 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("%s requires %s and the GitHub App private key", EnvGitHubClientID, EnvGitHubAppID)
 	}
 	if err = slackApp(lookup, &cfg); err != nil {
+		return Config{}, err
+	}
+	cfg.S3Bucket, _ = lookup(EnvS3Bucket)
+	cfg.S3Region, _ = lookup(EnvS3Region)
+	cfg.S3Endpoint, _ = lookup(EnvS3Endpoint)
+	if cfg.S3AccessKey, err = readSecretText(lookup, EnvS3AccessKeyFile); err != nil {
+		return Config{}, err
+	}
+	if cfg.S3SecretKey, err = readSecretText(lookup, EnvS3SecretKeyFile); err != nil {
 		return Config{}, err
 	}
 	if err = modelConfiguration(lookup, &cfg); err != nil {

@@ -56,6 +56,7 @@ func apiRouter(process assembled) (http.Handler, error) {
 		PublicURL:        cfg.PublicURL,
 	}
 	protected, err := api.Handlers{
+		Objects:                  process.objects,
 		Database:                 process.database,
 		Logger:                   process.logger,
 		Identity:                 identities,

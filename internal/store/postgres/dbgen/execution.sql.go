@@ -18,18 +18,23 @@ SELECT e.execution_id, e.conversation_id, e.investigation_id,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
        e.pending_input,
        m.author_id = $1 AND m.text = $2
-       AND m.window_from = coalesce($3::timestamptz, m.created_at - $4::text::interval)
-       AND m.window_until = coalesce($5::timestamptz, m.created_at) AS identical
+       AND ARRAY(SELECT a.attachment_id FROM attachment a
+                 WHERE a.org_id = m.org_id AND a.conversation_id = m.conversation_id
+                   AND a.message_sequence = m.sequence ORDER BY a.position)
+           = coalesce($3::uuid[], '{}'::uuid[])
+       AND m.window_from = coalesce($4::timestamptz, m.created_at - $5::text::interval)
+       AND m.window_until = coalesce($6::timestamptz, m.created_at) AS identical
 FROM conversation_message m
 JOIN agent_execution e USING (org_id, conversation_id)
-WHERE m.org_id = $6 AND m.conversation_id = $7
-  AND m.client_message_id = $8::uuid
+WHERE m.org_id = $7 AND m.conversation_id = $8
+  AND m.client_message_id = $9::uuid
   AND e.message_sequence = m.sequence
 `
 
 type AcceptedChatExecutionParams struct {
 	AuthorID        string
 	MessageText     string
+	AttachmentIds   []uuid.UUID
 	WindowFrom      pgtype.Timestamptz
 	WindowLead      string
 	WindowUntil     pgtype.Timestamptz
@@ -56,6 +61,7 @@ func (q *Queries) AcceptedChatExecution(ctx context.Context, arg AcceptedChatExe
 	row := q.db.QueryRow(ctx, acceptedChatExecution,
 		arg.AuthorID,
 		arg.MessageText,
+		arg.AttachmentIds,
 		arg.WindowFrom,
 		arg.WindowLead,
 		arg.WindowUntil,

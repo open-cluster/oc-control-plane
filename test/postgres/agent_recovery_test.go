@@ -581,7 +581,7 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("restarted process never reached its initial model call")
 	}
-	if _, err := database.SteerChatExecution(ctx, owner, org, chat.ID, execution.ID, uuid.New(), beforeCheckpoint); err != nil {
+	if _, err := database.SteerChatExecution(ctx, owner, org, chat.ID, execution.ID, uuid.New(), conversation.NewMessage{Text: beforeCheckpoint}); err != nil {
 		t.Fatal(err)
 	}
 	kill()
@@ -592,7 +592,7 @@ func TestAgentCoordinatorRecoversAcrossProcessCrashes(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("restored process did not execute the pending read")
 	}
-	if _, err := database.SteerChatExecution(ctx, owner, org, chat.ID, execution.ID, uuid.New(), afterCheckpoint); err != nil {
+	if _, err := database.SteerChatExecution(ctx, owner, org, chat.ID, execution.ID, uuid.New(), conversation.NewMessage{Text: afterCheckpoint}); err != nil {
 		t.Fatal(err)
 	}
 	kill()

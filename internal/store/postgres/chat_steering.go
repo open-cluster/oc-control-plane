@@ -15,7 +15,7 @@ import (
 )
 
 func (p *Database) SteerChatExecution(
-	ctx context.Context, actor authz.Principal, org, chat, id, clientMessageID uuid.UUID, text string,
+	ctx context.Context, actor authz.Principal, org, chat, id, clientMessageID uuid.UUID, input conversation.NewMessage,
 ) (conversation.Message, error) {
 	if actor.Organization() != org || !actor.HavePermission(authz.ConversationWrite) {
 		return conversation.Message{}, authz.ErrNotAMember
@@ -48,7 +48,7 @@ func (p *Database) SteerChatExecution(
 		}
 		prior, err := queries.FindChatSteering(ctx, dbgen.FindChatSteeringParams{
 			OrgID: org, ConversationID: chat, ExecutionID: id, ClientMessageID: clientMessageID,
-			AuthorID: author, MessageText: text,
+			AuthorID: author, MessageText: input.Text, AttachmentIds: input.AttachmentIDs,
 		})
 		if err == nil {
 			if !prior.Matches {
@@ -77,9 +77,12 @@ func (p *Database) SteerChatExecution(
 			Role:       conversation.RoleUser,
 			AuthorID:   author,
 			AuthorName: conversation.TruncateText(actor.DisplayName(), conversation.MaxAuthorNameLength),
-			Text:       text,
+			Text:       input.Text,
 		}, conversation.Window{From: windows.WindowFrom, Until: windows.WindowUntil}, &clientMessageID, "")
 		if err != nil {
+			return err
+		}
+		if err := associateAttachments(ctx, queries, actor, chat, message.Sequence, input.AttachmentIDs); err != nil {
 			return err
 		}
 		if err := queries.AttachChatSteering(ctx, dbgen.AttachChatSteeringParams{

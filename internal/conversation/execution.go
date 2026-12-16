@@ -116,7 +116,7 @@ func (h Handlers) steerExecution(writer http.ResponseWriter, request *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
-	message, err := h.Store.SteerChatExecution(ctx, principal, org, chat, execution, input.ClientMessageID, text)
+	message, err := h.Store.SteerChatExecution(ctx, principal, org, chat, execution, input.ClientMessageID, NewMessage{Text: text})
 	if err != nil {
 		h.fail(writer, request, err)
 		return

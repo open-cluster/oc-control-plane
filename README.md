@@ -95,6 +95,12 @@ Postmortem generation requests. Audit retention follows each Organization's poli
 Change retention uses a 90-day cutoff. The migration command installs both schemas
 before startup.
 
+Optional private upload storage uses `OC_S3_BUCKET`, `OC_S3_REGION`, `OC_S3_ACCESS_KEY`
+and `OC_S3_SECRET_KEY`. Both credentials support `_FILE`. Set `OC_S3_ENDPOINT` for R2 or a
+self-hosted S3 service. Use a private bucket with read, write and delete access.
+River removes abandoned uploads after 24 hours. Chat submission with files is pending
+native typed input support.
+
 After the investigative reply completes, AgentScope makes a separate structured report request.
 OpenCluster validates the Conclusion and commits it with the Investigation execution outcome.
 Chat commits the assistant Message and Conversation checkpoint together.
