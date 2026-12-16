@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"math/rand/v2"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -188,12 +190,15 @@ var handedOut = struct {
 func freeAddress(t *testing.T) string {
 	t.Helper()
 
+	// The server binds after this probe closes. Pick below the default Linux,
+	// macOS and Windows ephemeral ranges so outbound connections avoid these ports.
 	for attempt := 0; attempt < 20; attempt++ {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		port := 20000 + rand.IntN(12000)
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		listener, err := net.Listen("tcp", address)
 		if err != nil {
-			t.Fatalf("reserving a port: %v", err)
+			continue
 		}
-		address := listener.Addr().String()
 		if err = listener.Close(); err != nil {
 			t.Fatalf("releasing the reserved port: %v", err)
 		}
