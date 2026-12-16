@@ -2,14 +2,60 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 )
+
+func TestPostmortemDraftReportsModelContextOverflow(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		window    int
+		ollama    bool
+		wantCalls int32
+	}{
+		{name: "ollama protects its configured window", window: 1, ollama: true},
+		{name: "hosted provider decides despite estimated overflow", window: 1, wantCalls: 1},
+		{name: "hosted provider rejects unknown window", wantCalls: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"code":400,"message":"This model's maximum context length is 1 token."}}`)
+			}))
+			defer server.Close()
+			var chat model.ChatModel = newOpenRouterChatModel("fixture/unknown-context", "fixture", server.URL, server.Client())
+			if test.ollama {
+				native, err := model.NewOllamaNativeChatModel(model.OllamaNativeConfig{
+					BaseURL: server.URL, Model: "fixture", HTTPClient: server.Client(), NumCtx: test.window,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				chat = deploymentModel{ChatModel: native}
+			} else if test.window != 0 {
+				chat = contextSizedModel{ChatModel: chat, window: test.window}
+			}
+			_, err := PostmortemDraft(chat, "fixture")(t.Context(), postmortem.GenerationInput{Title: "Checkout unavailable"}, "On call")
+			if !errors.Is(err, postmortem.ErrSnapshotTooLarge) || calls.Load() != test.wantCalls {
+				t.Fatalf("got %v and %d provider calls, want snapshot-too-large and %d calls", err, calls.Load(), test.wantCalls)
+			}
+		})
+	}
+}
 
 func TestPostmortemDraftCanDescribeAnIncidentWithAnUnresolvedCause(t *testing.T) {
 	started := time.Date(2026, time.August, 27, 9, 0, 0, 0, time.UTC)
