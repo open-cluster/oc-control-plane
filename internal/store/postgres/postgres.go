@@ -45,11 +45,11 @@ func OpenDatabase(ctx context.Context, dsn string) (*Database, error) {
 	return &Database{pool: pool, queries: dbgen.New(pool)}, nil
 }
 
-func (d *Database) poolAfterOrganizationValidation(organization uuid.UUID) (*pgxpool.Pool, error) {
+func requireOrganizationID(organization uuid.UUID) error {
 	if organization == uuid.Nil {
-		return nil, fmt.Errorf("%w: the empty organization names no tenant", ErrUnknownOrganization)
+		return fmt.Errorf("%w: the empty organization names no tenant", ErrUnknownOrganization)
 	}
-	return d.pool, nil
+	return nil
 }
 
 func (d *Database) Ping(ctx context.Context) error {

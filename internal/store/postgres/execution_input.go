@@ -231,11 +231,10 @@ func (p *Database) AnswerChatInput(
 	if principal.Organization() != org || !principal.HavePermission(authz.ConversationWrite) {
 		return authz.ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		// Membership mutations lock the Organization before locking Membership rows.
 		queries := p.queries.WithTx(tx)
 		_, err := queries.LockChatInputOrganization(ctx, org)
@@ -369,12 +368,11 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 ) (execution.PendingInput, []byte, error) {
 	var question execution.PendingInput
 	var credential []byte
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return question, nil, err
 	}
 	target := interaction.Target
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		conversationID, err := slackThreadConversation(ctx, queries, org, integration, target.Channel, target.Thread)
 		if errors.Is(err, pgx.ErrNoRows) {

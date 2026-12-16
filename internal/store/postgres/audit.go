@@ -24,14 +24,14 @@ var (
 func (p *Database) RecordEvent(
 	ctx context.Context, organization uuid.UUID, event audit.Event,
 ) error {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
 	return writeEvent(ctx, p.queries, event)
 }
 
 func writeEvent(ctx context.Context, queries *dbgen.Queries, event audit.Event) error {
-	bounded := event.Bounded()
+	bounded := event.Sanitized()
 	if bounded.Detail == nil {
 		bounded.Detail = audit.Detail{}
 	}
@@ -86,7 +86,7 @@ func (p *Database) AuditEvents(
 	if principal.Organization() != organization {
 		return audit.List{}, ErrNotAMember
 	}
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return audit.List{}, err
 	}
 	before, beforeID, err := decodeCursor(page.After, "-occurredAt")
@@ -144,8 +144,7 @@ func (p *Database) DeclaredRetentions(ctx context.Context) ([]audit.Retention, e
 func (p *Database) PruneEventsBefore(
 	ctx context.Context, organization uuid.UUID, before time.Time, limit int,
 ) (int64, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return 0, err
 	}
 	if limit <= 0 {
@@ -153,7 +152,7 @@ func (p *Database) PruneEventsBefore(
 	}
 
 	var deleted int64
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		// A session-level setting could leak through the pool and authorize unrelated deletes.
 		if err := queries.AllowAuditPruning(ctx); err != nil {
@@ -172,7 +171,7 @@ func (p *Database) PruneEventsBefore(
 }
 
 func (p *Database) OrganizationAuditRetention(ctx context.Context, organization uuid.UUID) (int, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return 0, err
 	}
 	retention, err := p.queries.OrganizationAuditRetention(ctx, organization)
@@ -192,11 +191,10 @@ func (p *Database) SetOrganizationAuditRetention(
 	if principal.Organization() != organization {
 		return ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		beforeRetention, err := queries.LockOrganizationAuditRetention(ctx, organization)
 		if errors.Is(err, pgx.ErrNoRows) {

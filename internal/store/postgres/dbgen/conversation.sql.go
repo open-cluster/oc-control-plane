@@ -483,6 +483,111 @@ func (q *Queries) ListRevocableConversationExecutions(ctx context.Context, arg L
 	return items, nil
 }
 
+const listWebConversationMessages = `-- name: ListWebConversationMessages :many
+SELECT m.sequence, m.role, m.author_id, m.author_name, m.text, m.source_reference,
+       m.created_at, m.window_from, m.window_until,
+       coalesce(m.steering_execution_id, e.execution_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS execution_id,
+       (CASE WHEN m.steering_execution_id IS NULL THEN ''
+             WHEN m.steering_applied THEN 'applied'
+             WHEN e.status IN ('queued', 'running', 'needs_input') THEN 'accepted'
+             ELSE 'unapplied' END)::text AS steering_status
+FROM conversation_message m
+JOIN conversation c USING (org_id, conversation_id)
+LEFT JOIN investigation i ON i.org_id = m.org_id AND i.investigation_id = m.investigation_id
+LEFT JOIN agent_execution e ON e.org_id = m.org_id AND e.conversation_id = m.conversation_id
+  AND ((m.steering_execution_id IS NULL AND e.message_sequence = m.sequence AND m.role = 1)
+       OR e.execution_id = m.steering_execution_id)
+WHERE m.org_id = $1 AND m.conversation_id = $2
+  AND c.source = 'web' AND c.deleted_at IS NULL AND m.sequence > $3::bigint
+  AND (m.investigation_id IS NULL OR NOT EXISTS (
+      SELECT 1
+      FROM LATERAL (VALUES (i.org_id, i.conclusion))
+          AS investigation_source(org_id, body)
+      CROSS JOIN LATERAL (
+          SELECT direct.conversation_id FROM (VALUES (i.conversation_id)) AS direct(conversation_id)
+          UNION ALL
+          SELECT related.conversation_id
+          FROM jsonb_path_query(investigation_source.body, '$.**.investigationId') ref(value)
+          JOIN investigation related ON related.org_id = investigation_source.org_id
+            AND related.investigation_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+                THEN (ref.value #>> '{}')::uuid END
+          UNION ALL
+          SELECT coalesce(owner_execution.conversation_id, owner_investigation.conversation_id)
+          FROM jsonb_path_query(investigation_source.body, '$.**.toolRunId') ref(value)
+          JOIN investigation_tool_run cited_run ON cited_run.org_id = investigation_source.org_id
+            AND cited_run.tool_run_id = CASE WHEN pg_input_is_valid(ref.value #>> '{}', 'uuid')
+                THEN (ref.value #>> '{}')::uuid END
+          LEFT JOIN agent_execution owner_execution ON owner_execution.org_id = cited_run.org_id
+            AND owner_execution.execution_id = cited_run.execution_id
+          LEFT JOIN investigation owner_investigation ON owner_investigation.org_id = cited_run.org_id
+            AND owner_investigation.investigation_id = coalesce(cited_run.investigation_id, owner_execution.investigation_id)
+      ) cited
+      JOIN conversation private ON private.org_id = investigation_source.org_id
+        AND private.conversation_id = cited.conversation_id
+      WHERE private.source = 'slack'
+  ))
+ORDER BY m.sequence
+LIMIT $4::integer
+`
+
+type ListWebConversationMessagesParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+	AfterSequence  int64
+	RowLimit       int32
+}
+
+type ListWebConversationMessagesRow struct {
+	Sequence        int64
+	Role            int16
+	AuthorID        string
+	AuthorName      string
+	Text            string
+	SourceReference string
+	CreatedAt       time.Time
+	WindowFrom      time.Time
+	WindowUntil     time.Time
+	ExecutionID     uuid.UUID
+	SteeringStatus  string
+}
+
+func (q *Queries) ListWebConversationMessages(ctx context.Context, arg ListWebConversationMessagesParams) ([]ListWebConversationMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listWebConversationMessages,
+		arg.OrgID,
+		arg.ConversationID,
+		arg.AfterSequence,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWebConversationMessagesRow
+	for rows.Next() {
+		var i ListWebConversationMessagesRow
+		if err := rows.Scan(
+			&i.Sequence,
+			&i.Role,
+			&i.AuthorID,
+			&i.AuthorName,
+			&i.Text,
+			&i.SourceReference,
+			&i.CreatedAt,
+			&i.WindowFrom,
+			&i.WindowUntil,
+			&i.ExecutionID,
+			&i.SteeringStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockChatSteering = `-- name: LockChatSteering :one
 WITH target AS MATERIALIZED (
     SELECT m.window_from, m.window_until, e.status, e.lease_expires_at

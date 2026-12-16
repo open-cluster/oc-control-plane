@@ -126,12 +126,11 @@ func (p *Database) CreateLocalMember(
 	if principal.Organization() != organization {
 		return Member{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return Member{}, err
 	}
 	var result Member
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		normalized := strings.ToLower(strings.TrimSpace(email))
 		user, err := queries.CreateLocalUser(ctx, dbgen.CreateLocalUserParams{

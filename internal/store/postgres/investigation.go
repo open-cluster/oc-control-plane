@@ -106,8 +106,7 @@ func (p *Database) WebInvestigation(
 func (p *Database) investigation(
 	ctx context.Context, organization, id uuid.UUID, webOnly bool,
 ) (investigation.Investigation, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return investigation.Investigation{}, err
 	}
 	found, err := readInvestigationDetails(ctx, p.queries, organization, id, webOnly)
@@ -118,12 +117,12 @@ func (p *Database) investigation(
 		return investigation.Investigation{}, fmt.Errorf("reading an investigation: %w", err)
 	}
 	refs, historical := resultEvidence(found)
-	missing, err := evidenceMissing(ctx, pool, organization, found.ConversationID, refs, false)
+	missing, err := hasMissingVisibleToolRunEvidence(ctx, p.queries, organization, found.ConversationID, refs, false)
 	if err != nil {
 		return investigation.Investigation{}, fmt.Errorf("checking cited evidence: %w", err)
 	}
 	if len(historical) > 0 {
-		resolved, err := resolveHistoricalEvidence(ctx, pool, organization, found.ConversationID, historical)
+		resolved, err := resolveHistoricalEvidence(ctx, p.queries, organization, found.ConversationID, historical)
 		if err != nil {
 			return investigation.Investigation{}, fmt.Errorf("checking retained evidence: %w", err)
 		}
@@ -139,7 +138,7 @@ func (p *Database) investigation(
 }
 
 func (p *Database) InvestigationToolRuns(ctx context.Context, organization, id uuid.UUID) ([]investigation.ToolRunRead, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return nil, err
 	}
 	rows, err := p.queries.ListCompletedInvestigationToolRuns(ctx, dbgen.ListCompletedInvestigationToolRunsParams{
@@ -160,7 +159,7 @@ func (p *Database) InvestigationToolRuns(ctx context.Context, organization, id u
 }
 
 func (p *Database) ToolRunObservation(ctx context.Context, org, id uuid.UUID) (investigation.ToolRunRead, investigation.ToolRunObservationOwner, error) {
-	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return investigation.ToolRunRead{}, investigation.ToolRunObservationOwner{}, err
 	}
 	row, err := p.queries.GetVisibleToolRunObservation(ctx, dbgen.GetVisibleToolRunObservationParams{OrgID: org, ToolRunID: id})
@@ -249,8 +248,7 @@ func (p *Database) QueryInvestigations(
 	if principal.Organization() != organization {
 		return investigation.List{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return investigation.List{}, err
 	}
 	limit := pageLimit(page.Limit)
@@ -271,7 +269,7 @@ func (p *Database) QueryInvestigations(
 		incident = fmt.Sprintf("AND i.incident_id = $%d", len(arguments))
 	}
 
-	rows, err := pool.Query(ctx, `
+	rows, err := p.pool.Query(ctx, `
 		SELECT i.investigation_id, i.incident_id, i.conversation_id, i.subject,
 		       i.window_from, i.window_until, `+investigationLifecycleStatus+`,
 		       coalesce(i.conclusion->>'status', ''), coalesce(i.conclusion->>'summary', ''),
@@ -325,12 +323,11 @@ func (p *Database) CreateInvestigation(
 	if principal.Organization() != org || !principal.HavePermission(authz.InvestigationOpen) {
 		return investigation.Investigation{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return investigation.Investigation{}, err
 	}
 	var created investigation.Investigation
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		var err error
 		created, err = p.createInvestigation(ctx, tx, principal, org, request, maxPending)
 		return err
@@ -449,12 +446,11 @@ func (p *Database) CancelInvestigation(
 	if principal.Organization() != organization {
 		return investigation.Investigation{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return investigation.Investigation{}, err
 	}
 	var result investigation.Investigation
-	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		_, err := queries.LockWebInvestigation(ctx, dbgen.LockWebInvestigationParams{
 			OrgID: organization, InvestigationID: id,
@@ -511,7 +507,7 @@ func (p *Database) CancelInvestigation(
 }
 
 func (p *Database) TriggerIncident(ctx context.Context, organization, id uuid.UUID) (investigation.Trigger, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return investigation.Trigger{}, err
 	}
 	row, err := p.queries.InvestigationTrigger(ctx, dbgen.InvestigationTriggerParams{OrgID: organization, IncidentID: id})
@@ -527,7 +523,7 @@ func (p *Database) TriggerIncident(ctx context.Context, organization, id uuid.UU
 func (p *Database) InvestigationCandidates(
 	ctx context.Context, organization uuid.UUID,
 ) ([]integrations.Integration, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return nil, err
 	}
 	rows, err := p.queries.InvestigationCandidates(ctx, organization)

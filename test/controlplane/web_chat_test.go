@@ -148,6 +148,11 @@ func TestChatAdmissionReplayOmitsRetainedInvestigationLink(t *testing.T) {
 	if status != http.StatusAccepted || replay != accepted || strings.Contains(body, legacy.String()) {
 		t.Fatalf("Chat admission replay returned the wrong execution or a retained Investigation link: %d %s", status, body)
 	}
+
+	status, body = plane.call(t, http.MethodGet, path, nil)
+	if status != http.StatusOK || strings.Contains(body, input["text"]) {
+		t.Fatalf("history disclosed the Message from the private Investigation: %d %s", status, body)
+	}
 }
 
 func TestExplicitInvestigationDoesNotOwnChatContext(t *testing.T) {

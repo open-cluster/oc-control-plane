@@ -164,7 +164,7 @@ func TestAgentToolRunsSurviveLeaseTakeover(t *testing.T) {
 	}{
 		{id: first}, {id: second}, {id: interrupted, missing: true}, {id: uuid.New(), missing: true},
 	} {
-		missing, err := database.EvidenceMissing(ctx, org, uuid.Nil, []investigation.EvidenceRef{{ToolRunID: check.id}})
+		missing, err := database.HasMissingVisibleToolRunEvidence(ctx, org, uuid.Nil, []investigation.EvidenceRef{{ToolRunID: check.id}})
 		if err != nil || missing != check.missing {
 			t.Fatalf("evidence %s missing = %t, want %t, error = %v", check.id, missing, check.missing, err)
 		}

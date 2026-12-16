@@ -20,7 +20,7 @@ func (p *Database) OpenInventoryScopes(
 	ctx context.Context, organization uuid.UUID,
 	registrationID uuid.UUID, requestedInterval time.Duration,
 ) ([]changes.Scope, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return nil, err
 	}
 	seconds := int64(requestedInterval / time.Second)
@@ -51,12 +51,11 @@ func (p *Database) RecordInventoryDelta(
 	ctx context.Context, organization uuid.UUID,
 	registrationID uuid.UUID, delta changes.Delta,
 ) (changes.Recorded, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return changes.Recorded{}, err
 	}
 
-	transaction, err := pool.Begin(ctx)
+	transaction, err := p.pool.Begin(ctx)
 	if err != nil {
 		return changes.Recorded{}, fmt.Errorf("beginning a change delta: %w", err)
 	}
@@ -143,7 +142,7 @@ func (p *Database) RecordInventoryFreshness(
 	if len(stamps) == 0 {
 		return nil
 	}
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
 	for _, stamp := range stamps {
@@ -195,7 +194,7 @@ func orEmptyFields(fields []changes.FieldChange) []changes.FieldChange {
 func (p *Database) WorkloadInventory(
 	ctx context.Context, organization uuid.UUID, limit int,
 ) ([]string, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return nil, err
 	}
 	rows, err := p.queries.ListWorkloadInventory(ctx, dbgen.ListWorkloadInventoryParams{

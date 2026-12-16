@@ -13,7 +13,7 @@ func (p *Database) RelaySessionOpened(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 	peer string,
 ) error {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
 	if err := p.queries.RecordRelaySessionOpened(ctx, dbgen.RecordRelaySessionOpenedParams{
@@ -30,7 +30,7 @@ func (p *Database) RelaySessionOpened(
 func (p *Database) RelaySessionHeard(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 ) error {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
 	if err := p.queries.RecordRelaySessionHeard(ctx, dbgen.RecordRelaySessionHeardParams{
@@ -44,7 +44,7 @@ func (p *Database) RelaySessionHeard(
 func (p *Database) RelaySessionClosed(
 	ctx context.Context, organization uuid.UUID, registration, session uuid.UUID,
 ) error {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
 	if err := p.queries.RecordRelaySessionClosed(ctx, dbgen.RecordRelaySessionClosedParams{

@@ -61,12 +61,11 @@ func (p *Database) EnrolRelay(
 	organization uuid.UUID,
 	enrolment RelayEnrolment,
 ) (uuid.UUID, EnrolmentRefusal, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return uuid.Nil, RefusalNone, err
 	}
 
-	transaction, err := pool.Begin(ctx)
+	transaction, err := p.pool.Begin(ctx)
 	if err != nil {
 		return uuid.Nil, RefusalNone, fmt.Errorf("beginning enrolment: %w", err)
 	}
@@ -159,7 +158,7 @@ func (p *Database) VerifyRelayCredential(
 	registrationID uuid.UUID,
 	credentialDigest []byte,
 ) (bool, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return false, err
 	}
 	matches, err := p.queries.VerifyRelayRegistrationCredential(ctx, dbgen.VerifyRelayRegistrationCredentialParams{
@@ -183,11 +182,10 @@ func (p *Database) IssueOperatorBootstrapToken(
 	if principal.Organization() != organization {
 		return ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		if err := queries.IssueRelayBootstrapToken(ctx, dbgen.IssueRelayBootstrapTokenParams{
 			OrgID: organization, TokenDigest: tokenDigest, ExpiresAt: expiresAt,

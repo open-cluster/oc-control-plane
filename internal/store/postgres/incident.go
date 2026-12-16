@@ -67,8 +67,7 @@ const incidentAlertEventCount = `(SELECT count(*)::integer FROM alert_event a
 func (p *Database) QueryIncidents(
 	ctx context.Context, organization uuid.UUID, query incident.Query,
 ) (incident.Page, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return incident.Page{}, err
 	}
 
@@ -114,7 +113,7 @@ func (p *Database) QueryIncidents(
 	limit := pageLimit(query.Limit)
 	arguments = append(arguments, limit+1)
 
-	rows, err := pool.Query(ctx, fmt.Sprintf(`
+	rows, err := p.pool.Query(ctx, fmt.Sprintf(`
 		SELECT `+incidentColumns+`
 		  FROM incident e
 		 WHERE %s
@@ -164,7 +163,7 @@ var incidentOrderings = map[string]struct {
 }
 
 func (p *Database) Incident(ctx context.Context, organization, id uuid.UUID) (incident.Incident, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return incident.Incident{}, err
 	}
 	return findIncident(ctx, p.queries, organization, id)
@@ -185,7 +184,7 @@ func (p *Database) IncidentAlertEvents(
 	ctx context.Context, organization uuid.UUID,
 	id uuid.UUID, page incident.AlertEventPage,
 ) (incident.AlertEventList, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return incident.AlertEventList{}, err
 	}
 	exists, err := p.queries.IncidentExists(ctx, dbgen.IncidentExistsParams{OrgID: organization, IncidentID: id})
@@ -246,12 +245,11 @@ func (p *Database) MergeIncidents(
 	if principal.Organization() != organization {
 		return incident.Incident{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return incident.Incident{}, err
 	}
 	var result incident.Incident
-	err = pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		locked, err := queries.LockIncidentsForMerge(ctx, dbgen.LockIncidentsForMergeParams{
 			OrgID: organization, AbsorbedID: merge.Absorbed, TargetID: merge.Into,

@@ -27,12 +27,11 @@ func (p *Database) IssueSession(
 	ctx context.Context, organization uuid.UUID,
 	userID uuid.UUID, digest []byte, actor audit.Actor, sourceAddress string, detail audit.Detail,
 ) (session.Session, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return session.Session{}, err
 	}
 	var issued session.Session
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		var err error
 		issued, err = issueSessionIn(ctx, p.queries.WithTx(tx), organization, userID, digest, actor, sourceAddress, detail)
 		return err
@@ -53,12 +52,11 @@ func (p *Database) IssueLocalSession(
 	detail audit.Detail,
 	previous string,
 ) (session.Session, error) {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return session.Session{}, err
 	}
 	var issued session.Session
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		current, err := queries.LockLocalPasswordForSignIn(ctx, dbgen.LockLocalPasswordForSignInParams{
 			UserID: userID, Issuer: LocalIssuer,

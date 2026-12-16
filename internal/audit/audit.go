@@ -96,7 +96,8 @@ type Event struct {
 	Detail        Detail
 }
 
-func (e Event) Bounded() Event {
+// Sanitized prepares event fields and detail for storage.
+func (e Event) Sanitized() Event {
 	e.Actor.DisplayName = truncate(e.Actor.DisplayName, maxAuditTextLength)
 	e.Actor.ID = truncate(e.Actor.ID, maxAuditTextLength)
 	e.Target.ID = truncate(e.Target.ID, maxAuditTextLength)

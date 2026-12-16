@@ -51,13 +51,12 @@ func (p *Database) QueuePostmortemGeneration(
 		mode = 1
 	}
 	digest := sha256.Sum256(append([]byte{mode}, input...))
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return postmortem.Generation{}, err
 	}
 
 	var operation postmortem.Generation
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		if err := authorizeAgentActor(ctx, queries, org, authz.PostmortemWrite, actor.UserID().String()); err != nil {
 			return err
@@ -141,11 +140,10 @@ func lockPostmortemIncident(ctx context.Context, queries *dbgen.Queries, org, in
 }
 
 func (p *Database) PostmortemGeneration(ctx context.Context, org, incidentID, id uuid.UUID) (postmortem.Generation, error) {
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return postmortem.Generation{}, err
 	}
-	return readPostmortemOperation(ctx, pool, org, incidentID, id)
+	return readPostmortemOperation(ctx, p.pool, org, incidentID, id)
 }
 
 func readPostmortemOperation(ctx context.Context, queries querier, org, incidentID, id uuid.UUID) (postmortem.Generation, error) {

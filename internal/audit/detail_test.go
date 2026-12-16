@@ -29,7 +29,7 @@ func TestEventBoundedUsesOneSanitizerForEveryAction(t *testing.T) {
 		},
 	}
 
-	bounded := event.Bounded()
+	bounded := event.Sanitized()
 	if len(bounded.Actor.ID) > maxAuditTextLength ||
 		len(bounded.Actor.DisplayName) > maxAuditTextLength ||
 		len(bounded.Target.ID) > maxAuditTextLength {

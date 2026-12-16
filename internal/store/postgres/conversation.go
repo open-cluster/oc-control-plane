@@ -25,12 +25,11 @@ func (p *Database) OpenConversation(
 	if principal.Organization() != organization {
 		return conversation.Conversation{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return conversation.Conversation{}, err
 	}
 	var result conversation.Conversation
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		opened, err := queries.OpenConversation(ctx, dbgen.OpenConversationParams{
 			ConversationID: uuid.New(),
@@ -57,7 +56,7 @@ func (p *Database) OpenConversation(
 }
 
 func (p *Database) WebConversation(ctx context.Context, org, id uuid.UUID) (conversation.Conversation, error) {
-	if _, err := p.poolAfterOrganizationValidation(org); err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return conversation.Conversation{}, err
 	}
 	found, err := p.queries.WebConversation(ctx, dbgen.WebConversationParams{
@@ -87,8 +86,7 @@ func (p *Database) QueryConversations(
 	if principal.Organization() != organization {
 		return conversation.List{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return conversation.List{}, err
 	}
 	sortField := page.Sort
@@ -131,7 +129,7 @@ func (p *Database) QueryConversations(
 	if descending {
 		direction = "DESC"
 	}
-	rows, err := pool.Query(ctx, fmt.Sprintf(`
+	rows, err := p.pool.Query(ctx, fmt.Sprintf(`
 		SELECT conversation_id, incident_id, source, title,
 		       created_by, created_at, last_activity_at
 		  FROM conversation
@@ -168,11 +166,10 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
 		return ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		_, err := queries.LockWebConversation(ctx, dbgen.LockWebConversationParams{
 			OrgID: org, ConversationID: id,
@@ -224,12 +221,11 @@ func (p *Database) RenameConversation(ctx context.Context, principal authz.Princ
 	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
 		return conversation.Conversation{}, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return conversation.Conversation{}, err
 	}
 	var result conversation.Conversation
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		found, err := queries.RenameConversation(ctx, dbgen.RenameConversationParams{
 			OrgID: org, ConversationID: id, Title: title,
@@ -251,12 +247,11 @@ func (p *Database) RenameConversation(ctx context.Context, principal authz.Princ
 }
 
 func (p *Database) PrepareChatTitle(ctx context.Context, org, id uuid.UUID) (string, error) {
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return "", err
 	}
 	var text string
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		input, err := lockChatTitle(ctx, queries, org, id)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -277,11 +272,10 @@ func (p *Database) ScheduleChatTitle(ctx context.Context, org, id uuid.UUID) err
 	if p.river == nil {
 		return nil
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		input, err := lockChatTitle(ctx, queries, org, id)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -309,11 +303,10 @@ func (p *Database) ScheduleChatTitle(ctx context.Context, org, id uuid.UUID) err
 }
 
 func (p *Database) SetAutomaticChatTitle(ctx context.Context, org, id uuid.UUID, fallback, title string) error {
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		input, err := lockChatTitle(ctx, queries, org, id)
 		if errors.Is(err, pgx.ErrNoRows) {

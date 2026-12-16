@@ -20,12 +20,11 @@ func (p *Database) SteerChatExecution(
 	if actor.Organization() != org || !actor.HavePermission(authz.ConversationWrite) {
 		return conversation.Message{}, authz.ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return conversation.Message{}, err
 	}
 	var message conversation.Message
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		_, err := queries.LockWebChatAdmission(ctx, dbgen.LockWebChatAdmissionParams{OrgID: org, ConversationID: chat})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -77,7 +76,7 @@ func (p *Database) SteerChatExecution(
 		message, err = insertConversationMessage(ctx, queries, org, chat, conversation.NewMessage{
 			Role:       conversation.RoleUser,
 			AuthorID:   author,
-			AuthorName: conversation.Bounded(actor.DisplayName(), conversation.MaxAuthorNameLength),
+			AuthorName: conversation.TruncateText(actor.DisplayName(), conversation.MaxAuthorNameLength),
 			Text:       text,
 		}, conversation.Window{From: windows.WindowFrom, Until: windows.WindowUntil}, &clientMessageID, "")
 		if err != nil {

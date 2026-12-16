@@ -36,12 +36,11 @@ func (p *Database) RecordDelivery(
 ) (DeliveryOutcome, error) {
 	// Delivery facts and Incident changes commit together. When AI admission is enabled,
 	// automatic Investigations join the same transaction.
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return DeliveryOutcome{}, err
 	}
 
-	transaction, err := pool.Begin(ctx)
+	transaction, err := p.pool.Begin(ctx)
 	if err != nil {
 		return DeliveryOutcome{}, fmt.Errorf("beginning delivery: %w", err)
 	}

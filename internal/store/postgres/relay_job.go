@@ -48,11 +48,10 @@ func (p *Database) EnqueueAgentToolJob(
 	if job.ToolRunID == uuid.Nil || job.CapabilityVersion > math.MaxInt32 {
 		return ErrJobRefused
 	}
-	pool, err := p.poolAfterOrganizationValidation(org)
-	if err != nil {
+	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		return useExecutionLease(ctx, queries, org, executionID, leaseToken, func(AgentExecution) error {
 			inserted, err := queries.EnqueueRelayToolJob(ctx, dbgen.EnqueueRelayToolJobParams{
@@ -101,7 +100,7 @@ func (c JobCancellation) String() string {
 func (p *Database) RequestJobCancellation(
 	ctx context.Context, organization uuid.UUID, jobID uuid.UUID,
 ) (JobCancellation, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return 0, err
 	}
 
@@ -123,7 +122,7 @@ func (p *Database) RequestJobCancellation(
 func (p *Database) PendingCancellations(
 	ctx context.Context, organization uuid.UUID, sessionID uuid.UUID,
 ) ([]JobFence, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return nil, err
 	}
 

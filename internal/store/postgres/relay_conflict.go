@@ -25,11 +25,10 @@ func (p *Database) RecordSessionConflict(
 	registrationID uuid.UUID,
 	distinctHosts int,
 ) error {
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return err
 	}
-	transaction, err := pool.Begin(ctx)
+	transaction, err := p.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("recording a session conflict: %w", err)
 	}
@@ -65,7 +64,7 @@ func (p *Database) RecordSessionConflict(
 func (p *Database) SessionConflict(
 	ctx context.Context, organization uuid.UUID, registrationID uuid.UUID,
 ) (SessionConflict, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return SessionConflict{}, err
 	}
 	row, err := p.queries.RelaySessionConflict(ctx, dbgen.RelaySessionConflictParams{
@@ -103,11 +102,10 @@ func (p *Database) ClearSessionConflict(
 	if principal.Organization() != organization {
 		return 0, ErrNotAMember
 	}
-	pool, err := p.poolAfterOrganizationValidation(organization)
-	if err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return 0, err
 	}
-	transaction, err := pool.Begin(ctx)
+	transaction, err := p.pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("withdrawing a session conflict: %w", err)
 	}
@@ -148,7 +146,7 @@ func (p *Database) ClearSessionConflict(
 func (p *Database) explainUnwithdrawn(
 	ctx context.Context, organization uuid.UUID, registrationID uuid.UUID,
 ) (ConflictWithdrawal, error) {
-	if _, err := p.poolAfterOrganizationValidation(organization); err != nil {
+	if err := requireOrganizationID(organization); err != nil {
 		return 0, err
 	}
 	_, err := p.queries.RelayRegistrationExists(ctx, dbgen.RelayRegistrationExistsParams{

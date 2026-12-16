@@ -63,6 +63,27 @@ func (q *Queries) BoundSlackConversation(ctx context.Context, arg BoundSlackConv
 	return conversation_id, err
 }
 
+const isSlackMessageRecorded = `-- name: IsSlackMessageRecorded :one
+SELECT EXISTS (
+    SELECT 1 FROM conversation_message
+    WHERE org_id = $1 AND conversation_id = $2
+      AND role = 1 AND provider_message_id = $3
+)::boolean AS already_recorded
+`
+
+type IsSlackMessageRecordedParams struct {
+	OrgID             uuid.UUID
+	ConversationID    uuid.UUID
+	ProviderMessageID string
+}
+
+func (q *Queries) IsSlackMessageRecorded(ctx context.Context, arg IsSlackMessageRecordedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isSlackMessageRecorded, arg.OrgID, arg.ConversationID, arg.ProviderMessageID)
+	var already_recorded bool
+	err := row.Scan(&already_recorded)
+	return already_recorded, err
+}
+
 const lockSlackIntegration = `-- name: LockSlackIntegration :one
 SELECT disconnected, coalesce(verification_status = 'verified' AND verified_at IS NOT NULL, false)::boolean AS verified
 FROM integration
@@ -151,25 +172,4 @@ func (q *Queries) SlackInstallationForBinding(ctx context.Context, arg SlackInst
 	var i SlackInstallationForBindingRow
 	err := row.Scan(&i.InstallationKey, &i.Actor)
 	return i, err
-}
-
-const slackMessageAlreadyRecorded = `-- name: SlackMessageAlreadyRecorded :one
-SELECT EXISTS (
-    SELECT 1 FROM conversation_message
-    WHERE org_id = $1 AND conversation_id = $2
-      AND role = 1 AND provider_message_id = $3
-)::boolean AS already_recorded
-`
-
-type SlackMessageAlreadyRecordedParams struct {
-	OrgID             uuid.UUID
-	ConversationID    uuid.UUID
-	ProviderMessageID string
-}
-
-func (q *Queries) SlackMessageAlreadyRecorded(ctx context.Context, arg SlackMessageAlreadyRecordedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, slackMessageAlreadyRecorded, arg.OrgID, arg.ConversationID, arg.ProviderMessageID)
-	var already_recorded bool
-	err := row.Scan(&already_recorded)
-	return already_recorded, err
 }
