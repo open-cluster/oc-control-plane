@@ -1011,6 +1011,82 @@ paths:
         OpenCluster periodically checks session validity and access to the Investigation. Reconnect to receive the current snapshot. Disconnecting leaves the Investigation running.
       tags:
         - Investigations
+  /api/v1/attachments:
+    post:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '201':
+          description: The upload is complete.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - id
+                  - name
+                  - mediaType
+                  - size
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                  mediaType:
+                    type: string
+                    enum:
+                      - text/plain
+                      - image/png
+                      - image/jpeg
+                  size:
+                    type: integer
+                    format: int64
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: uploadAttachment
+      summary: Stage one private attachment
+      description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
+      tags:
+        - Conversations
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+  /api/v1/attachments/{attachmentId}:
+    delete:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '204':
+          description: The attachment is unavailable and queued for deletion.
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: removeAttachment
+      summary: Remove your unsubmitted attachment
+      tags:
+        - Conversations
+      parameters:
+        - name: attachmentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
   /api/v1/conversations:
     get:
       security:
