@@ -231,7 +231,14 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 				"investigationId": assessment,
 				"evidenceRefs":    []map[string]any{{"toolRunId": citation}},
 			}},
-			"openQuestions": []string{"Did retry traffic delay recovery?"},
+			"openQuestions": []string{
+				"Did retry traffic delay recovery?",
+				strings.Repeat("Check connection lifetime. ", 130),
+				strings.Repeat("Compare checkout retry patterns. ", 105),
+				strings.Repeat("Confirm the timeline with the operator. ", 90),
+				strings.Repeat("Review pool acquisition telemetry. ", 100),
+				strings.Repeat("Verify regional checkout availability. ", 90),
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -239,6 +246,10 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 		return string(result)
 	}
 	firstDraft := report("Checkout ran out of database connections.", successfulRead, 1)
+	if len(firstDraft) <= 16*1024 {
+		t.Fatal("fixture must exceed the old aggregate Postmortem limit")
+	}
+
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url,
 		strings.NewReader(`{"resolution":"Rolled back the deployment."}`))
 	if err != nil {
