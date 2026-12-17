@@ -3,13 +3,11 @@
 // pending name clearance and rename together — see the Relay repository's docs/naming.md.
 module github.com/open-cluster/oc-control-plane
 
-go 1.26.0
-
-toolchain go1.26.12
+go 1.26.12
 
 require (
 	github.com/OpenRouterTeam/go-sdk v0.9.63
-	github.com/agentscope-ai/agentscope-go/v2 v2.0.12-0.20261117122326-b073fec21578
+	github.com/agentscope-ai/agentscope-go/v2 v2.0.13-0.20261217065832-746ce7c509c9
 	github.com/aws/aws-sdk-go-v2 v1.51.0
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.1

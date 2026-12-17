@@ -6,9 +6,7 @@
 // Relay's own module — so the harness cannot live in it.
 module github.com/open-cluster/oc-control-plane/test/e2e
 
-go 1.26.0
-
-toolchain go1.26.12
+go 1.26.12
 
 require (
 	github.com/google/uuid v1.6.0
@@ -31,7 +29,7 @@ require (
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/OpenRouterTeam/go-sdk v0.9.63 // indirect
-	github.com/agentscope-ai/agentscope-go/v2 v2.0.12-0.20261117122326-b073fec21578 // indirect
+	github.com/agentscope-ai/agentscope-go/v2 v2.0.13-0.20261217065832-746ce7c509c9 // indirect
 	github.com/aws/aws-sdk-go-v2 v1.51.0 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.0 // indirect
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.1 // indirect

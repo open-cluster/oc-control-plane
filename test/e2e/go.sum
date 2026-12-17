@@ -4,12 +4,14 @@ github.com/AdaLogics/go-fuzz-headers v0.0.0-20240806141605-e8a1dd7889d6 h1:He8af
 github.com/AdaLogics/go-fuzz-headers v0.0.0-20240806141605-e8a1dd7889d6/go.mod h1:8o94RPi1/7XTJvwPpRSzSUedZrtlirdB3r9Z20bi2f8=
 github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c h1:udKWzYgxTojEKWjV8V+WSxDXJ4NFATAsZjh8iIbsQIg=
 github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
+github.com/Detective-XH/gopdf v0.8.7 h1:ISH9pBjXlgeo2Jlmai1eW4eTNsAUwvhpOcricQVvgYg=
+github.com/Detective-XH/gopdf v0.8.7/go.mod h1:zVhltv/ba8FRM+lTVRqhd28DE2E8VgT3zdcPjXrveYQ=
 github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERoyfY=
 github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
 github.com/OpenRouterTeam/go-sdk v0.9.63 h1:n0XDUyyc7wwdGVLzXFbH+FPCRJj/AjT3MKNdj7M5aHk=
 github.com/OpenRouterTeam/go-sdk v0.9.63/go.mod h1:8vFtUZ9I2YiDntYbck42wQhrx9DsJN5PHbViaHwTkXc=
-github.com/agentscope-ai/agentscope-go/v2 v2.0.12-0.20261117122326-b073fec21578 h1:qqYnG1ZpwSUoKjvxJcE4sP+M6ES0C4LJy/GRMeucyq0=
-github.com/agentscope-ai/agentscope-go/v2 v2.0.12-0.20261117122326-b073fec21578/go.mod h1:mVMMdMpdtfQZ/ZnoEKsUaYRXHgT9buTr4lOt/KsAfao=
+github.com/agentscope-ai/agentscope-go/v2 v2.0.13-0.20261217065832-746ce7c509c9 h1:nGBFPhVzonNdWV0RC1zqRzJYKmsYIRMD74HkS3WDHRI=
+github.com/agentscope-ai/agentscope-go/v2 v2.0.13-0.20261217065832-746ce7c509c9/go.mod h1:+QDzlCZmsnPybUazkoeiJjDy8pHA/mKhNlwfjrldXLs=
 github.com/aws/aws-sdk-go-v2 v1.51.0 h1:YgeTMmAOHJmbxHhosw6etjGEKjceZZ82MsSBeSFJSMg=
 github.com/aws/aws-sdk-go-v2 v1.51.0/go.mod h1:mqpP5DVsc4MthqzeVMC+f2KBfAnF0wJxjw5FND0SMes=
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.0 h1:T7qt9iAqlOoYVaZMT4AN1f8Yp2o6aHpIQmEDJVMctwQ=
