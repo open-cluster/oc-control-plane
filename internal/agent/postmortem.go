@@ -82,16 +82,16 @@ type postmortemAction struct {
 
 // PostmortemDraft drafts an incident review using the configured model.
 // The application owns publication, review state, and evidence validation.
-func PostmortemDraft(llm model.ChatModel, modelSecret string) postmortem.DraftGenerator {
-	if llm == nil {
+func PostmortemDraft(chatModel model.ChatModel, modelSecret string) postmortem.DraftGenerator {
+	if chatModel == nil {
 		return nil
 	}
 	secrets := modelSecretForms(modelSecret)
-	underlying := llm
-	if deployment, ok := llm.(deploymentModel); ok {
-		underlying = deployment.ChatModel
+	underlyingModel := chatModel
+	if deployment, ok := chatModel.(deploymentModel); ok {
+		underlyingModel = deployment.ChatModel
 	}
-	ollama, _ := underlying.(*model.OllamaNativeChatModel)
+	ollama, _ := underlyingModel.(*model.OllamaNativeChatModel)
 	return func(ctx context.Context, input postmortem.GenerationInput, author string) (postmortem.Postmortem, error) {
 		snapshot := newPostmortemSnapshot(input, author)
 		encoded, err := json.Marshal(snapshot)
@@ -113,7 +113,7 @@ func PostmortemDraft(llm model.ChatModel, modelSecret string) postmortem.DraftGe
 				return postmortem.Postmortem{}, postmortem.ErrSnapshotTooLarge
 			}
 		}
-		response, err := model.GenerateStructuredOutput(ctx, llm, prompt, postmortemDraftSchema)
+		response, err := model.GenerateStructuredOutput(ctx, chatModel, prompt, postmortemDraftSchema)
 		if err != nil {
 			if errors.Is(err, aserr.ErrModelContextLimit) {
 				return postmortem.Postmortem{}, postmortem.ErrSnapshotTooLarge

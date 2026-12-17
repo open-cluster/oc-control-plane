@@ -48,7 +48,7 @@ func (r claimedReply) runChat(processCtx, leaseCtx, runCtx context.Context, stop
 }
 
 func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
-	claim storage.AgentExecution, runtime *agent.UnifiedAgent, llm model.ChatModel,
+	claim storage.AgentExecution, runtime *agent.UnifiedAgent, chatModel model.ChatModel,
 ) (string, error) {
 	compactCtx := context.WithValue(ctx, chatHistoryCompaction{}, true)
 	var after int64
@@ -59,7 +59,7 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 		}
 
 		if len(input.Interrupted) > 0 {
-			currentTokens := llm.CountTokens([]*message.Msg{message.UserMsg("user", input.Text)}, nil)
+			currentTokens := chatModel.CountTokens([]*message.Msg{message.UserMsg("user", input.Text)}, nil)
 			for _, previous := range input.Interrupted {
 				marker := "The reply to the preceding Message ended with status " + string(previous.Status) + "."
 				if previous.UnappliedSteering {
