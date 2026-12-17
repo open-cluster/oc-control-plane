@@ -23,7 +23,7 @@ func chatSteeringBoundary(db *storage.Database, org uuid.UUID, execution storage
 			Messages: make([]*message.Msg, 0, len(rows)),
 		}
 		for _, row := range rows {
-			msg := message.UserMsg("user", row.Text)
+			msg := chatMessage(row.Text, row.Attachments)
 			msg.Metadata = types.JSONObject{agent.ThreadSeqMetadataKey: uint64(row.Sequence)}
 			update.Messages = append(update.Messages, msg)
 		}

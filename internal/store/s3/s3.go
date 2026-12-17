@@ -7,27 +7,25 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 )
 
 type Store struct {
-	client *s3.Client
-	bucket string
+	client   *s3.Client
+	bucket   string
+	location string
 }
 
-func New(endpoint, region, bucket, accessKey, secretKey string) (*Store, error) {
-	if bucket == "" || region == "" || accessKey == "" || secretKey == "" {
-		return nil, errors.New("S3 bucket, region and credentials are required")
+func New(ctx context.Context, bucket, endpoint string) (*Store, error) {
+	if bucket == "" {
+		return nil, errors.New("OC_S3_BUCKET is required for S3")
 	}
-	options := s3.Options{
-		Region:      region,
-		Credentials: credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),
-		HTTPClient:  &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-	}
+	endpoint = strings.TrimRight(endpoint, "/")
 	if endpoint != "" {
 		u, err := url.Parse(endpoint)
 		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
@@ -38,20 +36,32 @@ func New(endpoint, region, bucket, accessKey, secretKey string) (*Store, error) 
 		if u.Scheme != "https" && (!local || u.Scheme != "http") {
 			return nil, errors.New("S3 endpoint requires HTTPS or local loopback")
 		}
-		options.BaseEndpoint = aws.String(endpoint)
-		options.UsePathStyle = true
 	}
-	return &Store{client: s3.New(options), bucket: bucket}, nil
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil || cfg.Region == "" {
+		return nil, errors.New("S3 requires valid AWS configuration and region")
+	}
+	client := s3.NewFromConfig(cfg, func(options *s3.Options) {
+		options.HTTPClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		options.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		if endpoint != "" {
+			options.BaseEndpoint = aws.String(endpoint)
+			options.UsePathStyle = true
+		}
+	})
+	return &Store{client: client, bucket: bucket, location: endpoint + "/" + bucket}, nil
 }
 
-func key(org, id uuid.UUID) *string {
+func (s *Store) Location() string { return s.location }
+
+func objectKey(org, id uuid.UUID) *string {
 	return aws.String(org.String() + "/" + id.String())
 }
 
 func (s *Store) Put(ctx context.Context, org, id uuid.UUID, data []byte) error {
 	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: &s.bucket,
-		Key:    key(org, id),
+		Key:    objectKey(org, id),
 		Body:   bytes.NewReader(data),
 	})
 	return err
@@ -60,7 +70,7 @@ func (s *Store) Put(ctx context.Context, org, id uuid.UUID, data []byte) error {
 func (s *Store) Get(ctx context.Context, org, id uuid.UUID, size int64) ([]byte, error) {
 	result, err := s.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: &s.bucket,
-		Key:    key(org, id),
+		Key:    objectKey(org, id),
 	})
 	if err != nil {
 		return nil, err
@@ -79,7 +89,7 @@ func (s *Store) Get(ctx context.Context, org, id uuid.UUID, size int64) ([]byte,
 func (s *Store) Delete(ctx context.Context, org, id uuid.UUID) error {
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: &s.bucket,
-		Key:    key(org, id),
+		Key:    objectKey(org, id),
 	})
 	return err
 }

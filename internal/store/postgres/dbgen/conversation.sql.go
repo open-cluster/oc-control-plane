@@ -491,6 +491,10 @@ func (q *Queries) ListRevocableConversationExecutions(ctx context.Context, arg L
 
 const listWebConversationMessages = `-- name: ListWebConversationMessages :many
 SELECT m.sequence, m.role, m.author_id, m.author_name, m.text, m.source_reference,
+       coalesce((SELECT jsonb_agg(jsonb_build_object('id', a.attachment_id, 'name', a.filename,
+                      'mediaType', a.media_type, 'size', a.size_bytes) ORDER BY a.position)
+                 FROM attachment a WHERE a.org_id = m.org_id AND a.conversation_id = m.conversation_id
+                   AND a.message_sequence = m.sequence AND a.expires_at IS NULL), '[]'::jsonb)::jsonb AS attachments,
        m.created_at, m.window_from, m.window_until,
        coalesce(m.steering_execution_id, e.execution_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS execution_id,
        (CASE WHEN m.steering_execution_id IS NULL THEN ''
@@ -550,6 +554,7 @@ type ListWebConversationMessagesRow struct {
 	AuthorName      string
 	Text            string
 	SourceReference string
+	Attachments     []byte
 	CreatedAt       time.Time
 	WindowFrom      time.Time
 	WindowUntil     time.Time
@@ -578,6 +583,7 @@ func (q *Queries) ListWebConversationMessages(ctx context.Context, arg ListWebCo
 			&i.AuthorName,
 			&i.Text,
 			&i.SourceReference,
+			&i.Attachments,
 			&i.CreatedAt,
 			&i.WindowFrom,
 			&i.WindowUntil,

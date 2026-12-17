@@ -11,7 +11,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/changes"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
-	"github.com/open-cluster/oc-control-plane/internal/store/s3"
 )
 
 type attachmentCleanup struct{}
@@ -32,12 +31,9 @@ func (postmortemCleanup) Kind() string {
 	return "postmortem_input_retention"
 }
 
-func attachmentCleanupWorker(db *storage.Database, objects *s3.Store) river.Worker[attachmentCleanup] {
+func attachmentCleanupWorker(db *storage.Database) river.Worker[attachmentCleanup] {
 	return river.WorkFunc(func(ctx context.Context, _ *river.Job[attachmentCleanup]) error {
-		if objects == nil {
-			return nil
-		}
-		if err := db.CleanupAttachments(ctx, objects.Delete); err != nil {
+		if err := db.CleanupAttachments(ctx); err != nil {
 			return errors.New("attachment cleanup failed")
 		}
 		return nil
@@ -48,11 +44,16 @@ func sessionCleanupWorker(db *storage.Database, logger *slog.Logger) river.Worke
 	return river.WorkFunc(func(ctx context.Context, _ *river.Job[sessionCleanup]) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if _, err := db.PruneSessions(ctx); err != nil {
-			logger.ErrorContext(ctx, "session cleanup failed", slog.String("error", err.Error()))
-			return errors.New("could not prune sessions")
+		for {
+			n, err := db.PruneSessions(ctx)
+			if err != nil {
+				logger.ErrorContext(ctx, "session cleanup failed", slog.String("error", err.Error()))
+				return errors.New("could not prune sessions")
+			}
+			if n == 0 {
+				return nil
+			}
 		}
-		return nil
 	})
 }
 

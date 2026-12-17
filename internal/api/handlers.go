@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/auth/identity"
@@ -20,13 +21,11 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
-	"github.com/open-cluster/oc-control-plane/internal/store/s3"
 )
 
 const readTimeout = 15 * time.Second
 
 type Handlers struct {
-	Objects                  *s3.Store
 	Database                 *storage.Database
 	Logger                   *slog.Logger
 	Identity                 identity.Handlers
@@ -63,8 +62,6 @@ func (h Handlers) Routes() []authz.Route {
 	const relays = "/api/v1/relays"
 
 	routes := []authz.Route{
-		{Method: http.MethodPost, Pattern: "/api/v1/attachments", Permission: authz.ConversationWrite, Handler: http.HandlerFunc(h.uploadAttachment)},
-		{Method: http.MethodDelete, Pattern: "/api/v1/attachments/{attachmentId}", Permission: authz.ConversationWrite, Handler: http.HandlerFunc(h.removeAttachment)},
 		{
 			Method:     http.MethodGet,
 			Pattern:    relays,
@@ -138,7 +135,7 @@ func (h Handlers) Routes() []authz.Route {
 		Logger:         h.Logger,
 		AgentAvailable: h.AgentAvailable,
 	}.Routes()...)
-	return routes
+	return append(routes, attachment.Handlers{Store: h.Database}.Routes()...)
 }
 
 func (h Handlers) recordRefusal(

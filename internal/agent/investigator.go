@@ -29,7 +29,10 @@ func (r claimedReply) runInvestigator(
 			return r.db.AgentInvestigationInput(ctx, r.org, r.execution)
 		}
 	}
-	terminal, usage, err := r.runNativeReply(processCtx, leaseCtx, runCtx, stop, input, nil, nil)
+	terminal, usage, err := r.runNativeReply(processCtx, leaseCtx, runCtx, stop, func(ctx context.Context) (*message.Msg, error) {
+		text, err := input(ctx)
+		return message.UserMsg("user", text), err
+	}, nil, nil)
 	if terminal == nil {
 		return err
 	}

@@ -163,6 +163,14 @@ Investigation to verify provider access and structured results.
 Review the [security model](/security/overview) before sending production data
 to a model provider.
 
+## Chat attachments
+
+PostgreSQL stores uploaded files by default. Back up the database with the rest of your Conversation data.
+
+To store new files in a private S3 bucket, set `OC_S3_BUCKET` and configure the AWS SDK region and credentials. Use a workload role or mount a shared credentials file with `AWS_SHARED_CREDENTIALS_FILE`. For Cloudflare R2 use your account endpoint and `AWS_REGION=auto`. Self-hosted services use the same endpoint setting.
+
+Keep the original bucket and endpoint available. Changing storage does not migrate files. Files in PostgreSQL stay readable. If an S3 location is unavailable, restore that configuration to read its files or retry deletion. Failed S3 uploads do not fall back to PostgreSQL. Use an exclusive, private bucket and set a lifecycle for noncurrent versions if bucket versioning is enabled.
+
 ## Environment reference
 
 | Variable | Purpose |
@@ -175,6 +183,8 @@ to a model provider.
 | `OC_OIDC_CLIENT_SECRET` / `OC_OIDC_CLIENT_SECRET_FILE` | OIDC client-secret file. Direct value or file. Do not set both. |
 | `OC_RELAY_ADDRESS` | Optional Relay gRPC listen address. |
 | `OC_RELAY_SPKI_PINS` | Comma-separated control-plane SPKI pins. |
+| `OC_S3_BUCKET` | Private bucket for new uploads. Omit to use PostgreSQL. |
+| `OC_S3_ENDPOINT` | HTTPS service endpoint for R2 or compatible storage. |
 | `OC_AI_PROVIDER` | AI provider. Use `openrouter` for the primary OSS deployment path. |
 | `OC_AI_MODEL` | Exact model identifier. |
 | `OC_AI_API_KEY` / `OC_AI_API_KEY_FILE` | AI provider credential file. Direct value or file. Do not set both. |

@@ -7,6 +7,10 @@ Use web Chat for operational questions and follow-ups. Start an Investigation wh
 
 ## Conversations and follow-ups
 
+Attach UTF-8 logs, text, PNG or JPEG files to a question or steering instruction. You can also send files alone. Large pastes become text files. The combined file limit is 8 MiB per message and images must be at most 16 megapixels. Choose a model with image support for screenshots. Files are sent to the configured model.
+
+Uploads start when selected. Remove them before sending or let them expire after 24 hours. Sent files are available to people with access to the Conversation until it is deleted.
+
 Keep related questions in the same Conversation. For example, ask “Why did checkout latency rise?” and then “Does the deployment at 09:42 explain it?” Chat can use connected sources to answer. Each new question queues its own reply, and replies use prior context in Conversation order. The Messages endpoint keeps their visible history available. Ask for a fresh read when conditions change.
 
 To refine an answer while web Chat is working, [steer the running execution](/api-reference/conversations/steer-a-running-chat). For example, ask it to focus on the West region. The instruction enters context at the next reasoning step. If the reply settles first, the Message stays in history with an unapplied status.

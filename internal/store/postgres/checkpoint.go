@@ -2,9 +2,13 @@ package storage
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"slices"
+	"strings"
 	"sync/atomic"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
@@ -68,7 +72,26 @@ func encodeAgentCheckpoint(session string, state *agent.AgentState) ([]byte, err
 	if !validAgentCheckpoint(session, state) {
 		return nil, ErrAgentCheckpoint
 	}
-	checkpoint, err := json.Marshal(state)
+	// Retain server-owned block IDs without copying file bytes into every checkpoint.
+	saved := *state
+	saved.Context = slices.Clone(state.Context)
+	for i, msg := range state.Context {
+		if msg.Role != message.RoleUser {
+			continue
+		}
+		for j, block := range msg.Content {
+			if !strings.HasPrefix(block.GetID(), attachmentPrefix) {
+				continue
+			}
+			if saved.Context[i] == msg {
+				clone := *msg
+				clone.Content = slices.Clone(msg.Content)
+				saved.Context[i] = &clone
+			}
+			saved.Context[i].Content[j] = message.TextBlock{Type: "text", ID: block.GetID()}
+		}
+	}
+	checkpoint, err := json.Marshal(&saved)
 	if err != nil {
 		return nil, fmt.Errorf("%w: cannot encode native state", ErrAgentCheckpoint)
 	}
@@ -125,6 +148,9 @@ func (s *AgentStateSaver) Restore(ctx context.Context) (*agent.AgentState, uuid.
 		return nil, uuid.Nil, err
 	}
 	if state != nil {
+		if err := s.restoreAttachments(ctx, state); err != nil {
+			return nil, uuid.Nil, err
+		}
 		s.threadCursor.Store(state.ThreadCursor)
 	}
 	return state, writer, nil
@@ -191,4 +217,88 @@ func validAgentCheckpoint(session string, state *agent.AgentState) bool {
 		}
 	}
 	return true
+}
+
+const attachmentPrefix = "attachment/"
+
+func (p *Database) chatAttachmentBlocks(
+	ctx context.Context, org, chat uuid.UUID, sequences []int64, ids []uuid.UUID,
+) (map[int64][]message.ContentBlock, error) {
+	if len(sequences) == 0 && len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := p.queries.ChatAttachments(ctx, dbgen.ChatAttachmentsParams{
+		OrgID: org, Chat: chat, Sequences: sequences, Ids: ids,
+	})
+	if err != nil {
+		return nil, err
+	}
+	blocks := make(map[int64][]message.ContentBlock)
+	for _, row := range rows {
+		data, err := p.attachmentContent(ctx, org, row.AttachmentID, row.StorageLocation, row.SizeBytes, row.Content)
+		if err != nil {
+			return nil, err
+		}
+		id := attachmentPrefix + row.AttachmentID.String()
+		var block message.ContentBlock
+		if row.MediaType == "text/plain" {
+			block = message.TextBlock{Type: "text", ID: id, Text: "\n" + row.Filename + "\n" + string(data)}
+		} else {
+			block = message.DataBlock{
+				Type: "data",
+				ID:   id,
+				Name: row.Filename,
+				Source: message.Base64Source{
+					Type:      "base64",
+					MediaType: row.MediaType,
+					Data:      base64.StdEncoding.EncodeToString(data),
+				},
+			}
+		}
+		blocks[row.Sequence] = append(blocks[row.Sequence], block)
+	}
+	return blocks, nil
+}
+
+func (s *AgentStateSaver) restoreAttachments(ctx context.Context, state *agent.AgentState) error {
+	var ids []uuid.UUID
+	targets := make(map[string]*message.ContentBlock)
+	for _, msg := range state.Context {
+		if msg.Role != message.RoleUser {
+			continue
+		}
+		for i, block := range msg.Content {
+			raw, found := strings.CutPrefix(block.GetID(), attachmentPrefix)
+			if !found {
+				continue
+			}
+			id, err := uuid.Parse(raw)
+			if err != nil {
+				return ErrAgentCheckpoint
+			}
+			ids = append(ids, id)
+			targets[block.GetID()] = &msg.Content[i]
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	blocks, err := s.database.chatAttachmentBlocks(ctx, s.organization, s.execution.ConversationID, nil, ids)
+	if err != nil {
+		return err
+	}
+	for _, files := range blocks {
+		for _, block := range files {
+			target := targets[block.GetID()]
+			if target == nil {
+				return ErrAgentCheckpoint
+			}
+			*target = block
+			delete(targets, block.GetID())
+		}
+	}
+	if len(targets) != 0 {
+		return ErrAgentCheckpoint
+	}
+	return nil
 }

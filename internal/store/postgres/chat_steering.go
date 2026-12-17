@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -57,7 +58,13 @@ func (p *Database) SteerChatExecution(
 			row, err := queries.AcceptedConversationMessage(ctx, dbgen.AcceptedConversationMessageParams{
 				OrgID: org, ConversationID: chat, MessageSequence: prior.Sequence,
 			})
+			if err != nil {
+				return err
+			}
 			message = conversationMessageFromRow(row)
+			if len(input.AttachmentIDs) > 0 {
+				message.Attachments, err = messageAttachments(ctx, queries, org, chat, prior.Sequence)
+			}
 			message.ExecutionID, message.SteeringStatus = id, "accepted"
 			if prior.SteeringApplied {
 				message.SteeringStatus = "applied"
@@ -82,7 +89,8 @@ func (p *Database) SteerChatExecution(
 		if err != nil {
 			return err
 		}
-		if err := associateAttachments(ctx, queries, actor, chat, message.Sequence, input.AttachmentIDs); err != nil {
+		message.Attachments, err = associateAttachments(ctx, queries, actor, chat, message.Sequence, input.AttachmentIDs)
+		if err != nil {
 			return err
 		}
 		if err := queries.AttachChatSteering(ctx, dbgen.AttachChatSteeringParams{
@@ -106,8 +114,9 @@ func (p *Database) SteerChatExecution(
 }
 
 type ChatSteeringMessage struct {
-	Sequence int64
-	Text     string
+	Attachments []message.ContentBlock
+	Sequence    int64
+	Text        string
 }
 
 func (p *Database) AgentChatSteering(ctx context.Context, org uuid.UUID, claim AgentExecution, after int64) (int64, []ChatSteeringMessage, error) {
@@ -127,6 +136,17 @@ func (p *Database) AgentChatSteering(ctx context.Context, org uuid.UUID, claim A
 		}
 		return nil
 	})
+	if err != nil || len(messages) == 0 {
+		return after, messages, err
+	}
+	sequences := make([]int64, len(messages))
+	for i, row := range messages {
+		sequences[i] = row.Sequence
+	}
+	blocks, err := p.chatAttachmentBlocks(ctx, org, claim.ConversationID, sequences, nil)
+	for i := range messages {
+		messages[i].Attachments = blocks[messages[i].Sequence]
+	}
 	return after, messages, err
 }
 

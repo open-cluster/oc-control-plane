@@ -188,6 +188,9 @@ func (p *Database) admitAgentChat(
 		})
 		if err == nil {
 			prior.acceptedMessage = conversationMessageFromRow(row)
+			if len(input.AttachmentIDs) > 0 {
+				prior.acceptedMessage.Attachments, err = messageAttachments(ctx, queries, organization, conversationID, prior.MessageSequence)
+			}
 		}
 		return prior, err
 	}
@@ -212,7 +215,8 @@ func (p *Database) admitAgentChat(
 		if err := authorizeAgentActor(ctx, queries, organization, authz.ConversationWrite, authorID); err != nil {
 			return AgentExecution{}, err
 		}
-		if err := associateAttachments(ctx, queries, principal, conversationID, message.Sequence, input.AttachmentIDs); err != nil {
+		message.Attachments, err = associateAttachments(ctx, queries, principal, conversationID, message.Sequence, input.AttachmentIDs)
+		if err != nil {
 			return AgentExecution{}, err
 		}
 	}

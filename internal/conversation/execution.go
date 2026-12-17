@@ -102,21 +102,18 @@ func (h Handlers) steerExecution(writer http.ResponseWriter, request *http.Reque
 	if !ok {
 		return
 	}
-	var input struct {
-		ClientMessageID uuid.UUID `json:"clientMessageId"`
-		Text            string    `json:"text"`
-	}
+	var input messageInput
 	if !h.decode(writer, request, &input) {
 		return
 	}
 	text := strings.TrimSpace(input.Text)
-	if input.ClientMessageID == uuid.Nil || text == "" || strings.ContainsRune(text, 0) {
+	if input.ClientMessageID == uuid.Nil || (text == "" && len(input.AttachmentIDs) == 0) || strings.ContainsRune(text, 0) {
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a clientMessageId and a message"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
-	message, err := h.Store.SteerChatExecution(ctx, principal, org, chat, execution, input.ClientMessageID, NewMessage{Text: text})
+	message, err := h.Store.SteerChatExecution(ctx, principal, org, chat, execution, input.ClientMessageID, NewMessage{Text: text, AttachmentIDs: input.AttachmentIDs})
 	if err != nil {
 		h.fail(writer, request, err)
 		return

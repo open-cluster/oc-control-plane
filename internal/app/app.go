@@ -134,9 +134,8 @@ func Run(
 		return fmt.Errorf("checking stored Integration credentials: %w", err)
 	}
 
-	var objects *s3.Store
-	if cfg.S3Bucket != "" || cfg.S3Endpoint != "" || cfg.S3Region != "" || cfg.S3AccessKey != "" || cfg.S3SecretKey != "" {
-		objects, err = s3.New(cfg.S3Endpoint, cfg.S3Region, cfg.S3Bucket, cfg.S3AccessKey, cfg.S3SecretKey)
+	if cfg.S3Bucket != "" || cfg.S3Endpoint != "" {
+		database.AttachmentStore, err = s3.New(ctx, cfg.S3Bucket, cfg.S3Endpoint)
 		if err != nil {
 			return err
 		}
@@ -156,7 +155,6 @@ func Run(
 	}
 
 	return serve(ctx, assembled{
-		objects:           objects,
 		config:            cfg,
 		logger:            logger,
 		telemetry:         telemetry,
@@ -181,7 +179,6 @@ func inventoryInterval(replacement time.Duration) time.Duration {
 }
 
 type assembled struct {
-	objects           *s3.Store
 	streamContext     context.Context
 	config            config.Config
 	logger            *slog.Logger

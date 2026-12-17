@@ -15,14 +15,16 @@ import (
 
 	"github.com/open-cluster/oc-control-plane/internal/migration"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+	"github.com/open-cluster/oc-control-plane/internal/store/s3"
 )
 
 var ErrUnknownOrganization = errors.New("organization names no tenant")
 
 type Database struct {
-	pool    *pgxpool.Pool
-	queries *dbgen.Queries
-	river   *river.Client[pgx.Tx]
+	AttachmentStore *s3.Store
+	pool            *pgxpool.Pool
+	queries         *dbgen.Queries
+	river           *river.Client[pgx.Tx]
 }
 
 func OpenDatabase(ctx context.Context, dsn string) (*Database, error) {

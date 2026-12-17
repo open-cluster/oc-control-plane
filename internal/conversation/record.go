@@ -8,6 +8,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
 
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 )
@@ -77,6 +78,7 @@ type Conversation struct {
 }
 
 type Message struct {
+	Attachments             []attachment.File
 	WindowFrom, WindowUntil time.Time
 	Sequence                int64
 	Role                    Role
@@ -94,15 +96,6 @@ type NewConversation struct {
 	Source     Source
 	Title      string
 	CreatedBy  string
-}
-
-var ErrAttachment = errors.New("attachment unavailable")
-
-type Attachment struct {
-	ID        uuid.UUID `json:"id"`
-	Name      string    `json:"name"`
-	MediaType string    `json:"mediaType"`
-	Size      int64     `json:"size"`
 }
 
 type NewMessage struct {

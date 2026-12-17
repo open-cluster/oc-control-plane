@@ -30,6 +30,14 @@ spec:
           image: {{ printf "%s:%s" (required "Set image.repository to the control-plane release repository" .Values.image.repository) (required "Set image.tag to the control-plane release tag" .Values.image.tag) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
+            {{- if or .Values.s3.bucket .Values.s3.endpoint }}
+            - name: OC_S3_BUCKET
+              value: {{ required "s3.bucket is required with s3.endpoint" .Values.s3.bucket | quote }}
+            - name: OC_S3_ENDPOINT
+              value: {{ .Values.s3.endpoint | quote }}
+            - name: AWS_REGION
+              value: {{ .Values.s3.region | quote }}
+            {{- end }}
             - name: OC_SERVER_ADDRESS
               value: ":{{ .Values.service.httpPort }}"
             - name: OC_PUBLIC_URL

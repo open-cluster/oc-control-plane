@@ -11,6 +11,9 @@ import (
 )
 
 func TestPrivateObject(t *testing.T) {
+	t.Setenv("AWS_REGION", "auto")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
 	org, id := uuid.New(), uuid.New()
 	path := "/private/" + org.String() + "/" + id.String()
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -23,7 +26,7 @@ func TestPrivateObject(t *testing.T) {
 		}
 	}))
 	defer endpoint.Close()
-	store, err := New(endpoint.URL, "auto", "private", "test", "secret")
+	store, err := New(t.Context(), "private", endpoint.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

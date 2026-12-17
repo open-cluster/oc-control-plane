@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 
 	"github.com/open-cluster/oc-control-plane/internal/api/listing"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
@@ -165,8 +166,13 @@ func (h Handlers) open(writer http.ResponseWriter, request *http.Request) {
 
 type sayRequest struct {
 	WindowInput
-	ClientMessageID uuid.UUID `json:"clientMessageId"`
-	Text            string    `json:"text"`
+	messageInput
+}
+
+type messageInput struct {
+	AttachmentIDs   []uuid.UUID `json:"attachmentIds"`
+	ClientMessageID uuid.UUID   `json:"clientMessageId"`
+	Text            string      `json:"text"`
 }
 
 func (h Handlers) say(writer http.ResponseWriter, request *http.Request) {
@@ -188,7 +194,7 @@ func (h Handlers) say(writer http.ResponseWriter, request *http.Request) {
 	case asked.ClientMessageID == uuid.Nil:
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a clientMessageId"})
 		return
-	case text == "":
+	case text == "" && len(asked.AttachmentIDs) == 0:
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: "give a message"})
 		return
 	case strings.ContainsRune(text, 0):
@@ -199,8 +205,9 @@ func (h Handlers) say(writer http.ResponseWriter, request *http.Request) {
 	defer cancel()
 
 	accepted, err := h.Store.AdmitConversationMessage(ctx, principal, organization, id, asked.ClientMessageID, NewMessage{
-		Text:   text,
-		Window: window,
+		Text:          text,
+		AttachmentIDs: asked.AttachmentIDs,
+		Window:        window,
 	}, !h.AgentAvailable)
 	if err != nil {
 		h.fail(writer, request, err)
@@ -357,6 +364,8 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "conversation not found"})
 	case errors.Is(err, ErrIncidentUnknown):
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "incident not found"})
+	case errors.Is(err, attachment.ErrUnavailable), errors.Is(err, attachment.ErrTooLarge):
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
 	case errors.Is(err, ErrClientMessageConflict), errors.Is(err, ErrInputConflict), errors.Is(err, ErrSteeringConflict):
 		writeJSON(writer, http.StatusConflict, errorView{Error: err.Error()})
 	case errors.Is(err, ErrChatUnavailable):

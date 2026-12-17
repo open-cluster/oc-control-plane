@@ -22,6 +22,11 @@ server:
   # Required: the actual public HTTPS origin served by your deployment.
   publicURL: ""
 
+s3:
+  bucket: ""
+  endpoint: ""
+  region: ""
+
 model:
   provider: ""
   name: ""
