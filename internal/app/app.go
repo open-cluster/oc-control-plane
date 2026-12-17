@@ -134,16 +134,16 @@ func Run(
 	}
 
 	prepare := options.PrepareExecution
-	llm := options.Model
-	if prepare == nil && llm == nil && cfg.ModelProvider != "" {
-		llm, err = agent.NewChatModel(ctx, cfg, options.ModelBaseURL, ollamaContextSize)
+	chatModel := options.Model
+	if prepare == nil && chatModel == nil && cfg.ModelProvider != "" {
+		chatModel, err = agent.NewChatModel(ctx, cfg, options.ModelBaseURL, ollamaContextSize)
 		if err != nil {
 			return err
 		}
 	}
-	if prepare == nil && llm != nil {
+	if prepare == nil && chatModel != nil {
 		interactivity := cfg.SlackInteractivity && slackInstaller != nil && cfg.SlackSigningSecret != "" && sealer.Configured()
-		prepare = agent.PrepareAgentExecution(database, catalog, sealer, logger, llm, interactivity)
+		prepare = agent.PrepareAgentExecution(database, catalog, sealer, logger, chatModel, interactivity)
 	}
 
 	return serve(ctx, assembled{
@@ -154,7 +154,7 @@ func Run(
 		catalog:           catalog,
 		sealer:            sealer,
 		prepareExecution:  prepare,
-		llm:               llm,
+		chatModel:         chatModel,
 		executionWake:     make(chan struct{}, 1),
 		live:              &execution.Live{},
 		onListen:          options.OnListen,
@@ -179,7 +179,7 @@ type assembled struct {
 	catalog           integrations.Catalog
 	sealer            seal.Sealer
 	prepareExecution  agent.PrepareExecution
-	llm               model.ChatModel
+	chatModel         model.ChatModel
 	executionWake     chan struct{}
 	live              *execution.Live
 	onListen          func(net.Addr)

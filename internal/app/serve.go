@@ -23,7 +23,7 @@ func serve(ctx context.Context, process assembled) error {
 	jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelJobs()
 	stopStartupCancel := context.AfterFunc(ctx, cancelJobs)
-	stopJobs, err := jobs.Start(jobCtx, process.database, logger, process.llm, cfg.ModelAPIKey)
+	stopJobs, err := jobs.Start(jobCtx, process.database, logger, process.chatModel, cfg.ModelAPIKey)
 	stopStartupCancel()
 	if err != nil {
 		return fmt.Errorf("starting background jobs: %w", err)

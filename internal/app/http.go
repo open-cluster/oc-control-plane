@@ -64,7 +64,7 @@ func apiRouter(process assembled) (http.Handler, error) {
 		WebhookTypes:             webhookTypes(webhookAdapters()),
 		Sealer:                   process.sealer,
 		AgentAvailable:           process.prepareExecution != nil,
-		PostmortemAvailable:      process.llm != nil,
+		PostmortemAvailable:      process.chatModel != nil,
 		StreamContext:            process.streamContext,
 		Live:                     process.live,
 		InvestigationWindowLead:  defaultInvestigationWindowLead,
