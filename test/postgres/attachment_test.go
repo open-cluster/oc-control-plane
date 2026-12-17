@@ -12,10 +12,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/attachment"
-	"github.com/open-cluster/oc-control-plane/internal/store/s3"
-
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
+	"github.com/open-cluster/oc-control-plane/internal/store/s3"
 )
 
 func TestAttachmentAdmission(t *testing.T) {
@@ -68,7 +67,8 @@ func TestAttachmentAdmission(t *testing.T) {
 	}
 	steeringID := uuid.New()
 	steer := func(id uuid.UUID) (conversation.Message, error) {
-		return db.SteerChatExecution(ctx, owner, org, chat.ID, first.ID, steeringID, conversation.NewMessage{Text: "More logs", AttachmentIDs: []uuid.UUID{id}})
+		content := conversation.NewMessage{Text: "More logs", AttachmentIDs: []uuid.UUID{id}}
+		return db.SteerChatExecution(ctx, owner, org, chat.ID, first.ID, steeringID, content)
 	}
 	if _, err := steer(file.ID); !errors.Is(err, attachment.ErrUnavailable) {
 		t.Fatalf("reuse submitted file: %v", err)

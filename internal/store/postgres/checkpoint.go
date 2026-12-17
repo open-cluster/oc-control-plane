@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"slices"
 	"strings"
 	"sync/atomic"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -199,7 +199,8 @@ func finishAgentCheckpoint(ctx context.Context, queries *dbgen.Queries, org uuid
 		})
 	case executionstate.Failed, executionstate.Cancelled:
 		return queries.DeleteExecutionCheckpoint(ctx, dbgen.DeleteExecutionCheckpointParams{
-			OrgID: org, ExecutionID: execution.ID,
+			OrgID:       org,
+			ExecutionID: execution.ID,
 		})
 	default:
 		return nil
@@ -228,7 +229,10 @@ func (p *Database) chatAttachmentBlocks(
 		return nil, nil
 	}
 	rows, err := p.queries.ChatAttachments(ctx, dbgen.ChatAttachmentsParams{
-		OrgID: org, Chat: chat, Sequences: sequences, Ids: ids,
+		OrgID:     org,
+		Chat:      chat,
+		Sequences: sequences,
+		Ids:       ids,
 	})
 	if err != nil {
 		return nil, err

@@ -24,7 +24,7 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger,
 	river.AddWorker(workers, postmortemCleanupWorker(db))
 	river.AddWorker(workers, attachmentCleanupWorker(db))
 
-	cfg := &river.Config{
+	return db.StartRiver(ctx, &river.Config{
 		Logger:      logger,
 		MaxAttempts: 3,
 		Workers:     workers,
@@ -40,9 +40,7 @@ func Start(ctx context.Context, db *storage.Database, logger *slog.Logger,
 			sweepEvery(postmortemCleanup{}, time.Hour),
 			sweepEvery(attachmentCleanup{}, time.Hour),
 		},
-	}
-
-	return db.StartRiver(ctx, cfg)
+	})
 }
 
 func sweepEvery(args river.JobArgs, interval time.Duration) *river.PeriodicJob {

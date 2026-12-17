@@ -35,7 +35,9 @@ func (p *Database) SteerChatExecution(
 			return err
 		}
 		windows, err := queries.LockChatSteering(ctx, dbgen.LockChatSteeringParams{
-			OrgID: org, ConversationID: optionalUUID(chat), ExecutionID: id,
+			OrgID:          org,
+			ConversationID: optionalUUID(chat),
+			ExecutionID:    id,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrSteeringConflict
@@ -48,15 +50,22 @@ func (p *Database) SteerChatExecution(
 			return err
 		}
 		prior, err := queries.FindChatSteering(ctx, dbgen.FindChatSteeringParams{
-			OrgID: org, ConversationID: chat, ExecutionID: id, ClientMessageID: clientMessageID,
-			AuthorID: author, MessageText: input.Text, AttachmentIds: input.AttachmentIDs,
+			OrgID:           org,
+			ConversationID:  chat,
+			ExecutionID:     id,
+			ClientMessageID: clientMessageID,
+			AuthorID:        author,
+			MessageText:     input.Text,
+			AttachmentIds:   input.AttachmentIDs,
 		})
 		if err == nil {
 			if !prior.Matches {
 				return conversation.ErrClientMessageConflict
 			}
 			row, err := queries.AcceptedConversationMessage(ctx, dbgen.AcceptedConversationMessageParams{
-				OrgID: org, ConversationID: chat, MessageSequence: prior.Sequence,
+				OrgID:           org,
+				ConversationID:  chat,
+				MessageSequence: prior.Sequence,
 			})
 			if err != nil {
 				return err
@@ -94,7 +103,10 @@ func (p *Database) SteerChatExecution(
 			return err
 		}
 		if err := queries.AttachChatSteering(ctx, dbgen.AttachChatSteeringParams{
-			OrgID: org, ConversationID: chat, ExecutionID: id, MessageSequence: message.Sequence,
+			OrgID:           org,
+			ConversationID:  chat,
+			ExecutionID:     id,
+			MessageSequence: message.Sequence,
 		}); err != nil {
 			return err
 		}
@@ -123,7 +135,10 @@ func (p *Database) AgentChatSteering(ctx context.Context, org uuid.UUID, claim A
 	var messages []ChatSteeringMessage
 	err := p.withAgentLease(ctx, org, claim, func(tx pgx.Tx) error {
 		rows, err := p.queries.WithTx(tx).ChatSteeringInput(ctx, dbgen.ChatSteeringInputParams{
-			OrgID: org, ConversationID: claim.ConversationID, ExecutionID: optionalUUID(claim.ID), AfterSequence: after,
+			OrgID:          org,
+			ConversationID: claim.ConversationID,
+			ExecutionID:    optionalUUID(claim.ID),
+			AfterSequence:  after,
 		})
 		if err != nil {
 			return err
@@ -169,7 +184,8 @@ func (s *AgentStateSaver) markChatSteeringApplied(ctx context.Context, queries *
 		return nil
 	}
 	return queries.MarkChatSteeringApplied(ctx, dbgen.MarkChatSteeringAppliedParams{
-		OrgID: s.organization, ConversationID: s.execution.ConversationID,
-		ExecutionID: optionalUUID(s.execution.ID), Sequences: sequences,
+		OrgID:          s.organization,
+		ConversationID: s.execution.ConversationID,
+		ExecutionID:    optionalUUID(s.execution.ID), Sequences: sequences,
 	})
 }

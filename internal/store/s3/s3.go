@@ -42,8 +42,12 @@ func New(ctx context.Context, bucket, endpoint string) (*Store, error) {
 		return nil, errors.New("S3 requires valid AWS configuration and region")
 	}
 	client := s3.NewFromConfig(cfg, func(options *s3.Options) {
-		options.HTTPClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		options.HTTPClient = &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 		options.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		// Only the endpoint recorded with the attachment can select its store.
+		options.BaseEndpoint = nil
 		if endpoint != "" {
 			options.BaseEndpoint = aws.String(endpoint)
 			options.UsePathStyle = true

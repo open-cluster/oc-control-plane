@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
-	"github.com/google/uuid"
 	"image"
 	"image/png"
 	"io"
@@ -16,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-cluster/oc-control-plane/internal/app"
@@ -126,38 +126,6 @@ func TestChatAttachmentRecovery(t *testing.T) {
 	prompts := make(chan []*message.Msg, 4)
 	plane, _ := agentPlane(t, concludingModel{prompts: prompts})
 	base := plane.base(surfaceOrg)
-	upload := func(name string, data []byte) attachment.File {
-		t.Helper()
-		var body bytes.Buffer
-		form := multipart.NewWriter(&body)
-		part, err := form.CreateFormFile("file", name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = part.Write(data); err != nil {
-			t.Fatal(err)
-		}
-		if err = form.Close(); err != nil {
-			t.Fatal(err)
-		}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/attachments", &body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Origin", "http://"+plane.api)
-		req.Header.Set("Content-Type", form.FormDataContentType())
-		req.AddCookie(&http.Cookie{Name: session.CookieName, Value: plane.sessionCookie})
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		var file attachment.File
-		if err = json.NewDecoder(resp.Body).Decode(&file); err != nil || resp.StatusCode != http.StatusCreated {
-			t.Fatalf("upload %d %v", resp.StatusCode, err)
-		}
-		return file
-	}
 	const text = "log-marker-123 界"
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
@@ -165,8 +133,8 @@ func TestChatAttachmentRecovery(t *testing.T) {
 	}
 	imageData := buf.Bytes()
 	encoded := base64.StdEncoding.EncodeToString(imageData)
-	logFile := upload("events.log", []byte(strings.Repeat(text, 2000)))
-	screenshot := upload("status.png", imageData)
+	logFile := uploadChatFile(t, plane, "events.log", []byte(strings.Repeat(text, 2000)))
+	screenshot := uploadChatFile(t, plane, "status.png", imageData)
 	_, body := plane.call(t, http.MethodPost, base+"/conversations", map[string]string{"title": "Review logs"})
 	var opened struct{ ID string }
 	decodeInto(t, body, &opened)
@@ -207,4 +175,37 @@ func TestChatAttachmentRecovery(t *testing.T) {
 		t.Fatalf("unexpected checkpoint, %d bytes", len(state))
 	}
 	t.Logf("attachment bytes %d, checkpoint bytes %d", logFile.Size+screenshot.Size, len(state))
+}
+
+func uploadChatFile(t *testing.T, plane *integrationPlane, name string, data []byte) attachment.File {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err = form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, plane.base(surfaceOrg)+"/attachments", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "http://"+plane.api)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	req.AddCookie(&http.Cookie{Name: session.CookieName, Value: plane.sessionCookie})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var file attachment.File
+	if err = json.NewDecoder(resp.Body).Decode(&file); err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload %d %v", resp.StatusCode, err)
+	}
+	return file
 }

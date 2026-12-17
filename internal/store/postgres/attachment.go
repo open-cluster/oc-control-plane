@@ -17,7 +17,8 @@ import (
 func (p *Database) UploadAttachment(
 	ctx context.Context, actor authz.Principal, org uuid.UUID, file attachment.File, data []byte,
 ) error {
-	if org != actor.Organization() || org == uuid.Nil || actor.UserID() == uuid.Nil || !actor.HavePermission(authz.ConversationWrite) {
+	if org != actor.Organization() || org == uuid.Nil || actor.UserID() == uuid.Nil ||
+		!actor.HavePermission(authz.ConversationWrite) {
 		return authz.ErrNotAMember
 	}
 	// Bound outstanding uploads per uploader, including incomplete object writes.
@@ -59,7 +60,9 @@ func (p *Database) UploadAttachment(
 		return attachment.ErrUnavailable
 	}
 	n, err := p.queries.CompleteAttachment(ctx, dbgen.CompleteAttachmentParams{
-		OrgID: org, AttachmentID: file.ID, UploaderID: actor.UserID(),
+		OrgID:        org,
+		AttachmentID: file.ID,
+		UploaderID:   actor.UserID(),
 	})
 	if err == nil && n == 0 {
 		return attachment.ErrUnavailable
@@ -72,7 +75,9 @@ func (p *Database) RemoveAttachment(ctx context.Context, actor authz.Principal, 
 		return authz.ErrNotAMember
 	}
 	n, err := p.queries.RemoveAttachment(ctx, dbgen.RemoveAttachmentParams{
-		OrgID: org, AttachmentID: id, UploaderID: actor.UserID(),
+		OrgID:        org,
+		AttachmentID: id,
+		UploaderID:   actor.UserID(),
 	})
 	if err == nil && n == 0 {
 		return attachment.ErrUnavailable
@@ -87,7 +92,9 @@ func (p *Database) DownloadAttachment(
 		return attachment.File{}, nil, authz.ErrNotAMember
 	}
 	row, err := p.queries.DownloadAttachment(ctx, dbgen.DownloadAttachmentParams{
-		OrgID: org, AttachmentID: id, UploaderID: actor.UserID(),
+		OrgID:        org,
+		AttachmentID: id,
+		UploaderID:   actor.UserID(),
 	})
 	if err != nil {
 		return attachment.File{}, nil, attachment.ErrUnavailable
@@ -195,7 +202,12 @@ func (p *Database) CleanupAttachments(ctx context.Context) error {
 			removed[row.OrgID] = append(removed[row.OrgID], row.AttachmentID)
 		}
 		for org, ids := range removed {
-			if err := p.queries.ForgetAttachments(ctx, dbgen.ForgetAttachmentsParams{OrgID: org, Ids: ids, Cutoff: page.Cutoff}); err != nil {
+			err := p.queries.ForgetAttachments(ctx, dbgen.ForgetAttachmentsParams{
+				OrgID:  org,
+				Ids:    ids,
+				Cutoff: page.Cutoff,
+			})
+			if err != nil {
 				return err
 			}
 		}

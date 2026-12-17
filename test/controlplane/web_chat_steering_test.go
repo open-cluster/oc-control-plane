@@ -106,7 +106,8 @@ func TestChatSteeringUsesTheActiveTurnAndPreservesQueuedInput(t *testing.T) {
 	}
 	followup := postSteeringFixtureMessage(t, plane, base, queued)
 	steer := base + "/executions/" + active + "/steer"
-	firstInput := map[string]string{"clientMessageId": uuid.NewString(), "text": duringModel}
+	file := uploadChatFile(t, plane, "scope.txt", []byte(duringModel))
+	firstInput := map[string]any{"clientMessageId": uuid.NewString(), "attachmentIds": []uuid.UUID{file.ID}}
 	if status, body := plane.call(t, http.MethodPost, base+"/executions/"+followup+"/steer", firstInput); status != http.StatusConflict {
 		t.Fatalf("steer against the queued turn = %d: %s", status, body)
 	}

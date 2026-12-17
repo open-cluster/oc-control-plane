@@ -44,3 +44,15 @@ func TestPrivateObject(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAttachmentEndpoint(t *testing.T) {
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ENDPOINT_URL_S3", "http://other.invalid")
+	store, err := New(t.Context(), "private", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.client.Options().BaseEndpoint != nil {
+		t.Fatal("ambient AWS endpoint changed the stored attachment location")
+	}
+}
