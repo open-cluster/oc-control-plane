@@ -110,10 +110,12 @@ func TestThePR2RouteCutoverHasOneCanonicalShape(t *testing.T) {
 	}
 
 	expected := []string{
+		"DELETE /api/v1/attachments/{attachmentId}",
 		"DELETE /api/v1/conversations/{conversation}",
 		"DELETE /api/v1/integrations/{integration}",
 		"DELETE /api/v1/members/{user}",
 		"GET /api/v1/audit-events",
+		"GET /api/v1/attachments/{attachmentId}",
 		"GET /api/v1/conversations",
 		"GET /api/v1/conversations/{conversation}",
 		"GET /api/v1/conversations/{conversation}/executions/{execution}",
@@ -144,6 +146,7 @@ func TestThePR2RouteCutoverHasOneCanonicalShape(t *testing.T) {
 		"PATCH /api/v1/incidents/{incident}/postmortem",
 		"PATCH /api/v1/integrations/{integration}",
 		"PATCH /api/v1/members/{user}",
+		"POST /api/v1/attachments",
 		"POST /api/v1/conversations",
 		"POST /api/v1/conversations/{conversation}/executions/{execution}/cancel",
 		"POST /api/v1/conversations/{conversation}/executions/{execution}/input",

@@ -454,12 +454,15 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 }
 
 type ChatInput struct {
+	Attachments  []message.ContentBlock
 	Text         string
 	Interrupted  []InterruptedChatInput
 	NextSequence int64
 }
 
 type InterruptedChatInput struct {
+	Sequence          int64
+	Attachments       []message.ContentBlock
 	Text              string
 	Status            execution.Status
 	UnappliedSteering bool
@@ -518,10 +521,29 @@ func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim Agen
 				continue
 			}
 			input.Interrupted = append(input.Interrupted, InterruptedChatInput{
-				Text: row.Text, Status: execution.Status(row.Status), UnappliedSteering: row.UnappliedSteering,
+				Sequence: row.Sequence, Text: row.Text, Status: execution.Status(row.Status), UnappliedSteering: row.UnappliedSteering,
 			})
 		}
 		return nil
 	})
-	return input, err
+	if err != nil {
+		return input, err
+	}
+	sequences := make([]int64, 0, len(input.Interrupted)+1)
+	if after == 0 {
+		sequences = append(sequences, claim.MessageSequence)
+	}
+	for _, prior := range input.Interrupted {
+		sequences = append(sequences, prior.Sequence)
+	}
+	blocks, err := p.chatAttachmentBlocks(ctx, org, claim.ConversationID, sequences, nil)
+	if err != nil {
+		return input, err
+	}
+	input.Attachments = blocks[claim.MessageSequence]
+	for i := range input.Interrupted {
+		prior := &input.Interrupted[i]
+		prior.Attachments = blocks[prior.Sequence]
+	}
+	return input, nil
 }

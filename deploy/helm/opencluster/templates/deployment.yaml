@@ -30,6 +30,18 @@ spec:
           image: {{ printf "%s:%s" (required "Set image.repository to the control-plane release repository" .Values.image.repository) (required "Set image.tag to the control-plane release tag" .Values.image.tag) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
+            {{- if or .Values.s3.bucket .Values.s3.endpoint }}
+            - name: OC_S3_BUCKET
+              value: {{ required "s3.bucket is required with s3.endpoint" .Values.s3.bucket | quote }}
+            - name: OC_S3_ENDPOINT
+              value: {{ .Values.s3.endpoint | quote }}
+            - name: AWS_REGION
+              value: {{ .Values.s3.region | quote }}
+            {{- if .Values.s3.credentialsKey }}
+            - name: AWS_SHARED_CREDENTIALS_FILE
+              value: /run/opencluster/credentials/aws-credentials
+            {{- end }}
+            {{- end }}
             - name: OC_SERVER_ADDRESS
               value: ":{{ .Values.service.httpPort }}"
             - name: OC_PUBLIC_URL
@@ -132,6 +144,10 @@ spec:
             items:
               - key: {{ required "credentials.sealingKey is required" .Values.credentials.sealingKey | quote }}
                 path: sealing-key
+              {{- if and .Values.s3.bucket .Values.s3.credentialsKey }}
+              - key: {{ .Values.s3.credentialsKey | quote }}
+                path: aws-credentials
+              {{- end }}
               {{- if or .Values.model.provider .Values.model.name }}
               - key: {{ required "credentials.modelKey is required when model generation is enabled" .Values.credentials.modelKey | quote }}
                 path: model-key

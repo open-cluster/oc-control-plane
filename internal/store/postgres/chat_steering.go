@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -15,7 +16,7 @@ import (
 )
 
 func (p *Database) SteerChatExecution(
-	ctx context.Context, actor authz.Principal, org, chat, id, clientMessageID uuid.UUID, text string,
+	ctx context.Context, actor authz.Principal, org, chat, id, clientMessageID uuid.UUID, input conversation.NewMessage,
 ) (conversation.Message, error) {
 	if actor.Organization() != org || !actor.HavePermission(authz.ConversationWrite) {
 		return conversation.Message{}, authz.ErrNotAMember
@@ -34,7 +35,9 @@ func (p *Database) SteerChatExecution(
 			return err
 		}
 		windows, err := queries.LockChatSteering(ctx, dbgen.LockChatSteeringParams{
-			OrgID: org, ConversationID: optionalUUID(chat), ExecutionID: id,
+			OrgID:          org,
+			ConversationID: optionalUUID(chat),
+			ExecutionID:    id,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrSteeringConflict
@@ -47,17 +50,30 @@ func (p *Database) SteerChatExecution(
 			return err
 		}
 		prior, err := queries.FindChatSteering(ctx, dbgen.FindChatSteeringParams{
-			OrgID: org, ConversationID: chat, ExecutionID: id, ClientMessageID: clientMessageID,
-			AuthorID: author, MessageText: text,
+			OrgID:           org,
+			ConversationID:  chat,
+			ExecutionID:     id,
+			ClientMessageID: clientMessageID,
+			AuthorID:        author,
+			MessageText:     input.Text,
+			AttachmentIds:   input.AttachmentIDs,
 		})
 		if err == nil {
 			if !prior.Matches {
 				return conversation.ErrClientMessageConflict
 			}
 			row, err := queries.AcceptedConversationMessage(ctx, dbgen.AcceptedConversationMessageParams{
-				OrgID: org, ConversationID: chat, MessageSequence: prior.Sequence,
+				OrgID:           org,
+				ConversationID:  chat,
+				MessageSequence: prior.Sequence,
 			})
+			if err != nil {
+				return err
+			}
 			message = conversationMessageFromRow(row)
+			if len(input.AttachmentIDs) > 0 {
+				message.Attachments, err = messageAttachments(ctx, queries, org, chat, prior.Sequence)
+			}
 			message.ExecutionID, message.SteeringStatus = id, "accepted"
 			if prior.SteeringApplied {
 				message.SteeringStatus = "applied"
@@ -77,13 +93,20 @@ func (p *Database) SteerChatExecution(
 			Role:       conversation.RoleUser,
 			AuthorID:   author,
 			AuthorName: conversation.TruncateText(actor.DisplayName(), conversation.MaxAuthorNameLength),
-			Text:       text,
+			Text:       input.Text,
 		}, conversation.Window{From: windows.WindowFrom, Until: windows.WindowUntil}, &clientMessageID, "")
 		if err != nil {
 			return err
 		}
+		message.Attachments, err = associateAttachments(ctx, queries, actor, chat, message.Sequence, input.AttachmentIDs)
+		if err != nil {
+			return err
+		}
 		if err := queries.AttachChatSteering(ctx, dbgen.AttachChatSteeringParams{
-			OrgID: org, ConversationID: chat, ExecutionID: id, MessageSequence: message.Sequence,
+			OrgID:           org,
+			ConversationID:  chat,
+			ExecutionID:     id,
+			MessageSequence: message.Sequence,
 		}); err != nil {
 			return err
 		}
@@ -103,15 +126,19 @@ func (p *Database) SteerChatExecution(
 }
 
 type ChatSteeringMessage struct {
-	Sequence int64
-	Text     string
+	Attachments []message.ContentBlock
+	Sequence    int64
+	Text        string
 }
 
 func (p *Database) AgentChatSteering(ctx context.Context, org uuid.UUID, claim AgentExecution, after int64) (int64, []ChatSteeringMessage, error) {
 	var messages []ChatSteeringMessage
 	err := p.withAgentLease(ctx, org, claim, func(tx pgx.Tx) error {
 		rows, err := p.queries.WithTx(tx).ChatSteeringInput(ctx, dbgen.ChatSteeringInputParams{
-			OrgID: org, ConversationID: claim.ConversationID, ExecutionID: optionalUUID(claim.ID), AfterSequence: after,
+			OrgID:          org,
+			ConversationID: claim.ConversationID,
+			ExecutionID:    optionalUUID(claim.ID),
+			AfterSequence:  after,
 		})
 		if err != nil {
 			return err
@@ -124,6 +151,17 @@ func (p *Database) AgentChatSteering(ctx context.Context, org uuid.UUID, claim A
 		}
 		return nil
 	})
+	if err != nil || len(messages) == 0 {
+		return after, messages, err
+	}
+	sequences := make([]int64, len(messages))
+	for i, row := range messages {
+		sequences[i] = row.Sequence
+	}
+	blocks, err := p.chatAttachmentBlocks(ctx, org, claim.ConversationID, sequences, nil)
+	for i := range messages {
+		messages[i].Attachments = blocks[messages[i].Sequence]
+	}
 	return after, messages, err
 }
 
@@ -146,7 +184,8 @@ func (s *AgentStateSaver) markChatSteeringApplied(ctx context.Context, queries *
 		return nil
 	}
 	return queries.MarkChatSteeringApplied(ctx, dbgen.MarkChatSteeringAppliedParams{
-		OrgID: s.organization, ConversationID: s.execution.ConversationID,
-		ExecutionID: optionalUUID(s.execution.ID), Sequences: sequences,
+		OrgID:          s.organization,
+		ConversationID: s.execution.ConversationID,
+		ExecutionID:    optionalUUID(s.execution.ID), Sequences: sequences,
 	})
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 )
@@ -25,17 +26,18 @@ type conversationView struct {
 }
 
 type messageView struct {
-	WindowFrom      string    `json:"windowFrom"`
-	WindowUntil     string    `json:"windowUntil"`
-	Sequence        int64     `json:"sequence"`
-	Role            string    `json:"role"`
-	AuthorID        string    `json:"authorId,omitempty"`
-	AuthorName      string    `json:"authorName,omitempty"`
-	Text            string    `json:"text"`
-	SourceReference string    `json:"sourceReference,omitempty"`
-	ExecutionID     uuid.UUID `json:"executionId,omitzero"`
-	SteeringStatus  string    `json:"steeringStatus,omitempty"`
-	CreatedAt       string    `json:"createdAt"`
+	Attachments     []attachment.File `json:"attachments,omitempty"`
+	WindowFrom      string            `json:"windowFrom"`
+	WindowUntil     string            `json:"windowUntil"`
+	Sequence        int64             `json:"sequence"`
+	Role            string            `json:"role"`
+	AuthorID        string            `json:"authorId,omitempty"`
+	AuthorName      string            `json:"authorName,omitempty"`
+	Text            string            `json:"text"`
+	SourceReference string            `json:"sourceReference,omitempty"`
+	ExecutionID     uuid.UUID         `json:"executionId,omitzero"`
+	SteeringStatus  string            `json:"steeringStatus,omitempty"`
+	CreatedAt       string            `json:"createdAt"`
 }
 
 type messageAcceptedView struct {
@@ -62,6 +64,7 @@ func conversationViewOf(conversation Conversation) conversationView {
 
 func messageViewOf(message Message) messageView {
 	view := messageView{
+		Attachments:     message.Attachments,
 		Sequence:        message.Sequence,
 		Role:            message.Role.String(),
 		AuthorID:        message.AuthorID,

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/auth/identity"
@@ -134,7 +135,7 @@ func (h Handlers) Routes() []authz.Route {
 		Logger:         h.Logger,
 		AgentAvailable: h.AgentAvailable,
 	}.Routes()...)
-	return routes
+	return append(routes, attachment.Handlers{Store: h.Database}.Routes()...)
 }
 
 func (h Handlers) recordRefusal(

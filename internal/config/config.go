@@ -35,6 +35,9 @@ var SupportedEnvironmentKeys = []string{
 	EnvRelayAddress,
 	EnvRelaySPKIPins,
 
+	EnvS3Bucket,
+	EnvS3Endpoint,
+
 	EnvModelProvider,
 	EnvModelName,
 	EnvModelKey,
@@ -73,6 +76,8 @@ const (
 	EnvOIDCClientSecretFile   = "OC_OIDC_CLIENT_SECRET_FILE"
 	EnvRelayAddress           = "OC_RELAY_ADDRESS"
 	EnvRelaySPKIPins          = "OC_RELAY_SPKI_PINS"
+	EnvS3Bucket               = "OC_S3_BUCKET"
+	EnvS3Endpoint             = "OC_S3_ENDPOINT"
 	EnvModelProvider          = "OC_AI_PROVIDER"
 	EnvModelName              = "OC_AI_MODEL"
 	EnvModelKey               = "OC_AI_API_KEY"
@@ -115,6 +120,9 @@ type Config struct {
 	GitHubClientSecret  string
 	GitHubAppID         string
 	GitHubAppPrivateKey []byte
+
+	S3Bucket   string
+	S3Endpoint string
 
 	ModelProvider string
 	ModelName     string
@@ -184,6 +192,10 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if err = slackApp(lookup, &cfg); err != nil {
 		return Config{}, err
 	}
+	cfg.S3Bucket, _ = lookup(EnvS3Bucket)
+	cfg.S3Endpoint, _ = lookup(EnvS3Endpoint)
+	cfg.S3Endpoint = strings.TrimSpace(cfg.S3Endpoint)
+	cfg.S3Bucket = strings.TrimSpace(cfg.S3Bucket)
 	if err = modelConfiguration(lookup, &cfg); err != nil {
 		return Config{}, err
 	}

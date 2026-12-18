@@ -17,6 +17,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
 	"github.com/google/uuid"
 
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
@@ -89,7 +90,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	if err == nil {
 		err = saver.ValidateAskUserResume(checkpoint)
 	}
-	if errors.Is(err, storage.ErrAgentCheckpoint) {
+	if errors.Is(err, storage.ErrAgentCheckpoint) || errors.Is(err, attachment.ErrUnavailable) {
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
 	if err != nil {
@@ -203,7 +204,7 @@ type claimedReply struct {
 func (r claimedReply) runNativeReply(
 	processCtx, leaseCtx, runCtx context.Context,
 	stop context.CancelFunc,
-	input func(context.Context) (string, error),
+	input func(context.Context) (*message.Msg, error),
 	publishText func(string, string),
 	askUser func(event.RequireExternalExecutionEvent) (bool, error),
 ) (*agent.AgentState, investigation.Usage, error) {
@@ -218,15 +219,15 @@ func (r claimedReply) runNativeReply(
 		}
 		stream, err = r.runtime.ResumeReplyStream(runCtx)
 	} else {
-		text, inputErr := input(runCtx)
+		msg, inputErr := input(runCtx)
 		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) ||
-			errors.Is(inputErr, errChatHistoryCompaction) {
+			errors.Is(inputErr, errChatHistoryCompaction) || errors.Is(inputErr, attachment.ErrUnavailable) {
 			return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 		}
 		if inputErr != nil {
 			return nil, usage, inputErr
 		}
-		stream, err = r.runtime.ReplyStream(runCtx, text)
+		stream, err = r.runtime.ReplyStreamMessage(runCtx, msg)
 	}
 	if err != nil {
 		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)

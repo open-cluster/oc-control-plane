@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -52,6 +53,9 @@ func (p *Database) ConversationMessages(ctx context.Context, org, id uuid.UUID, 
 			ExecutionID:     row.ExecutionID,
 			SteeringStatus:  row.SteeringStatus,
 		})
+		if err := json.Unmarshal(row.Attachments, &page.Messages[len(page.Messages)-1].Attachments); err != nil {
+			return conversation.MessagePage{}, err
+		}
 	}
 	if len(page.Messages) > limit {
 		page.Messages = page.Messages[:limit]

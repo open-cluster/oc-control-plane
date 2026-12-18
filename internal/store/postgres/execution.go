@@ -89,8 +89,8 @@ func (p *Database) admitChat(
 	if principal.IsEmpty() || principal.Organization() != organization || !principal.HavePermission(authz.ConversationWrite) {
 		return AgentExecution{}, ErrNotAMember
 	}
-	if clientMessageID == uuid.Nil || strings.TrimSpace(input.Text) == "" {
-		return AgentExecution{}, errors.New("client message ID and text are required")
+	if clientMessageID == uuid.Nil || (strings.TrimSpace(input.Text) == "" && len(input.AttachmentIDs) == 0) {
+		return AgentExecution{}, errors.New("client message ID and content are required")
 	}
 
 	if err := requireOrganizationID(organization); err != nil {
@@ -160,6 +160,7 @@ func (p *Database) admitAgentChat(
 		ClientMessageID: clientMessageID,
 		AuthorID:        authorID,
 		MessageText:     input.Text,
+		AttachmentIds:   input.AttachmentIDs,
 		WindowFrom:      from,
 		WindowUntil:     until,
 		WindowLead:      lead.String(),
@@ -187,6 +188,9 @@ func (p *Database) admitAgentChat(
 		})
 		if err == nil {
 			prior.acceptedMessage = conversationMessageFromRow(row)
+			if len(input.AttachmentIDs) > 0 {
+				prior.acceptedMessage.Attachments, err = messageAttachments(ctx, queries, organization, conversationID, prior.MessageSequence)
+			}
 		}
 		return prior, err
 	}
@@ -206,6 +210,15 @@ func (p *Database) admitAgentChat(
 	message, err := insertConversationMessage(ctx, queries, organization, conversationID, input, window, &clientMessageID, "")
 	if err != nil {
 		return AgentExecution{}, err
+	}
+	if len(input.AttachmentIDs) > 0 {
+		if err := authorizeAgentActor(ctx, queries, organization, authz.ConversationWrite, authorID); err != nil {
+			return AgentExecution{}, err
+		}
+		message.Attachments, err = associateAttachments(ctx, queries, principal, conversationID, message.Sequence, input.AttachmentIDs)
+		if err != nil {
+			return AgentExecution{}, err
+		}
 	}
 	if message.Sequence == 1 {
 		if err := queries.SetAutomaticChatTitle(ctx, dbgen.SetAutomaticChatTitleParams{

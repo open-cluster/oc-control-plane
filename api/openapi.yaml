@@ -683,6 +683,57 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/attachments:
+    post:
+      <<: *privileged-write
+      operationId: uploadAttachment
+      summary: Stage one private attachment
+      description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
+      tags: [Conversations]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: The upload is complete.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Attachment" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/attachments/{attachmentId}:
+    parameters:
+      - name: attachmentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      <<: *privileged-read
+      operationId: downloadAttachment
+      summary: Download an attachment
+      description: Staged uploads are available only to their uploader. Submitted files follow Conversation access.
+      tags: [Conversations]
+      responses:
+        "200":
+          description: Original file bytes.
+          content:
+            text/plain: { schema: { type: string } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+    delete:
+      <<: *privileged-write
+      operationId: removeAttachment
+      summary: Remove your unsubmitted attachment
+      tags: [Conversations]
+      responses:
+        "204": { description: The attachment is unavailable and queued for deletion. }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations:
     get:
       <<: *privileged-read
@@ -844,10 +895,18 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [clientMessageId, text]
+              required: [clientMessageId]
+              anyOf:
+                - required: [text]
+                  properties:
+                    text: { type: string, minLength: 1 }
+                - required: [attachmentIds]
+                  properties:
+                    attachmentIds: { type: array, minItems: 1, items: { $ref: "#/components/schemas/UUID" } }
               properties:
                 clientMessageId: { $ref: "#/components/schemas/UUID" }
-                text: { type: string, minLength: 1 }
+                text: { type: string }
+                attachmentIds: { type: array, uniqueItems: true, items: { $ref: "#/components/schemas/UUID" } }
       responses:
         "202": { description: An accepted instruction or its current steering status on identical retry., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationMessage" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -1975,17 +2034,33 @@ components:
       required: [title]
       properties:
         title: { type: string, minLength: 1, maxLength: 512 }
+    Attachment:
+      type: object
+      required: [id, name, mediaType, size]
+      properties:
+        id: { $ref: "#/components/schemas/UUID" }
+        name: { type: string }
+        mediaType: { type: string, enum: [text/plain, image/png, image/jpeg] }
+        size: { type: integer, format: int64 }
     ConversationMessageRequest:
       type: object
       description: The JSON body is limited to 32 KiB.
       additionalProperties: false
-      required: [clientMessageId, text]
+      required: [clientMessageId]
+      anyOf:
+        - required: [text]
+          properties:
+            text: { type: string, minLength: 1 }
+        - required: [attachmentIds]
+          properties:
+            attachmentIds: { type: array, minItems: 1, items: { $ref: "#/components/schemas/UUID" } }
       dependentRequired:
         windowFrom: [windowUntil]
         windowUntil: [windowFrom]
       properties:
         clientMessageId: { $ref: "#/components/schemas/UUID" }
-        text: { type: string, minLength: 1 }
+        text: { type: string }
+        attachmentIds: { type: array, uniqueItems: true, items: { $ref: "#/components/schemas/UUID" } }
         windowFrom: { $ref: "#/components/schemas/Timestamp", description: "Inclusive start, before windowUntil. Normalized to UTC microseconds." }
         windowUntil: { $ref: "#/components/schemas/Timestamp", description: "Exclusive end, no later than acceptance time. Omit both bounds for the default window." }
     Conversation:
@@ -2011,7 +2086,8 @@ components:
         role: { type: string, enum: [user, assistant] }
         authorId: { type: string, maxLength: 256 }
         authorName: { type: string, maxLength: 256 }
-        text: { type: string, minLength: 1 }
+        text: { type: string }
+        attachments: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
         sourceReference: { type: string, maxLength: 1024 }
         executionId: { $ref: "#/components/schemas/UUID", description: Execution for a user Message in native Chat. }
         steeringStatus: { type: string, enum: [accepted, applied, unapplied], description: The current outcome of an instruction for an existing execution. }

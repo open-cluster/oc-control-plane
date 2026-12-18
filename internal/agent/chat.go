@@ -24,11 +24,12 @@ var errChatHistoryCompaction = errors.New("could not compact interrupted Chat in
 type chatHistoryCompaction struct{}
 
 func (r claimedReply) runChat(processCtx, leaseCtx, runCtx context.Context, stop context.CancelFunc, profile ExecutionProfile) error {
-	input := profile.Input
-	if input == nil {
-		input = func(ctx context.Context) (string, error) {
-			return prepareChatInput(ctx, r.db, r.org, r.execution, r.runtime, profile.Model)
+	input := func(ctx context.Context) (*message.Msg, error) {
+		if profile.Input != nil {
+			text, err := profile.Input(ctx)
+			return message.UserMsg("user", text), err
 		}
+		return prepareChatInput(ctx, r.db, r.org, r.execution, r.runtime, profile.Model)
 	}
 	publish, end := r.live.Begin(r.org, r.execution.ID, r.execution.LeaseToken)
 	defer end()
@@ -47,41 +48,56 @@ func (r claimedReply) runChat(processCtx, leaseCtx, runCtx context.Context, stop
 	return finishChatReply(leaseCtx, r.db, r.org, r.execution, checkpoint, usage, r.modelSecret)
 }
 
+func chatMessage(text string, files []message.ContentBlock) *message.Msg {
+	if len(files) == 0 {
+		return message.UserMsg("user", text)
+	}
+	blocks := make([]message.ContentBlock, 0, len(files)+1)
+	if text != "" {
+		blocks = append(blocks, message.TextBlock{Type: "text", Text: text})
+	}
+	return message.UserMsg("user", append(blocks, files...))
+}
+
 func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 	claim storage.AgentExecution, runtime *agent.UnifiedAgent, chatModel model.ChatModel,
-) (string, error) {
+) (*message.Msg, error) {
+	var current *message.Msg
 	compactCtx := context.WithValue(ctx, chatHistoryCompaction{}, true)
 	var after int64
 	for {
 		input, err := db.AgentChatInput(ctx, org, claim, after)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 
+		if current == nil {
+			current = chatMessage(input.Text, input.Attachments)
+		}
 		if len(input.Interrupted) > 0 {
-			currentTokens := chatModel.CountTokens([]*message.Msg{message.UserMsg("user", input.Text)}, nil)
+			currentTokens := chatModel.CountTokens([]*message.Msg{current}, nil)
 			for _, previous := range input.Interrupted {
 				marker := "The reply to the preceding Message ended with status " + string(previous.Status) + "."
 				if previous.UnappliedSteering {
 					marker = "The preceding steering Message belonged to an earlier completed turn and was not applied to that reply."
 				}
 				history := []*message.Msg{
-					message.UserMsg("user", previous.Text),
+					chatMessage(previous.Text, previous.Attachments),
 					message.UserMsg("user", marker),
 				}
 				if err := runtime.Observe(ctx, history); err != nil {
-					return "", err
+					return nil, err
 				}
 				view := runtime.ThreadView()
 				if view.InputTokens+currentTokens >= view.CompactAt {
 					if _, err := runtime.CompactStrict(compactCtx, agent.CompactStrictOptions{}); err != nil {
-						return "", errChatHistoryCompaction
+						return nil, errChatHistoryCompaction
 					}
 				}
 			}
 		}
 		if input.NextSequence == 0 {
-			return input.Text, nil
+			return current, nil
 		}
 		after = input.NextSequence
 	}

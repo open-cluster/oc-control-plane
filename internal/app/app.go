@@ -27,6 +27,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/integrations/tempo"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
+	"github.com/open-cluster/oc-control-plane/internal/store/s3"
 	"github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
@@ -131,6 +132,13 @@ func Run(
 	}
 	if err := database.CheckIntegrationCredentialKey(ctx, sealer); err != nil {
 		return fmt.Errorf("checking stored Integration credentials: %w", err)
+	}
+
+	if cfg.S3Bucket != "" || cfg.S3Endpoint != "" {
+		database.AttachmentStore, err = s3.New(ctx, cfg.S3Bucket, cfg.S3Endpoint)
+		if err != nil {
+			return err
+		}
 	}
 
 	prepare := options.PrepareExecution

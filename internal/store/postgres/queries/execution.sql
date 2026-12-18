@@ -71,6 +71,10 @@ SELECT e.execution_id, e.conversation_id, e.investigation_id,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
        e.pending_input,
        m.author_id = sqlc.arg(author_id) AND m.text = sqlc.arg(message_text)
+       AND ARRAY(SELECT a.attachment_id FROM attachment a
+                 WHERE a.org_id = m.org_id AND a.conversation_id = m.conversation_id
+                   AND a.message_sequence = m.sequence ORDER BY a.position)
+           = coalesce(sqlc.arg(attachment_ids)::uuid[], '{}'::uuid[])
        AND m.window_from = coalesce(sqlc.narg(window_from)::timestamptz, m.created_at - sqlc.arg(window_lead)::text::interval)
        AND m.window_until = coalesce(sqlc.narg(window_until)::timestamptz, m.created_at) AS identical
 FROM conversation_message m

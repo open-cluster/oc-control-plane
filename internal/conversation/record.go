@@ -8,6 +8,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
 
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
 )
@@ -77,6 +78,7 @@ type Conversation struct {
 }
 
 type Message struct {
+	Attachments             []attachment.File
 	WindowFrom, WindowUntil time.Time
 	Sequence                int64
 	Role                    Role
@@ -97,11 +99,12 @@ type NewConversation struct {
 }
 
 type NewMessage struct {
-	Window     *Window
-	Role       Role
-	AuthorID   string
-	AuthorName string
-	Text       string
+	AttachmentIDs []uuid.UUID
+	Window        *Window
+	Role          Role
+	AuthorID      string
+	AuthorName    string
+	Text          string
 }
 
 type AcceptedMessage struct {
@@ -148,7 +151,7 @@ type Store interface {
 	DeleteConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID) error
 	ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (MessagePage, error)
 	AdmitConversationMessage(ctx context.Context, who authz.Principal, org, id, clientMessageID uuid.UUID, input NewMessage, replayOnly bool) (AcceptedMessage, error)
-	SteerChatExecution(ctx context.Context, who authz.Principal, org, chat, id, clientMessageID uuid.UUID, text string) (Message, error)
+	SteerChatExecution(ctx context.Context, who authz.Principal, org, chat, id, clientMessageID uuid.UUID, input NewMessage) (Message, error)
 	ChatExecutionSnapshot(ctx context.Context, viewer authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)
 	AnswerChatInput(ctx context.Context, who authz.Principal, org, chat, id, occurrence uuid.UUID, answer tool.AskUserMetadata) error
 	CancelChatExecution(ctx context.Context, who authz.Principal, org, chat, id uuid.UUID) (execution.Snapshot, error)

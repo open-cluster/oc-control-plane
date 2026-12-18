@@ -1011,6 +1011,90 @@ paths:
         OpenCluster periodically checks session validity and access to the Investigation. Reconnect to receive the current snapshot. Disconnecting leaves the Investigation running.
       tags:
         - Investigations
+  /api/v1/attachments:
+    post:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '201':
+          description: The upload is complete.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Attachment'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: uploadAttachment
+      summary: Stage one private attachment
+      description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
+      tags:
+        - Conversations
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+  /api/v1/attachments/{attachmentId}:
+    parameters:
+      - name: attachmentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          description: Original file bytes.
+          content:
+            text/plain:
+              schema:
+                type: string
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: downloadAttachment
+      summary: Download an attachment
+      description: Staged uploads are available only to their uploader. Submitted files follow Conversation access.
+      tags:
+        - Conversations
+    delete:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '204':
+          description: The attachment is unavailable and queued for deletion.
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: removeAttachment
+      summary: Remove your unsubmitted attachment
+      tags:
+        - Conversations
   /api/v1/conversations:
     get:
       security:
@@ -1284,13 +1368,31 @@ paths:
               additionalProperties: false
               required:
                 - clientMessageId
-                - text
+              anyOf:
+                - required:
+                    - text
+                  properties:
+                    text:
+                      type: string
+                      minLength: 1
+                - required:
+                    - attachmentIds
+                  properties:
+                    attachmentIds:
+                      type: array
+                      minItems: 1
+                      items:
+                        $ref: '#/components/schemas/UUID'
               properties:
                 clientMessageId:
                   $ref: '#/components/schemas/UUID'
                 text:
                   type: string
-                  minLength: 1
+                attachmentIds:
+                  type: array
+                  uniqueItems: true
+                  items:
+                    $ref: '#/components/schemas/UUID'
   /api/v1/conversations/{conversation}/executions/{execution}/input:
     parameters:
       - $ref: '#/components/parameters/ConversationID'
@@ -4065,13 +4167,48 @@ components:
           type: string
           minLength: 1
           maxLength: 512
+    Attachment:
+      type: object
+      required:
+        - id
+        - name
+        - mediaType
+        - size
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+        mediaType:
+          type: string
+          enum:
+            - text/plain
+            - image/png
+            - image/jpeg
+        size:
+          type: integer
+          format: int64
     ConversationMessageRequest:
       type: object
       description: The JSON body is limited to 32 KiB.
       additionalProperties: false
       required:
         - clientMessageId
-        - text
+      anyOf:
+        - required:
+            - text
+          properties:
+            text:
+              type: string
+              minLength: 1
+        - required:
+            - attachmentIds
+          properties:
+            attachmentIds:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/UUID'
       dependentRequired:
         windowFrom:
           - windowUntil
@@ -4082,7 +4219,11 @@ components:
           $ref: '#/components/schemas/UUID'
         text:
           type: string
-          minLength: 1
+        attachmentIds:
+          type: array
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/UUID'
         windowFrom:
           $ref: '#/components/schemas/Timestamp'
           description: Inclusive start, before windowUntil. Normalized to UTC microseconds.
@@ -4150,7 +4291,10 @@ components:
           maxLength: 256
         text:
           type: string
-          minLength: 1
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Attachment'
         sourceReference:
           type: string
           maxLength: 1024
