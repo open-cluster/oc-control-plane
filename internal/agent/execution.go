@@ -165,7 +165,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	}
 	profile.Hooks = append(slices.Clone(profile.Hooks), lifecycle)
 
-	runtime, err := NewAgent(profile.Config, checkpoint)
+	agent, err := NewAgent(profile.Config, checkpoint)
 	if err != nil {
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
@@ -173,7 +173,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		db:             db,
 		org:            org,
 		execution:      execution,
-		runtime:        runtime,
+		runtime:        agent,
 		lifecycle:      lifecycle,
 		recovering:     recovering,
 		recoveredUsage: recoveredUsage,

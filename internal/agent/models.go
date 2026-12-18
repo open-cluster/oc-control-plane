@@ -26,7 +26,9 @@ var errModelToolChoice = errors.New("AI provider rejected tool_choice")
 
 // NewChatModel assembles a model from the deployment's AI configuration.
 // Ollama uses the host profile's context size for both requests and compaction.
-func NewChatModel(ctx context.Context, settings config.Config, baseURL string, contextSize int) (model.ChatModel, error) {
+func NewChatModel(
+	ctx context.Context, settings config.Config, baseURL string, contextSize int,
+) (model.ChatModel, error) {
 	name := strings.TrimSpace(settings.ModelName)
 	key := strings.TrimSpace(settings.ModelAPIKey)
 	provider := settings.ModelProvider
@@ -59,18 +61,18 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 	}
 	maxTokens := 0
 
-	var native model.ChatModel
+	var chatModel model.ChatModel
 	var err error
 	switch provider {
 	case "openrouter":
-		chat := newOpenRouterChatModel(name, key, baseURL, client)
+		openRouter := newOpenRouterChatModel(name, key, baseURL, client)
 		if baseURL == "" {
-			chat.resolveContextWindow(ctx)
+			openRouter.resolveContextWindow(ctx)
 		}
-		return chat, nil
+		return openRouter, nil
 	case "anthropic":
 		maxTokens = anthropicOutputLimit(name)
-		native, err = model.NewAnthropicChatModel(&model.AnthropicConfig{
+		chatModel, err = model.NewAnthropicChatModel(&model.AnthropicConfig{
 			SecretAPIKey:    credential,
 			BaseURL:         baseURL,
 			Model:           name,
@@ -78,42 +80,42 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 			HTTPClient:      client,
 		})
 	case "openai":
-		native, err = model.NewOpenAIChatModel(model.OpenAIConfig{
+		chatModel, err = model.NewOpenAIChatModel(model.OpenAIConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "gemini":
-		native, err = model.NewGeminiChatModel(model.GeminiConfig{
+		chatModel, err = model.NewGeminiChatModel(model.GeminiConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "deepseek":
-		native, err = model.NewDeepSeekChatModel(model.DeepSeekConfig{
+		chatModel, err = model.NewDeepSeekChatModel(model.DeepSeekConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "dashscope":
-		native, err = model.NewDashScopeChatModel(model.DashScopeConfig{
+		chatModel, err = model.NewDashScopeChatModel(model.DashScopeConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "moonshot", "kimi":
-		native, err = model.NewMoonshotChatModel(model.MoonshotConfig{
+		chatModel, err = model.NewMoonshotChatModel(model.MoonshotConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
 			HTTPClient:   client,
 		})
 	case "xai":
-		native, err = model.NewXAIChatModel(model.XAIConfig{
+		chatModel, err = model.NewXAIChatModel(model.XAIConfig{
 			SecretAPIKey: credential,
 			BaseURL:      baseURL,
 			Model:        name,
@@ -134,7 +136,7 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 				DefaultHeaders: map[string]string{"Authorization": "Bearer " + key},
 			}
 		}
-		native, err = model.NewOllamaNativeChatModel(ollama)
+		chatModel, err = model.NewOllamaNativeChatModel(ollama)
 	default:
 		return nil, errors.New("unsupported AI provider")
 	}
@@ -142,7 +144,7 @@ func NewChatModel(ctx context.Context, settings config.Config, baseURL string, c
 		return nil, errors.New("AI provider configuration is invalid")
 	}
 	return deploymentModel{
-		ChatModel: native,
+		ChatModel: chatModel,
 		identity:  provider + "/" + name,
 		maxTokens: maxTokens,
 	}, nil
@@ -158,15 +160,15 @@ func anthropicOutputLimit(name string) int {
 }
 
 // checkpointIdentity follows transparent SDK wrappers without bypassing them for inference.
-func checkpointIdentity(chat model.ChatModel) string {
-	for chat != nil {
-		switch actual := chat.(type) {
+func checkpointIdentity(chatModel model.ChatModel) string {
+	for chatModel != nil {
+		switch actual := chatModel.(type) {
 		case deploymentModel:
 			return actual.identity
 		case *openRouterChatModel:
 			return "openrouter/" + actual.ModelName()
 		case model.ChatModelUnwrapper:
-			chat = actual.Unwrap()
+			chatModel = actual.Unwrap()
 		default:
 			return ""
 		}
