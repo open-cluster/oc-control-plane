@@ -62,7 +62,9 @@ FROM attachment
 WHERE expires_at <= least(now(), sqlc.arg(cutoff)::timestamptz)
   AND (expires_at, org_id, attachment_id) >
       (sqlc.arg(after_expiry)::timestamptz, sqlc.arg(after_org)::uuid, sqlc.arg(after_id)::uuid)
-ORDER BY expires_at, org_id, attachment_id LIMIT 100;
+-- Skip in-flight associations. Once locked and confirmed expired, a row
+-- cannot pass the expiry predicate for a new association.
+ORDER BY expires_at, org_id, attachment_id LIMIT 100 FOR UPDATE SKIP LOCKED;
 
 -- name: ForgetAttachments :exec
 DELETE FROM attachment

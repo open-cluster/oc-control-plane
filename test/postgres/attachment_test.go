@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -110,7 +111,11 @@ func TestAttachmentStorageChanges(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "fixture")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture")
 	var fail atomic.Bool
+	var deletes atomic.Int32
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+		}
 		if fail.Load() {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -140,8 +145,8 @@ func TestAttachmentStorageChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.AttachmentStore = nil
-	if _, _, err := db.DownloadAttachment(ctx, owner, org, remote.ID); err == nil {
-		t.Fatal("unexpected S3 fallback")
+	if _, _, err := db.DownloadAttachment(ctx, owner, org, remote.ID); !errors.Is(err, attachment.ErrStorageUnavailable) {
+		t.Fatalf("disabled object storage: %v", err)
 	}
 	db.AttachmentStore = objects
 	if _, body, err := db.DownloadAttachment(ctx, owner, org, remote.ID); err != nil || !bytes.Equal(body, data) {
@@ -164,6 +169,22 @@ func TestAttachmentStorageChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("cleanup skips a locked attachment", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `SELECT attachment_id FROM attachment WHERE org_id=$1 AND attachment_id=$2 FOR UPDATE`, org, remote.ID); err != nil {
+			t.Fatal(err)
+		}
+		cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		before := deletes.Load()
+		if err := db.CleanupAttachments(cleanupCtx); err != nil || deletes.Load() != before {
+			t.Fatalf("cleanup touched locked attachment: deletes=%d err=%v", deletes.Load()-before, err)
+		}
+	})
 	if _, err = pool.Exec(ctx, `UPDATE attachment SET expires_at=now()-interval '1 hour' WHERE org_id=$1`, org); err != nil {
 		t.Fatal(err)
 	}

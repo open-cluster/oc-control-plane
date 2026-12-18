@@ -210,7 +210,7 @@ FROM attachment
 WHERE expires_at <= least(now(), $1::timestamptz)
   AND (expires_at, org_id, attachment_id) >
       ($2::timestamptz, $3::uuid, $4::uuid)
-ORDER BY expires_at, org_id, attachment_id LIMIT 100
+ORDER BY expires_at, org_id, attachment_id LIMIT 100 FOR UPDATE SKIP LOCKED
 `
 
 type ExpiredAttachmentsParams struct {
@@ -227,6 +227,8 @@ type ExpiredAttachmentsRow struct {
 	Expiry          pgtype.Timestamptz
 }
 
+// Skip in-flight associations. Once locked and confirmed expired, a row
+// cannot pass the expiry predicate for a new association.
 func (q *Queries) ExpiredAttachments(ctx context.Context, arg ExpiredAttachmentsParams) ([]ExpiredAttachmentsRow, error) {
 	rows, err := q.db.Query(ctx, expiredAttachments,
 		arg.Cutoff,

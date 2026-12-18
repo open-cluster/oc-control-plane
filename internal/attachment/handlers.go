@@ -85,8 +85,12 @@ func (h Handlers) download(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := authz.MustPrincipal(r.Context())
 	file, data, err := h.Store.DownloadAttachment(r.Context(), actor, actor.Organization(), id)
-	if err != nil {
+	if errors.Is(err, ErrUnavailable) || errors.Is(err, authz.ErrNotAMember) {
 		fail(w, http.StatusNotFound, "attachment unavailable")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, ErrStorageUnavailable.Error())
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")

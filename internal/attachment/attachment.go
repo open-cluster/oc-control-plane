@@ -22,9 +22,10 @@ const MaxBytes = 8 * 1024 * 1024
 const maxPixels = 16_000_000
 
 var (
-	ErrUnavailable = errors.New("attachment unavailable")
-	ErrTooLarge    = errors.New("attachment input exceeds 8 MiB")
-	ErrQuota       = errors.New("too many staged attachments")
+	ErrUnavailable        = errors.New("attachment unavailable")
+	ErrStorageUnavailable = errors.New("attachment storage unavailable")
+	ErrTooLarge           = errors.New("attachment input exceeds 8 MiB")
+	ErrQuota              = errors.New("too many staged attachments")
 )
 
 type File struct {

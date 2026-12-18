@@ -26,6 +26,7 @@ s3:
   bucket: ""
   endpoint: ""
   region: ""
+  credentialsKey: ""
 
 model:
   provider: ""

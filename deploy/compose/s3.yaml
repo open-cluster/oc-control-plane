@@ -1,0 +1,10 @@
+services:
+  control-plane:
+    environment:
+      AWS_SHARED_CREDENTIALS_FILE: /run/secrets/aws_credentials
+    secrets:
+      - aws_credentials
+
+secrets:
+  aws_credentials:
+    file: ${AWS_SHARED_CREDENTIALS_FILE:?set the path to the AWS shared credentials file}

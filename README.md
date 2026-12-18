@@ -95,7 +95,7 @@ Postmortem generation requests. Audit retention follows each Organization's poli
 Change retention uses a 90-day cutoff. The migration command installs both schemas
 before startup.
 
-Chat attachments use PostgreSQL by default. For an optional S3-compatible bucket, see
+Chat attachments use PostgreSQL by default. For S3-compatible storage and Compose or Helm credential setup, see
 [attachment storage](docs/self-hosting/configuration.mdx#chat-attachments).
 
 After the investigative reply completes, AgentScope makes a separate structured report request.

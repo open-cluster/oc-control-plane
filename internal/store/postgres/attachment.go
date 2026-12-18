@@ -57,7 +57,7 @@ func (p *Database) UploadAttachment(
 
 	// Do not hold a transaction across S3. Interrupted uploads retain their expiry.
 	if err := attachmentStore.Put(ctx, org, file.ID, data); err != nil {
-		return attachment.ErrUnavailable
+		return attachment.ErrStorageUnavailable
 	}
 	n, err := p.queries.CompleteAttachment(ctx, dbgen.CompleteAttachmentParams{
 		OrgID:        org,
@@ -96,8 +96,11 @@ func (p *Database) DownloadAttachment(
 		AttachmentID: id,
 		UploaderID:   actor.UserID(),
 	})
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return attachment.File{}, nil, attachment.ErrUnavailable
+	}
+	if err != nil {
+		return attachment.File{}, nil, attachment.ErrStorageUnavailable
 	}
 	data, err := p.attachmentContent(ctx, org, id, row.StorageLocation, row.SizeBytes, row.Content)
 	return attachment.File{ID: id, Name: row.Filename, MediaType: row.MediaType, Size: row.SizeBytes}, data, err
@@ -110,11 +113,11 @@ func (p *Database) attachmentContent(
 		return content, nil
 	}
 	if p.AttachmentStore == nil || p.AttachmentStore.Location() != location {
-		return nil, attachment.ErrUnavailable
+		return nil, attachment.ErrStorageUnavailable
 	}
 	data, err := p.AttachmentStore.Get(ctx, org, id, size)
 	if err != nil {
-		return nil, attachment.ErrUnavailable
+		return nil, attachment.ErrStorageUnavailable
 	}
 	return data, nil
 }
