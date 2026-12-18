@@ -1025,11 +1025,35 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Attachment'
+        '400':
+          description: Invalid multipart upload, filename or file content.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: Upload exceeds 8 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Outstanding upload quota reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Attachment upload failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: uploadAttachment
       summary: Stage one private attachment
-      description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
+      description: Upload one UTF-8 text file, PNG or JPEG up to 8 MiB. Images must not exceed 16 megapixels. Each uploader may have up to 32 outstanding unsubmitted uploads, including incomplete uploads. Unsubmitted uploads expire after 24 hours.
       tags:
         - Conversations
       requestBody:
@@ -1073,6 +1097,24 @@ paths:
               schema:
                 type: string
                 format: binary
+        '400':
+          description: Invalid attachment ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Attachment unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Attachment storage unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: downloadAttachment
@@ -1089,6 +1131,24 @@ paths:
       responses:
         '204':
           description: The attachment is unavailable and queued for deletion.
+        '400':
+          description: Invalid attachment ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Unsubmitted attachment not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Attachment removal failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: removeAttachment
