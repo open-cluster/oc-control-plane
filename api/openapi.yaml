@@ -161,6 +161,7 @@ paths:
         "302": { $ref: "#/components/responses/Redirect" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/v1/session:
     get:
       <<: *authenticated-read
@@ -698,7 +699,7 @@ paths:
       <<: *privileged-write
       operationId: uploadAttachment
       summary: Upload attachment
-      description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
+      description: Upload one UTF-8 text file, PNG, or JPEG up to 8 MiB. Images can have up to 16 megapixels. Unsubmitted uploads expire after 24 hours.
       tags: [Conversations]
       requestBody:
         required: true
@@ -706,6 +707,7 @@ paths:
           multipart/form-data:
             schema:
               type: object
+              additionalProperties: false
               required: [file]
               properties:
                 file: { type: string, format: binary }
@@ -717,7 +719,11 @@ paths:
               schema: { $ref: "#/components/schemas/Attachment" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "413": { description: Attachment exceeds the upload size limit., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
-        "429": { $ref: "#/components/responses/RateLimited" }
+        "429":
+          description: You have 32 outstanding uploads. Send or remove an unsubmitted file, or wait for one to expire.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "503": { description: Attachment storage is temporarily unavailable., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/attachments/{attachmentId}:
@@ -836,7 +842,7 @@ paths:
       <<: *privileged-write
       operationId: appendConversationMessage
       summary: Append conversation message
-      description: Save the user Message and queue a Chat reply. Identical clientMessageId retries return the same Message sequence and execution identity with the current status.
+      description: Send text, files, or both to start a Chat reply. Files can total up to 8 MiB per Message. Retry with the same clientMessageId and content to get the same sequence and execution ID with the current status.
       tags: [Conversations]
       requestBody:
         content:
@@ -915,7 +921,7 @@ paths:
       x-opencluster-idempotency: client-message-id
       operationId: steerChatExecution
       summary: Steer a running Chat
-      description: Add an instruction to the addressed Chat execution. The instruction is durable when accepted and enters context at the next safe reasoning step. If the turn settles first, the Message stays visible with an unapplied status. Submit a separate question through the append Message operation.
+      description: Send an instruction while Chat is working. Files can total up to 8 MiB. If the reply finishes first, the instruction stays in history as unapplied.
       tags: [Conversations]
       requestBody:
         required: true
@@ -1131,7 +1137,21 @@ paths:
                 payload: { type: string, description: JSON-encoded Slack interaction payload. }
       responses:
         "200":
-          description: Slack challenge or acknowledgement. Modal submissions may include validation feedback.
+          description: Slack challenge, event status, or form errors. A successful interaction can have an empty body.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/WebhookStatus" }
+                  - type: object
+                    required: [challenge]
+                    properties:
+                      challenge: { type: string }
+                  - type: object
+                    required: [response_action, errors]
+                    properties:
+                      response_action: { const: errors }
+                      errors: { type: object, additionalProperties: { type: string } }
         "202": { $ref: "#/components/responses/WebhookAccepted" }
         "400": { $ref: "#/components/responses/WebhookRejected" }
         "401": { $ref: "#/components/responses/WebhookUnauthorized" }
@@ -1216,7 +1236,8 @@ components:
       name: type
       in: query
       required: false
-      schema: { type: string, enum: [alertmanager, generic_webhook, github, kubernetes, slack] }
+      description: Use a provider key from GET /api/v1/integration-types.
+      schema: { type: string }
     RelayFilter:
       name: relay
       in: query
@@ -1332,7 +1353,7 @@ components:
     AlertEventList: { description: Alert Events in an Incident., content: { application/json: { schema: { $ref: "#/components/schemas/AlertEventList" } } } }
     InvestigationList: { description: Investigations., content: { application/json: { schema: { $ref: "#/components/schemas/InvestigationList" } } } }
     InvestigationDetail: { description: Investigation with durable Tool Runs., content: { application/json: { schema: { $ref: "#/components/schemas/InvestigationDetail" } } } }
-    ToolRunObservation: { description: "One protected prepared observation, with its Tool Run metadata and current Integration name/type.", content: { application/json: { schema: { $ref: "#/components/schemas/ToolRunObservation" } } } }
+    ToolRunObservation: { description: "Retained Tool result with its source and execution details.", content: { application/json: { schema: { $ref: "#/components/schemas/ToolRunObservation" } } } }
     ConversationList: { description: Conversations., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationList" } } } }
     ConversationOpened: { description: Empty Conversation created., content: { application/json: { schema: { $ref: "#/components/schemas/Conversation" } } } }
     ConversationDetail: { description: Conversation metadata., content: { application/json: { schema: { $ref: "#/components/schemas/Conversation" } } } }
@@ -1356,7 +1377,11 @@ components:
       content:
         text/event-stream:
           schema: { type: string }
-          example: "event: snapshot\ndata: {\"investigationId\":\"22222222-2222-4222-8222-222222222222\",\"status\":\"running\",\"tools\":[]}\n\n: keep-alive\n\n"
+          examples:
+            investigation:
+              value: "event: snapshot\ndata: {\"investigationId\":\"22222222-2222-4222-8222-222222222222\",\"status\":\"running\",\"tools\":[]}\n\n: keep-alive\n\n"
+            chat:
+              value: "event: snapshot\ndata: {\"executionId\":\"22222222-2222-4222-8222-222222222222\",\"status\":\"running\",\"tools\":[]}\n\n"
     Postmortem: { description: Postmortem., content: { application/json: { schema: { $ref: "#/components/schemas/Postmortem" } } } }
     WebhookAccepted: { description: Delivery durably accepted., content: { application/json: { schema: { $ref: "#/components/schemas/WebhookStatus" } } } }
     AlertWebhookAccepted: { description: "Delivery facts and Incident updates committed together. When a model provider is configured, automatic Investigations for newly opened Incidents commit in the same transaction.", content: { application/json: { schema: { $ref: "#/components/schemas/WebhookStatus" } } } }
@@ -1890,9 +1915,9 @@ components:
         summary: { type: string, minLength: 1, maxLength: 4096 }
         impact: { $ref: "#/components/schemas/Impact" }
         findings: { type: array, items: { $ref: "#/components/schemas/Finding" } }
-        hypotheses: { type: array, items: { $ref: "#/components/schemas/Hypothesis" } }
-        actions: { type: array, items: { $ref: "#/components/schemas/ActionProposal" } }
-        limitations: { type: array, items: { $ref: "#/components/schemas/Limitation" } }
+        hypotheses: { oneOf: [{ type: array }, { type: "null" }], items: { $ref: "#/components/schemas/Hypothesis" } }
+        actions: { oneOf: [{ type: array }, { type: "null" }], items: { $ref: "#/components/schemas/ActionProposal" } }
+        limitations: { oneOf: [{ type: array }, { type: "null" }], items: { $ref: "#/components/schemas/Limitation" } }
         evidenceUnavailable: { type: boolean, readOnly: true, description: Present with value true on detail responses when a cited Tool Run is no longer available. }
         stoppedBy: { type: string, enum: [tool_runs, reasoner_turns, wall_clock, context] }
         error: { type: string, maxLength: 4096 }
@@ -1937,7 +1962,7 @@ components:
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
         outcome: { type: string, enum: [succeeded, failed] }
         truncated: { type: boolean }
-        modelClipped: { type: boolean, description: Content or arguments were omitted to fit the model/prepared-observation budget; separate from source incompleteness. }
+        modelClipped: { type: boolean, description: True if OpenCluster shortened the result or arguments before sending them to the model. }
         windowApplied: { oneOf: [{ type: boolean }, { type: "null" }], description: "True for adapter-supplied effective bounds, false for known fallback bounds, null for legacy unknown bounds." }
         summary: { type: string, maxLength: 32768 }
         sources: { type: array, items: { type: string, maxLength: 2048 } }
@@ -2193,7 +2218,7 @@ components:
     PostmortemHumanInput:
       type: object
       additionalProperties: false
-      properties:
+      properties: &postmortem-input-properties
         impact: { type: string, maxLength: 32768 }
         resolution: { type: string, maxLength: 32768 }
         whatWentWell: { type: array, items: { type: string, maxLength: 8192 } }
@@ -2256,19 +2281,19 @@ components:
         reviewedAt: { $ref: "#/components/schemas/Timestamp" }
         reviewedByUserId: { $ref: "#/components/schemas/UUID" }
     PostmortemCorrections:
-      allOf:
-        - { $ref: "#/components/schemas/PostmortemHumanInput" }
-        - type: object
-          minProperties: 1
-          properties:
-            title: { type: string, minLength: 1, maxLength: 1024 }
-            executiveSummary: { type: string, minLength: 1, maxLength: 32768 }
-            detection: { type: string, minLength: 1, maxLength: 32768 }
-            timeline: { type: array, items: { allOf: [{ $ref: "#/components/schemas/TimelineEntry" }, { $ref: "#/components/schemas/PostmortemCorrectionEvidence" }] } }
-            rootCauses: { type: array, items: { allOf: [{ $ref: "#/components/schemas/CitedStatement" }, { $ref: "#/components/schemas/PostmortemCorrectionEvidence" }] } }
-            contributingFactors: { type: array, items: { allOf: [{ $ref: "#/components/schemas/CitedStatement" }, { $ref: "#/components/schemas/PostmortemCorrectionEvidence" }] } }
-            actionItems: { type: array, items: { allOf: [{ $ref: "#/components/schemas/ActionItem" }, { $ref: "#/components/schemas/PostmortemCorrectionEvidence" }] } }
-            openQuestions: { type: array, items: { type: string, maxLength: 8192 } }
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        <<: *postmortem-input-properties
+        title: { type: string, minLength: 1, maxLength: 1024 }
+        executiveSummary: { type: string, minLength: 1, maxLength: 32768 }
+        detection: { type: string, minLength: 1, maxLength: 32768 }
+        timeline: { type: array, items: { allOf: [{ $ref: "#/components/schemas/TimelineEntry" }, { $ref: "#/components/schemas/PostmortemCorrectionEvidence" }] } }
+        rootCauses: { type: array, items: { allOf: [{ $ref: "#/components/schemas/CitedStatement" }, { $ref: "#/components/schemas/PostmortemCorrectionEvidence" }] } }
+        contributingFactors: { type: array, items: { allOf: [{ $ref: "#/components/schemas/CitedStatement" }, { $ref: "#/components/schemas/PostmortemCorrectionEvidence" }] } }
+        actionItems: { type: array, items: { allOf: [{ $ref: "#/components/schemas/ActionItem" }, { $ref: "#/components/schemas/PostmortemCorrectionEvidence" }] } }
+        openQuestions: { type: array, items: { type: string, maxLength: 8192 } }
     PostmortemCorrectionEvidence:
       type: object
       properties:

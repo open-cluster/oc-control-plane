@@ -15,7 +15,7 @@ Keep related questions in the same Conversation. For example, ask “Why did che
 
 To refine an answer while web Chat is working, [steer the running execution](/api-reference/conversations/steer-a-running-chat). For example, ask it to focus on the West region. The instruction enters context at the next reasoning step. If the reply settles first, the Message stays in history with an unapplied status.
 
-Create a Conversation with an optional title or Incident association. When the title is empty, OpenCluster immediately uses an excerpt of your first Message. As it starts answering, it suggests a short title in the background using the full Message, in the same language. A queued Chat keeps its excerpt until work begins. If title generation is unavailable, the excerpt remains. You can rename the Conversation at any time; an automatic title never replaces your chosen title.
+OpenCluster names the Conversation from your first Message. You can rename it at any time.
 
 In Slack, mention the app again in the same thread. Slack evidence reads stay in that thread, while other eligible connected systems can supply evidence. See [Slack access boundaries](/integrations/collaboration/slack#read-slack-as-evidence).
 
@@ -45,10 +45,8 @@ For example, a rollback proposal may cite a workload event and a commit, then de
 
 ## Postmortems
 
-After an incident resolves, an Editor or Admin can request a draft postmortem through the [Generate postmortem operation](/api-reference/postmortems/generate-postmortem). It uses a bounded snapshot of the incident's alerts, investigation findings, web conversation testimony, and explicit human input. Drafting starts only on request and requires a configured AI model. Follow the returned [generation status](/api-reference/postmortems/get-postmortem-generation-status) to see when the draft is ready. The model drafts a blameless incident review: impact, detection, timeline, causes and contributing factors, response and recovery, lessons learned, and follow-up actions.
+After an Incident resolves, an Editor or Admin can [generate a draft](/api-reference/postmortems/generate-postmortem) from alerts, Findings, and team input. Generation requires a configured AI model. [Check generation status](/api-reference/postmortems/get-postmortem-generation-status) to see when the draft is ready.
 
-The draft distinguishes supported findings from unresolved explanations and attributed human input. Missing facts are identified for review; suggested actions do not invent owners or deadlines. You can correct and regenerate the draft before marking it reviewed. Review records the reviewer, and the postmortem is not automatically published. Human testimony remains distinct from system evidence. A failed regeneration leaves the existing postmortem and its review state intact. Without a configured model, generation and regeneration return HTTP 503; saved drafts remain readable, editable, and reviewable. If someone corrects or reviews the postmortem while you regenerate it, reload it before trying again.
+Check the timeline, causes, and follow-up actions. Correct the draft or regenerate it before marking it reviewed. Review records who signed off. Publishing is a separate decision.
 
-See [Run your first investigation](/getting-started/run-your-first-investigation) for the question-to-answer workflow.
-
-If regeneration returns a conflict, preserve the existing report through the correction workflow.
+If regeneration fails, the saved draft stays available. If someone edited or reviewed it during generation, reload their changes before trying again. You can still read, edit, and review a saved draft when the model is unavailable.

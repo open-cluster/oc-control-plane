@@ -561,3 +561,13 @@ func awaitPostmortemGeneration(t *testing.T, plane *integrationPlane, path, admi
 		time.Sleep(40 * time.Millisecond)
 	}
 }
+
+func TestPostmortemCorrectionSchema(t *testing.T) {
+	schema := serializedSchema(t, "PostmortemCorrections")
+	if err := schema.Validate(map[string]any{"title": "Checkout outage"}); err != nil {
+		t.Fatal(err)
+	}
+	if schema.Validate(map[string]any{"unexpected": "value"}) == nil {
+		t.Fatal("correction schema accepted an unknown field")
+	}
+}

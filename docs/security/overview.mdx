@@ -70,19 +70,9 @@ restrictions and perform first signup through a trusted connection, such as an a
 loopback-bound port-forward, before enabling public ingress. An accidentally reset or
 replaced database reopens signup and must also be initialized privately.
 
-Initial signup is unavailable while Organization or User records exist.
-Concurrent signup is serialized in PostgreSQL.
+After the first Admin signs up, initial signup closes. Role changes take effect on the next request. Removing a member immediately ends their access.
 
-Sessions belong to the User and store no Organization or Role. Each request resolves the
-User's one current Membership, so Role changes take effect immediately and Membership
-removal prevents authentication without deleting identity history.
-
-Logout deletes the current authorized session and clears the browser cookie. If a
-membership has been removed, the now-unusable cookie can still be cleared and the
-orphaned session expires through normal cleanup.
-An absent or expired cookie can be cleared again. Logout still requires the configured
-Origin. When session revocation fails, logout returns an error and leaves the valid cookie
-intact so the user can retry.
+Sign out to end your current browser session. If sign-out fails, retry.
 
 ## Trust boundaries
 
@@ -107,15 +97,7 @@ changing configuration. Enforce tenant access, query limits and retention at the
 
 ## Data handling
 
-OpenCluster stores normalized Alert Events, Incidents, Messages, Investigation events,
-Tool Runs, cited Findings, audit records, and draft Postmortems in PostgreSQL. Tool
-Runs retain the same sanitized observations prepared for the model, capped at 64 KiB each. Editors
-and Admins can retrieve one observation on demand. Viewers retain summary and metadata
-access. Ordinary detail requests and activity events omit observation bodies.
-Conversations retain user-visible Messages separately from the native AgentScope
-checkpoint used for model context and follow-up replies. Checkpoints and backups
-must be protected as sensitive operational data. The public product API does not
-expose model chain-of-thought.
+PostgreSQL stores alerts, conversations, investigation results, audit records, and postmortems. Editors and Admins can inspect the redacted result of a Tool Run, up to 64 KiB. Viewers can see summaries and metadata. Treat database backups as sensitive because they include conversation context and evidence.
 
 An Investigation can perform live authorized reads, including bounded Kubernetes
 container logs through Relay and Slack channel or thread messages. A configured Slack App

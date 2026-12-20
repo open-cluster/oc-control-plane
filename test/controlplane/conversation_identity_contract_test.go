@@ -47,23 +47,23 @@ func TestWebConversationExposesTrustedSourceAndUserAttribution(t *testing.T) {
 	if status != http.StatusAccepted {
 		t.Fatalf("admitting Message = %d: %s", status, body)
 	}
-	var accepted struct {
-		Sequence    int64  `json:"sequence"`
-		ExecutionID string `json:"executionId"`
+	schema := serializedSchema(t, "MessageAccepted")
+	readAck := func(body string) map[string]any {
+		t.Helper()
+		var ack map[string]any
+		decodeInto(t, body, &ack)
+		if err := schema.Validate(ack); err != nil {
+			t.Fatal(err)
+		}
+		if want := "/api/v1/conversations/" + id + "/executions/" + ack["executionId"].(string) + "/events"; ack["eventsUrl"] != want {
+			t.Fatalf("eventsUrl = %v, want %s", ack["eventsUrl"], want)
+		}
+		return ack
 	}
-	decodeInto(t, body, &accepted)
-	if _, err := uuid.Parse(accepted.ExecutionID); err != nil {
-		t.Fatal(err)
-	}
-	var acknowledgement map[string]json.RawMessage
-	decodeInto(t, body, &acknowledgement)
-	if accepted.Sequence < 1 || len(acknowledgement) != 4 || acknowledgement["message"] != nil || strings.Contains(body, "what changed?") {
-		t.Fatalf("admission echoed the submitted Message: %s", body)
-	}
+	accepted := readAck(body)
 	status, retry := plane.call(t, http.MethodPost, path, submission)
-	var repeated = accepted
-	decodeInto(t, retry, &repeated)
-	if status != http.StatusAccepted || repeated != accepted {
+	repeated := readAck(retry)
+	if status != http.StatusAccepted || repeated["executionId"] != accepted["executionId"] || repeated["sequence"] != accepted["sequence"] {
 		t.Fatalf("Message retry = %d: %s", status, retry)
 	}
 	submission["text"] = "different question"

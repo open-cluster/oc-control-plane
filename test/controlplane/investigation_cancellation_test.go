@@ -56,6 +56,17 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	if status != http.StatusAccepted {
 		t.Fatalf("work was refused merely because the worker was busy: %d: %s", status, body)
 	}
+	var queued struct{ ID string }
+	decodeInto(t, body, &queued)
+	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+queued.ID, nil)
+	var detail map[string]any
+	decodeInto(t, body, &detail)
+	if status != http.StatusOK || detail["status"] != "queued" {
+		t.Fatalf("queued Investigation = %d: %s", status, body)
+	}
+	if err := serializedSchema(t, "InvestigationDetail").Validate(detail); err != nil {
+		t.Fatal(err)
+	}
 	status, body = plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/investigations",
 		map[string]any{"incidentId": incident})
 	if status != http.StatusTooManyRequests {

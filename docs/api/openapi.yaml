@@ -166,6 +166,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
       operationId: completeOIDCSignIn
       summary: Complete OIDC sign in
       x-hidden: true
@@ -1048,7 +1050,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '429':
-          $ref: '#/components/responses/RateLimited'
+          description: You have 32 outstanding uploads. Send or remove an unsubmitted file, or wait for one to expire.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '503':
           description: Attachment storage is temporarily unavailable.
           content:
@@ -1059,7 +1065,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: uploadAttachment
       summary: Upload attachment
-      description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
+      description: Upload one UTF-8 text file, PNG, or JPEG up to 8 MiB. Images can have up to 16 megapixels. Unsubmitted uploads expire after 24 hours.
       tags:
         - Conversations
       requestBody:
@@ -1068,6 +1074,7 @@ paths:
           multipart/form-data:
             schema:
               type: object
+              additionalProperties: false
               required:
                 - file
               properties:
@@ -1306,7 +1313,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: appendConversationMessage
       summary: Append conversation message
-      description: Save the user Message and queue a Chat reply. Identical clientMessageId retries return the same Message sequence and execution identity with the current status.
+      description: Send text, files, or both to start a Chat reply. Files can total up to 8 MiB per Message. Retry with the same clientMessageId and content to get the same sequence and execution ID with the current status.
       tags:
         - Conversations
       requestBody:
@@ -1443,7 +1450,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: steerChatExecution
       summary: Steer a running Chat
-      description: Add an instruction to the addressed Chat execution. The instruction is durable when accepted and enters context at the next safe reasoning step. If the turn settles first, the Message stays visible with an unapplied status. Submit a separate question through the append Message operation.
+      description: Send an instruction while Chat is working. Files can total up to 8 MiB. If the reply finishes first, the instruction stays in history as unapplied.
       tags:
         - Conversations
       requestBody:
@@ -1758,7 +1765,29 @@ paths:
                   description: JSON-encoded Slack interaction payload.
       responses:
         '200':
-          description: Slack challenge or acknowledgement. Modal submissions may include validation feedback.
+          description: Slack challenge, event status, or form errors. A successful interaction can have an empty body.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/WebhookStatus'
+                  - type: object
+                    required:
+                      - challenge
+                    properties:
+                      challenge:
+                        type: string
+                  - type: object
+                    required:
+                      - response_action
+                      - errors
+                    properties:
+                      response_action:
+                        const: errors
+                      errors:
+                        type: object
+                        additionalProperties:
+                          type: string
         '202':
           $ref: '#/components/responses/WebhookAccepted'
         '400':
@@ -1896,14 +1925,9 @@ components:
       name: type
       in: query
       required: false
+      description: Use a provider key from GET /api/v1/integration-types.
       schema:
         type: string
-        enum:
-          - alertmanager
-          - generic_webhook
-          - github
-          - kubernetes
-          - slack
     RelayFilter:
       name: relay
       in: query
@@ -2213,7 +2237,7 @@ components:
           schema:
             $ref: '#/components/schemas/InvestigationDetail'
     ToolRunObservation:
-      description: One protected prepared observation, with its Tool Run metadata and current Integration name/type.
+      description: Retained Tool result with its source and execution details.
       content:
         application/json:
           schema:
@@ -2265,11 +2289,18 @@ components:
         text/event-stream:
           schema:
             type: string
-          example: |+
-            event: snapshot
-            data: {"investigationId":"22222222-2222-4222-8222-222222222222","status":"running","tools":[]}
+          examples:
+            investigation:
+              value: |+
+                event: snapshot
+                data: {"investigationId":"22222222-2222-4222-8222-222222222222","status":"running","tools":[]}
 
-            : keep-alive
+                : keep-alive
+
+            chat:
+              value: |+
+                event: snapshot
+                data: {"executionId":"22222222-2222-4222-8222-222222222222","status":"running","tools":[]}
 
     Postmortem:
       description: Postmortem.
@@ -3781,15 +3812,21 @@ components:
           items:
             $ref: '#/components/schemas/Finding'
         hypotheses:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/Hypothesis'
         actions:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/ActionProposal'
         limitations:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/Limitation'
         evidenceUnavailable:
@@ -3940,7 +3977,7 @@ components:
           type: boolean
         modelClipped:
           type: boolean
-          description: Content or arguments were omitted to fit the model/prepared-observation budget; separate from source incompleteness.
+          description: True if OpenCluster shortened the result or arguments before sending them to the model.
         windowApplied:
           oneOf:
             - type: boolean
@@ -4019,7 +4056,7 @@ components:
           type: boolean
         modelClipped:
           type: boolean
-          description: Content or arguments were omitted to fit the model/prepared-observation budget; separate from source incompleteness.
+          description: True if OpenCluster shortened the result or arguments before sending them to the model.
         windowApplied:
           oneOf:
             - type: boolean
@@ -4120,15 +4157,21 @@ components:
           items:
             $ref: '#/components/schemas/Finding'
         hypotheses:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/Hypothesis'
         actions:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/ActionProposal'
         limitations:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/Limitation'
         evidenceUnavailable:
@@ -4844,52 +4887,72 @@ components:
         reviewedByUserId:
           $ref: '#/components/schemas/UUID'
     PostmortemCorrections:
-      allOf:
-        - $ref: '#/components/schemas/PostmortemHumanInput'
-        - type: object
-          minProperties: 1
-          properties:
-            title:
-              type: string
-              minLength: 1
-              maxLength: 1024
-            executiveSummary:
-              type: string
-              minLength: 1
-              maxLength: 32768
-            detection:
-              type: string
-              minLength: 1
-              maxLength: 32768
-            timeline:
-              type: array
-              items:
-                allOf:
-                  - $ref: '#/components/schemas/TimelineEntry'
-                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
-            rootCauses:
-              type: array
-              items:
-                allOf:
-                  - $ref: '#/components/schemas/CitedStatement'
-                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
-            contributingFactors:
-              type: array
-              items:
-                allOf:
-                  - $ref: '#/components/schemas/CitedStatement'
-                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
-            actionItems:
-              type: array
-              items:
-                allOf:
-                  - $ref: '#/components/schemas/ActionItem'
-                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
-            openQuestions:
-              type: array
-              items:
-                type: string
-                maxLength: 8192
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        impact:
+          type: string
+          maxLength: 32768
+        resolution:
+          type: string
+          maxLength: 32768
+        whatWentWell:
+          type: array
+          items:
+            type: string
+            maxLength: 8192
+        whatWentWrong:
+          type: array
+          items:
+            type: string
+            maxLength: 8192
+        detectionGaps:
+          type: array
+          items:
+            type: string
+            maxLength: 8192
+        title:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        executiveSummary:
+          type: string
+          minLength: 1
+          maxLength: 32768
+        detection:
+          type: string
+          minLength: 1
+          maxLength: 32768
+        timeline:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/TimelineEntry'
+              - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
+        rootCauses:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CitedStatement'
+              - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
+        contributingFactors:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CitedStatement'
+              - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
+        actionItems:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/ActionItem'
+              - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
+        openQuestions:
+          type: array
+          items:
+            type: string
+            maxLength: 8192
     PostmortemCorrectionEvidence:
       type: object
       properties:
