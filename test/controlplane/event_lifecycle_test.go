@@ -73,7 +73,7 @@ func TestLiveEventStreamClosesWhenSessionAccessEnds(t *testing.T) {
 				})
 				plane.sessionCookie = sessionCookie(t, signedIn)
 				code, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/investigations/"+turn+"/cancel", nil)
-				if code != http.StatusOK {
+				if code != http.StatusNoContent {
 					t.Fatalf("cancel after signing in = %d: %s", code, body)
 				}
 				// A reconnect immediately returns the current terminal state.
@@ -98,7 +98,7 @@ func TestSnapshotStreamClosesAfterTerminalState(t *testing.T) {
 		t.Fatal("the model did not start before cancellation")
 	}
 	status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/investigations/"+turn+"/cancel", nil)
-	if status != http.StatusOK {
+	if status != http.StatusNoContent {
 		t.Fatalf("cancel = %d: %s", status, body)
 	}
 	if status, body := plane.call(t, http.MethodGet,
@@ -174,7 +174,7 @@ func assertLiveEventStream(t *testing.T, plane, streamed *integrationPlane) {
 		t.Fatalf("stream ended after %d heartbeats: %v", heartbeats, scanner.Err())
 	}
 	status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/investigations/"+turn+"/cancel", nil)
-	if status != http.StatusOK {
+	if status != http.StatusNoContent {
 		t.Fatalf("cancel = %d: %s", status, body)
 	}
 	var terminal string

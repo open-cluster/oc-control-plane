@@ -48,24 +48,37 @@ func TestWebConversationExposesTrustedSourceAndUserAttribution(t *testing.T) {
 		t.Fatalf("admitting Message = %d: %s", status, body)
 	}
 	var accepted struct {
-		Message     map[string]json.RawMessage `json:"message"`
-		ExecutionID string                     `json:"executionId"`
+		Sequence    int64  `json:"sequence"`
+		ExecutionID string `json:"executionId"`
 	}
 	decodeInto(t, body, &accepted)
 	if _, err := uuid.Parse(accepted.ExecutionID); err != nil {
 		t.Fatal(err)
 	}
-	message := accepted.Message
+	var acknowledgement map[string]json.RawMessage
+	decodeInto(t, body, &acknowledgement)
+	if accepted.Sequence < 1 || len(acknowledgement) != 4 || acknowledgement["message"] != nil || strings.Contains(body, "what changed?") {
+		t.Fatalf("admission echoed the submitted Message: %s", body)
+	}
 	status, retry := plane.call(t, http.MethodPost, path, submission)
 	var repeated = accepted
 	decodeInto(t, retry, &repeated)
-	if status != http.StatusAccepted || repeated.ExecutionID != accepted.ExecutionID {
+	if status != http.StatusAccepted || repeated != accepted {
 		t.Fatalf("Message retry = %d: %s", status, retry)
 	}
 	submission["text"] = "different question"
 	if status, body := plane.call(t, http.MethodPost, path, submission); status != http.StatusConflict {
 		t.Fatalf("Message conflict = %d: %s", status, body)
 	}
+	status, body = plane.call(t, http.MethodGet, path, nil)
+	var history struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	decodeInto(t, body, &history)
+	if status != http.StatusOK || len(history.Items) == 0 {
+		t.Fatalf("reading Message history = %d: %s", status, body)
+	}
+	message := history.Items[0]
 	if string(message["role"]) != `"user"` {
 		t.Errorf("role = %s, want user", message["role"])
 	}

@@ -30,7 +30,7 @@ func TestTerminalSnapshotStreamClosesForSlowReaders(t *testing.T) {
 			plane := &integrationPlane{controlPlane: running, api: address, intake: address}
 			_, turn := plane.openConversation(t, "large replay", "investigate checkout")
 			status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/investigations/"+turn+"/cancel", nil)
-			if status != http.StatusOK {
+			if status != http.StatusNoContent {
 				t.Fatalf("cancel = %d: %s", status, body)
 			}
 			if proxy {

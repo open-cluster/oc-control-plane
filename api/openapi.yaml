@@ -151,6 +151,8 @@ paths:
       <<: *public-read
       operationId: completeOIDCSignIn
       summary: Complete OIDC sign in
+      x-hidden: true
+      description: Authorization callback invoked by the identity provider. OpenCluster validates the returned code and state automatically.
       tags: [Authentication]
       parameters:
         - { $ref: "#/components/parameters/OAuthCode" }
@@ -253,7 +255,7 @@ paths:
             schema: { $ref: "#/components/schemas/UpdateMemberRequest" }
         required: true
       responses:
-        "200": { $ref: "#/components/responses/Member" }
+        "204": { description: Membership updated. }
         default: { $ref: "#/components/responses/ErrorResponse" }
     delete:
       <<: *privileged-write
@@ -286,7 +288,7 @@ paths:
             schema: { $ref: "#/components/schemas/PolicyUpdateRequest" }
         required: true
       responses:
-        "200": { $ref: "#/components/responses/Policy" }
+        "204": { description: Organization policy updated. }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/audit-events:
     get:
@@ -358,7 +360,8 @@ paths:
       <<: *authenticated-read
       operationId: completeIntegrationConnect
       summary: Complete provider authorization
-      description: Returns to OpenCluster with a connect outcome. installation-ambiguous means a GitHub owner must be chosen before anything is connected. Start authorization again with existing=true and owner set to that GitHub username or organization.
+      x-hidden: true
+      description: Provider callback invoked automatically after authorization. If the outcome is installation-ambiguous, restart authorization with existing=true and the selected GitHub owner.
       tags: [Integrations]
       parameters:
         - { $ref: "#/components/parameters/OAuthCode" }
@@ -621,7 +624,13 @@ paths:
             schema: { $ref: "#/components/schemas/OpenInvestigationRequest" }
         required: true
       responses:
-        "202": { $ref: "#/components/responses/Investigation" }
+        "202":
+          description: Investigation accepted. Read its detail or subscribe to its events for results.
+          headers:
+            Location: { schema: { type: string }, description: Path to the Investigation. }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvestigationAccepted" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -664,7 +673,8 @@ paths:
       summary: Cancel investigation
       tags: [Investigations]
       responses:
-        "200": { $ref: "#/components/responses/Investigation" }
+        "204": { description: Investigation cancelled. }
+        "409": { $ref: "#/components/responses/Conflict" }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/investigations/{investigation}/events:
     parameters:
@@ -687,7 +697,7 @@ paths:
     post:
       <<: *privileged-write
       operationId: uploadAttachment
-      summary: Stage one private attachment
+      summary: Upload attachment
       description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
       tags: [Conversations]
       requestBody:
@@ -705,6 +715,10 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Attachment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { description: Attachment exceeds the upload size limit., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { description: Attachment storage is temporarily unavailable., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/attachments/{attachmentId}:
     parameters:
@@ -725,6 +739,9 @@ paths:
             text/plain: { schema: { type: string } }
             image/png: { schema: { type: string, format: binary } }
             image/jpeg: { schema: { type: string, format: binary } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { description: No accessible attachment matches the request., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: Attachment storage is temporarily unavailable., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         default: { $ref: "#/components/responses/ErrorResponse" }
     delete:
       <<: *privileged-write
@@ -733,6 +750,9 @@ paths:
       tags: [Conversations]
       responses:
         "204": { description: The attachment is unavailable and queued for deletion. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { description: No accessible attachment matches the request., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: Attachment storage is temporarily unavailable., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations:
     get:
@@ -787,7 +807,7 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/RenameConversationRequest" }
       responses:
-        "200": { $ref: "#/components/responses/ConversationDetail" }
+        "204": { description: Conversation renamed. }
         default: { $ref: "#/components/responses/ErrorResponse" }
     delete:
       <<: *privileged-write
@@ -816,7 +836,7 @@ paths:
       <<: *privileged-write
       operationId: appendConversationMessage
       summary: Append conversation message
-      description: Save the user Message and queue a Chat reply. An identical clientMessageId retry returns the original Message and execution identity.
+      description: Save the user Message and queue a Chat reply. Identical clientMessageId retries return the same Message sequence and execution identity with the current status.
       tags: [Conversations]
       requestBody:
         content:
@@ -877,7 +897,16 @@ paths:
       description: Return the terminal state. Repeated cancellation preserves any already committed reply.
       tags: [Conversations]
       responses:
-        "200": { $ref: "#/components/responses/ExecutionSnapshot" }
+        "200":
+          description: Current terminal execution status.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: { type: string, enum: [completed, failed, cancelled] }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations/{conversation}/executions/{execution}/steer:
     parameters: *chat-execution-path
@@ -908,7 +937,17 @@ paths:
                 text: { type: string }
                 attachmentIds: { type: array, uniqueItems: true, items: { $ref: "#/components/schemas/UUID" } }
       responses:
-        "202": { description: An accepted instruction or its current steering status on identical retry., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationMessage" } } } }
+        "202":
+          description: Instruction accepted, or its current status on identical retry.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sequence, steeringStatus]
+                properties:
+                  sequence: { type: integer, format: int64, minimum: 1 }
+                  steeringStatus: { type: string, enum: [accepted, applied, unapplied] }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1027,7 +1066,19 @@ paths:
       summary: Review postmortem
       tags: [Postmortems]
       responses:
-        "200": { $ref: "#/components/responses/Postmortem" }
+        "200":
+          description: Postmortem review recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, revision, reviewedAt]
+                properties:
+                  status: { type: string, enum: [reviewed] }
+                  revision: { type: integer, minimum: 1 }
+                  reviewedAt: { $ref: "#/components/schemas/Timestamp" }
+                  reviewedByUserId: { $ref: "#/components/schemas/UUID" }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /webhooks/v1/integrations/{integration}/alert-events:
     parameters:
@@ -1217,11 +1268,13 @@ components:
       name: code
       in: query
       required: true
+      description: Authorization code supplied by the provider.
       schema: { type: string, minLength: 1, maxLength: 4096 }
     OAuthState:
       name: state
       in: query
       required: true
+      description: Security value returned by the provider to validate authorization.
       schema: { type: string, minLength: 32, maxLength: 4096 }
     UserID: { name: user, in: path, required: true, schema: { $ref: "#/components/schemas/UUID" } }
     IntegrationID: { name: integration, in: path, required: true, schema: { $ref: "#/components/schemas/UUID" } }
@@ -1278,13 +1331,18 @@ components:
     Incident: { description: Incident., content: { application/json: { schema: { $ref: "#/components/schemas/Incident" } } } }
     AlertEventList: { description: Alert Events in an Incident., content: { application/json: { schema: { $ref: "#/components/schemas/AlertEventList" } } } }
     InvestigationList: { description: Investigations., content: { application/json: { schema: { $ref: "#/components/schemas/InvestigationList" } } } }
-    Investigation: { description: Investigation., content: { application/json: { schema: { $ref: "#/components/schemas/Investigation" } } } }
     InvestigationDetail: { description: Investigation with durable Tool Runs., content: { application/json: { schema: { $ref: "#/components/schemas/InvestigationDetail" } } } }
     ToolRunObservation: { description: "One protected prepared observation, with its Tool Run metadata and current Integration name/type.", content: { application/json: { schema: { $ref: "#/components/schemas/ToolRunObservation" } } } }
     ConversationList: { description: Conversations., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationList" } } } }
     ConversationOpened: { description: Empty Conversation created., content: { application/json: { schema: { $ref: "#/components/schemas/Conversation" } } } }
     ConversationDetail: { description: Conversation metadata., content: { application/json: { schema: { $ref: "#/components/schemas/Conversation" } } } }
-    ConversationMessageAccepted: { description: Message and Chat execution accepted., content: { application/json: { schema: { $ref: "#/components/schemas/MessageAccepted" } } } }
+    ConversationMessageAccepted:
+      description: Message accepted. Follow the execution stream for the reply.
+      headers:
+        Location: { schema: { type: string }, description: Path to the Chat execution. }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MessageAccepted" }
     ExecutionSnapshot: { description: Current execution state., content: { application/json: { schema: { $ref: "#/components/schemas/ExecutionSnapshot" } } } }
     ExecutionSnapshotStream:
       description: >
@@ -1806,17 +1864,25 @@ components:
           items: { type: integer, format: int64, minimum: 1 }
           readOnly: true
           description: Historical assigned Message sequences retained from reports that exceeded the input budget.
+    InvestigationAccepted:
+      type: object
+      additionalProperties: false
+      required: [id, executionId, status, eventsUrl]
+      properties:
+        id: { $ref: "#/components/schemas/UUID" }
+        executionId: { $ref: "#/components/schemas/UUID" }
+        status: { type: string, enum: [queued, running, concluded, failed, cancelled] }
+        eventsUrl: { type: string, description: Path to the Investigation event stream. }
+        conversationId: { $ref: "#/components/schemas/UUID" }
     Investigation:
       type: object
       additionalProperties: false
       required: [id, status, subject, windowFrom, windowUntil, impact, findings, hypotheses, actions, limitations, usage, createdAt]
-      properties:
+      properties: &investigation-properties
         id: { $ref: "#/components/schemas/UUID" }
         status: { type: string, enum: [queued, running, concluded, failed, cancelled] }
         subject: { type: string, minLength: 1, maxLength: 1024 }
         conversationId: { $ref: "#/components/schemas/UUID" }
-        executionId: { $ref: "#/components/schemas/UUID", description: Included on admission. }
-        eventsUrl: { type: string, description: Investigation event stream path. Included on admission. }
         incidentId: { $ref: "#/components/schemas/UUID" }
         windowFrom: { $ref: "#/components/schemas/Timestamp" }
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
@@ -1901,14 +1967,14 @@ components:
         observationText:
           oneOf: [{ type: string }, { type: "null" }]
           maxLength: 65536
-          description: Exact bounded prepared Tool-result text, at most 65536 UTF-8 bytes including headers and arguments. Null means unavailable; an empty string means retained empty text.
+          description: Retained Tool result after redaction and size limiting, up to 64 KiB. Null means unavailable; an empty string means retained empty text.
     InvestigationDetail:
-      allOf:
-        - { $ref: "#/components/schemas/Investigation" }
-        - type: object
-          required: [runs]
-          properties:
-            runs: { type: array, items: { $ref: "#/components/schemas/ToolRun" } }
+      type: object
+      additionalProperties: false
+      required: [id, status, subject, windowFrom, windowUntil, impact, findings, hypotheses, actions, limitations, usage, createdAt, runs]
+      properties:
+        <<: *investigation-properties
+        runs: { type: array, items: { $ref: "#/components/schemas/ToolRun" } }
     ExecutionSnapshot:
       type: object
       additionalProperties: false
@@ -2109,9 +2175,9 @@ components:
     MessageAccepted:
       type: object
       additionalProperties: false
-      required: [message, executionId, status, eventsUrl]
+      required: [sequence, executionId, status, eventsUrl]
       properties:
-        message: { $ref: "#/components/schemas/ConversationMessage" }
+        sequence: { type: integer, format: int64, minimum: 1 }
         executionId: { $ref: "#/components/schemas/UUID" }
         status: { type: string, enum: [queued, running, needs_input, completed, failed, cancelled] }
         eventsUrl: { type: string, description: Path to the Chat execution snapshot stream. }

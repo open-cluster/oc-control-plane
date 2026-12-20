@@ -26,12 +26,11 @@ func (h Handlers) rename(writer http.ResponseWriter, request *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
-	renamed, err := h.Store.RenameConversation(ctx, principal, org, id, title)
-	if err != nil {
+	if _, err := h.Store.RenameConversation(ctx, principal, org, id, title); err != nil {
 		h.fail(writer, request, err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, conversationViewOf(renamed))
+	writer.WriteHeader(http.StatusNoContent)
 }
 
 func FallbackTitle(text string) string {

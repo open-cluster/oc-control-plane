@@ -63,8 +63,12 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	}
 	path := plane.base(surfaceOrg) + "/investigations/" + runningID + "/cancel"
 	status, body = plane.call(t, http.MethodPost, path, nil)
-	if status != http.StatusOK {
+	if status != http.StatusNoContent || body != "" {
 		t.Fatalf("cancelling an active investigation = %d: %s", status, body)
+	}
+	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+runningID, nil)
+	if status != http.StatusOK {
+		t.Fatalf("reading cancelled investigation = %d: %s", status, body)
 	}
 	var cancelled struct {
 		Status string `json:"status"`

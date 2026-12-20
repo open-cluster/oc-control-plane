@@ -61,13 +61,11 @@ func (h Handlers) setMember(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextWithTimeout(r, readTimeout)
 	defer cancel()
-	member, err := h.Database.UpdateMembership(
-		ctx, principal, organization, user, role)
-	if err != nil {
+	if _, err := h.Database.UpdateMembership(ctx, principal, organization, user, role); err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, memberViewOf(member))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h Handlers) removeMember(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +123,7 @@ func (h Handlers) writePolicy(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, policyView{AuditRetentionDays: days})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h Handlers) auditEvents(writer http.ResponseWriter, request *http.Request) {

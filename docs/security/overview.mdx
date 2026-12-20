@@ -109,7 +109,7 @@ changing configuration. Enforce tenant access, query limits and retention at the
 
 OpenCluster stores normalized Alert Events, Incidents, Messages, Investigation events,
 Tool Runs, cited Findings, audit records, and draft Postmortems in PostgreSQL. Tool
-Runs retain bounded observations prepared for the model, capped at 64 KiB each. Editors
+Runs retain the same sanitized observations prepared for the model, capped at 64 KiB each. Editors
 and Admins can retrieve one observation on demand. Viewers retain summary and metadata
 access. Ordinary detail requests and activity events omit observation bodies.
 Conversations retain user-visible Messages separately from the native AgentScope
@@ -128,8 +128,6 @@ Observations follow their Investigation's existing retention practices and have 
 independent expiry. Known credential-shaped argument fields and opened credential
 reflections are removed before new observation persistence. This does not detect every
 secret: retained source excerpts can still contain sensitive operational data.
-
-A retained observation is limited to 64 KiB, including its headers and arguments. Content prepared for the model has a separate 16 KiB budget. Retained observations may therefore contain more source content than the model received. Protect observation access and backups accordingly.
 
 ## Secrets and Relay
 

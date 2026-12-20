@@ -111,12 +111,20 @@ func TestChatSteeringUsesTheActiveTurnAndPreservesQueuedInput(t *testing.T) {
 	if status, body := plane.call(t, http.MethodPost, base+"/executions/"+followup+"/steer", firstInput); status != http.StatusConflict {
 		t.Fatalf("steer against the queued turn = %d: %s", status, body)
 	}
+	var sequence int64
 	for range 2 {
 		status, body := plane.call(t, http.MethodPost, steer, firstInput)
-		if status != http.StatusAccepted || !strings.Contains(body, `"executionId":"`+active+`"`) ||
-			!strings.Contains(body, `"steeringStatus":"accepted"`) {
+		var accepted struct {
+			Sequence       int64
+			SteeringStatus string
+		}
+		decodeInto(t, body, &accepted)
+		if status != http.StatusAccepted || accepted.Sequence < 1 ||
+			accepted.SteeringStatus != "accepted" || strings.Contains(body, `"attachments"`) ||
+			(sequence != 0 && accepted.Sequence != sequence) {
 			t.Fatalf("steer during inference = %d: %s", status, body)
 		}
+		sequence = accepted.Sequence
 	}
 	assertRevision := func(want int64) {
 		t.Helper()

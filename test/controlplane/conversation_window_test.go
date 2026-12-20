@@ -51,21 +51,16 @@ func TestConversationAcceptsExplicitQuestionWindow(t *testing.T) {
 	if status != http.StatusAccepted {
 		t.Fatalf("create with window: %d %s", status, body)
 	}
-	var accepted struct {
-		Message struct{ WindowFrom, WindowUntil string }
-	}
-	decodeInto(t, body, &accepted)
-	if accepted.Message.WindowFrom != "2026-08-01T08:00:00.123456Z" || accepted.Message.WindowUntil != "2026-08-01T10:00:00.654321Z" {
-		t.Fatalf("effective window was not echoed in UTC: %s", body)
-	}
 	awaitChatMessages(t, plane, path, 2)
 	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+path, nil)
 	var found struct {
 		Items []struct{ WindowFrom, WindowUntil string }
 	}
 	decodeInto(t, body, &found)
-	if status != http.StatusOK || len(found.Items) != 2 || found.Items[1].WindowFrom != accepted.Message.WindowFrom ||
-		found.Items[1].WindowUntil != accepted.Message.WindowUntil {
+	if status != http.StatusOK || len(found.Items) != 2 ||
+		found.Items[0].WindowFrom != "2026-08-01T08:00:00.123456Z" ||
+		found.Items[0].WindowUntil != "2026-08-01T10:00:00.654321Z" ||
+		found.Items[1] != found.Items[0] {
 		t.Fatalf("Chat reply changed the accepted window: %d %s", status, body)
 	}
 }

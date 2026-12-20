@@ -84,8 +84,8 @@ func TestChatExecutionSnapshotUsesLongCommittedMessage(t *testing.T) {
 		t.Fatalf("snapshot did not use the committed Message: %d %s", status, body)
 	}
 	status, body = plane.call(t, http.MethodPost, path+"/cancel", nil)
-	if status != http.StatusOK || !strings.Contains(body, `"status":"completed"`) {
-		t.Fatalf("cancellation replaced a committed reply: %d %s", status, body)
+	if status != http.StatusOK || strings.TrimSpace(body) != `{"status":"completed"}` {
+		t.Fatalf("cancellation replaced a committed reply or returned more than its status: %d %s", status, body)
 	}
 	mismatched := base + "/" + uuid.NewString() + "/executions/" + accepted.ExecutionID
 	if code, _ := plane.call(t, http.MethodGet, mismatched, nil); code != http.StatusNotFound {
@@ -172,6 +172,11 @@ func TestExplicitInvestigationDoesNotOwnChatContext(t *testing.T) {
 		t.Fatalf("start linked Investigation = %d: %s", status, body)
 	}
 	decodeInto(t, body, &started)
+	var admission map[string]json.RawMessage
+	decodeInto(t, body, &admission)
+	if len(admission) != 5 || string(admission["conversationId"]) != `"`+chat.ID+`"` || admission["findings"] != nil {
+		t.Fatalf("Investigation admission returned report data: %s", body)
+	}
 	status, body = plane.call(t, http.MethodPost, base+"/investigations", request, headers)
 	var replay struct{ ID, ExecutionID string }
 	decodeInto(t, body, &replay)
@@ -706,7 +711,7 @@ func TestChatTitleDoesNotBlockRepliesOrReplaceRename(t *testing.T) {
 	send("Any other changes?")
 	awaitChatMessages(t, plane, path+"/messages", 4)
 	status, body = plane.call(t, http.MethodPatch, plane.base(surfaceOrg)+path, map[string]string{"title": "What changed? In checkout?"})
-	if status != http.StatusOK || !strings.Contains(body, `"title":"What changed? In checkout?"`) {
+	if status != http.StatusNoContent || body != "" {
 		t.Fatalf("rename = %d: %s", status, body)
 	}
 	close(model.release)
