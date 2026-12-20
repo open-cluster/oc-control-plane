@@ -99,53 +99,21 @@ changing configuration. Enforce tenant access, query limits and retention at the
 
 PostgreSQL stores alerts, conversations, investigation results, audit records, and postmortems. Editors and Admins can inspect the redacted result of a Tool Run, up to 64 KiB. Viewers can see summaries and metadata. Treat database backups as sensitive because they include conversation context and evidence.
 
-An Investigation can perform live authorized reads, including bounded Kubernetes
-container logs through Relay and Slack channel or thread messages. A configured Slack App
-can also send originating-thread replies. These reads and replies remain constrained by
-the Integration's verified permissions and the current Organization.
-
-Retention and backup policy are deployment responsibilities in OSS. Protect backups as
-production data and verify retention changes against legal and operational requirements.
-Observations follow their Investigation's existing retention practices and have no
-independent expiry. Known credential-shaped argument fields and opened credential
-reflections are removed before new observation persistence. This does not detect every
-secret: retained source excerpts can still contain sensitive operational data.
+Tool results follow the Investigation's retention policy. OpenCluster removes known credentials, but logs and other source excerpts can still contain secrets. Set retention and backup access accordingly.
 
 ## Secrets and Relay
 
-Secrets accept a direct environment value or an optional `_FILE` path, never both. Startup errors omit secret values and paths. Restart after changing configuration or secret files.
-Inbound webhook credentials are stored as digests. Presentable Integration credentials
-are sealed and never returned after creation. One-time values must be stored immediately.
-Audit details remove credential-shaped keys.
+Set each secret through an environment variable or its `_FILE` path. Choose one and restart OpenCluster after changing it. Save one-time credentials when they are issued.
 
-The Relay initiates its connection from the customer boundary, validates configured SPKI
-pins, and executes only closed protocol capabilities. Kubernetes credentials remain with
-the Relay and never enter the control plane. Read-only capabilities still require
-least-privilege Kubernetes RBAC, network controls, credential rotation, and encryption-key
-custody.
+The Relay connects outbound and checks the server against your configured certificate pins. Kubernetes credentials stay with the Relay. Limit its access with Kubernetes RBAC and network policy.
 
-Keep an independent backup of the encryption key. PostgreSQL still retains product records
-if the key is lost, but the control plane refuses to start until it can open stored
-Integration credentials with the original key.
+Back up the encryption key separately from PostgreSQL. OpenCluster needs the original key to open stored Integration credentials at startup.
 
-## Model-provider boundary
+## What the model provider receives
 
-OpenCluster can send an operator's Chat question or Investigation task, authorized
-Incident context, available read Tool definitions, and relevant bounded Tool results
-to the configured model provider. A Conversation may retain previously collected
-context through its AgentScope checkpoint. Integration credentials are resolved by
-the backend and are not included in Tool definitions.
+OpenCluster sends your question, relevant Conversation history, and evidence from authorized sources to the configured provider. This can include log excerpts, Slack messages, and files attached to Chat. Integration credentials stay in OpenCluster.
 
-For Investigations, a separate structured request produces the Conclusion.
-OpenCluster validates the report contract and cited Tool Run provenance before
-committing it. Citation validation does not prove that the model's causal explanation
-is correct. Deployment owners must review model-provider retention, training,
-regional processing, contractual terms, and which operational data may leave
-their environment.
-
-Deployment owners remain responsible for HTTPS, identity-provider policy, provider terms,
-retention, backups, and secret custody. Use [Configuration](/self-hosting/configuration)
-to apply the shipped controls.
+Before connecting sensitive sources, check the provider's retention, training, and data residency terms. When reviewing a Finding, open its citations to check whether the evidence supports the explanation. See [Configuration](/self-hosting/configuration) for model and deployment settings.
 
 ## Manage Integrations
 
