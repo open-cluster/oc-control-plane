@@ -28,26 +28,25 @@ If you are running the API-only distribution, follow the private bootstrap instr
 
 ## 3. Add team members when needed
 
-An Admin can create additional local Users using **POST /api/v1/local-users** with an email, optional display name, initial password, and one of the roles `admin`, `editor`, or `viewer`.
+An Admin can [create local accounts](/api-reference/members/create-local-user) for teammates and assign them the Admin, Editor, or Viewer role. Supply an email, initial password, and optional display name.
 
-This creates a local account directly. **It is not an email invitation**: the Admin must securely provide the initial credentials to that person. The new User should change their password after signing in. Admins can list Members, change their roles, and remove Memberships. OpenCluster prevents removing the last Admin.
+OpenCluster does not send an email invitation. Share the initial credentials securely and ask the new User to change their password after signing in. Admins can change roles and remove members, except the last Admin.
 
 See the [security model](/security/overview) for access controls and password changes.
 
 ## 4. Connect a relevant source
 
-An Admin can browse available [Integration Types](/integrations/overview), choose a provider, and connect it. The Integration Type catalog describes what this version supports. The connected Integrations list shows what your Organization has actually configured.
+Choose a source from the [integration guides](/integrations/overview) and have an Admin connect it. You can add more sources as your team needs them.
 
 For example, Kubernetes can describe a named workload, Loki can search application logs, and Prometheus can query metrics. You only need the sources relevant to your first question.
 
 ## 5. Ask your first question
 
-In web Chat, [create a Conversation](/api-reference/conversations/open-conversation) without a title, [send a Message](/api-reference/conversations/append-conversation-message), and [read the answer](/api-reference/conversations/list-conversation-messages). Give each submitted Message a `clientMessageId` UUID. Reuse the same ID if you retry that submission.
+Open a Conversation in web Chat and send a question. Try "Is the checkout Deployment healthy in the payments namespace?" or "What errors appeared in checkout logs in the last 15 minutes?"
 
-Try “Is the checkout Deployment healthy in the payments namespace?” or “What errors appeared in checkout logs in the last 15 minutes?”
+Follow the answer as it appears, then ask a follow-up in the same Conversation. The completed reply remains available when you return.
 
-Web Chat streams partial replies as they arrive and retains the completed reply in the
-Conversation. It can use authorized read Tools across follow-up messages.
+For API clients, [create a Conversation](/api-reference/conversations/open-conversation), [send a message](/api-reference/conversations/append-conversation-message), and [stream the reply](/api-reference/conversations/stream-chat-execution-updates).
 
 ## 6. Start an Investigation when you need a report
 

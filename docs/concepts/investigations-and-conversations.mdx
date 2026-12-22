@@ -1,52 +1,50 @@
 ---
 title: "Investigations and results"
-description: "Follow a conversation, assess cited findings, and review actions and postmortems."
+description: "Ask follow-up questions, assess cited findings, and review actions and postmortems."
 ---
 
-Use web Chat for operational questions and follow-ups. Start an Investigation when you need an evidence-backed assessment with cited Findings. An Investigation can start from an Incident or a question and can link back to a Conversation.
+Use web Chat for operational questions and follow-ups. Start an Investigation when you need a separate report with cited Findings. An Investigation can start from an Incident or a question and can link back to a Conversation.
 
 ## Conversations and follow-ups
 
-Attach UTF-8 logs, text, PNG or JPEG files to a question or steering instruction. You can also send files alone. Large pastes become text files. The combined file limit is 8 MiB per message and images must be at most 16 megapixels. Choose a model with image support for screenshots. Files are sent to the configured model.
+Keep related questions in the same Conversation. For example, ask "Why is gps-data-worker experiencing CPU spikes?" and then "Did the latest deployment change its resource usage?" OpenCluster uses earlier replies and connected sources to answer. Ask for a fresh read when conditions change.
 
-Uploads start when selected. Remove them before sending or let them expire after 24 hours. Sent files are available to people with access to the Conversation until it is deleted.
+Replies appear as they are generated. You can refine an ongoing answer by [sending another instruction](/api-reference/conversations/steer-a-running-chat), for example, asking OpenCluster to focus on a particular region. If the reply finishes first, the instruction stays in history but is marked as unapplied. New questions receive their own replies in order.
 
-Keep related questions in the same Conversation. For example, ask “Why did checkout latency rise?” and then “Does the deployment at 09:42 explain it?” Chat can use connected sources to answer. Each new question queues its own reply, and replies use prior context in Conversation order. The Messages endpoint keeps their visible history available. Ask for a fresh read when conditions change.
+OpenCluster may ask for clarification. The person who started the reply can [answer the question](/api-reference/conversations/answer-a-pending-chat-question) to continue. You can also [cancel a reply](/api-reference/conversations/cancel-chat-execution).
 
-To refine an answer while web Chat is working, [steer the running execution](/api-reference/conversations/steer-a-running-chat). For example, ask it to focus on the West region. The instruction enters context at the next reasoning step. If the reply settles first, the Message stays in history with an unapplied status.
+Work continues if you close the browser. Return to the Conversation or Investigation to see its result. OpenCluster names the Conversation from the first message unless you provide a title. You can rename it at any time.
 
-OpenCluster names the Conversation from your first Message. You can rename it at any time.
+### Attach files
 
-In Slack, mention the app again in the same thread. Slack evidence reads stay in that thread, while other eligible connected systems can supply evidence. See [Slack access boundaries](/integrations/collaboration/slack#read-slack-as-evidence).
+Attach text files (including logs), screenshots in PNG or JPEG format, or both. You can send files without a question. In web Chat, large pastes become text attachments. Files can total up to 8 MiB per message, and each image can have up to 16 megapixels. Choose a model that supports images when sending screenshots.
 
-Accepted Chat and Investigation work continues if your browser disconnects. Return to the Conversation Messages or the Investigation to see its result.
+Uploads start when selected. Remove unwanted files before sending the message; unused uploads expire after 24 hours. Sent files remain available to people with access to the Conversation until it is deleted. Attachments are sent to the configured model provider.
+
+In Slack, mention the app again in the same thread to continue. See [Ask in Slack](/integrations/collaboration/slack#ask-in-slack) for Slack-specific behavior and access restrictions.
 
 ## Findings and citations
 
-Findings describe observations, causes, and contributing factors. A causal Finding explains how something produced the impact. Hypotheses record explanations that are supported, ruled out, or still unresolved. Limitations describe gaps such as missing evidence or unresolved assumptions.
+Findings explain observations, causes, and contributing factors. Hypotheses record explanations that are supported, ruled out, or still unresolved. Limitations identify missing evidence and unresolved assumptions.
 
-Each citation points to a Tool Run, a record of an attempted read from a connected source. Findings must cite successful reads. Failed reads can explain a limitation but cannot establish a finding.
+Each citation points to a Tool Run, a record of an attempted read from a connected source. Findings must cite successful reads. Failed reads can explain limitations but cannot establish a Finding.
 
-If a cited Tool Run is no longer available, Investigation details report that separately from the original limitations. The Findings and citations remain visible.
-
-Check the source, timestamps, requested interval, and incomplete-result indicators before relying on a finding. A citation shows what OpenCluster read, without guaranteeing that the source was complete or correct. Reused evidence keeps its original time and source reference.
+Check the source, time range, and any incomplete-result indicators before relying on a Finding. A citation shows what OpenCluster read; it does not guarantee that the source was complete or that the explanation is correct. If the original evidence is no longer available, the Finding and citation remain visible.
 
 ## Inspect a cited observation
 
-Editors and Admins can use the Tool Run UUID to inspect a retained observation for an Investigation or a web Conversation in their Organization. Viewers can read summaries and Tool Run metadata. The web API excludes Slack Chat observations. [Inspect a retained Tool observation](/api-reference/investigations/inspect-one-retained-tool-observation).
-
-Observations are bounded and may omit source content. Older observations can be unavailable. See [response details](/api-reference/investigations/inspect-one-retained-tool-observation) for fields and [Security](/security/overview) for sensitivity and retention.
+Editors and Admins can [inspect a retained Tool observation](/api-reference/investigations/inspect-one-retained-tool-observation) from an Investigation or web Conversation. Viewers can read summaries and Tool Run details, but not the full observation. The web API does not expose Slack Chat observations. Results may omit source content or become unavailable. See [Security](/security/overview#data-handling) for data handling.
 
 ## Action Proposals
 
-An action proposal recommends mitigation, rollback, verification, a permanent fix, or monitoring. It explains the rationale, how to verify the result, and the supporting evidence. OpenCluster does not execute it.
+An Action Proposal recommends a mitigation, rollback, verification, permanent fix, or monitoring step. It explains why the action may help and how to verify the outcome. OpenCluster does not make production changes.
 
-For example, a rollback proposal may cite a workload event and a commit, then describe how to check latency and error rate afterward. Review the proposal and its evidence before making a production change.
+For example, a rollback proposal may cite a workload event and a commit, then recommend checking latency and error rates after the rollback. Review the evidence before acting.
 
 ## Postmortems
 
-After an Incident resolves, an Editor or Admin can [generate a draft](/api-reference/postmortems/generate-postmortem) from alerts, Findings, and team input. Generation requires a configured AI model. [Check generation status](/api-reference/postmortems/get-postmortem-generation-status) to see when the draft is ready.
+After an Incident resolves, an Editor or Admin can [generate a draft](/api-reference/postmortems/generate-postmortem) using alerts, investigation findings, and team input. Generation requires a configured AI model. [Check generation status](/api-reference/postmortems/get-postmortem-generation-status) to see when the draft is ready.
 
-Check the timeline, causes, and follow-up actions. Correct the draft or regenerate it before marking it reviewed. Review records who signed off. Publishing is a separate decision.
+Review the impact, timeline, causes, recovery, and follow-up actions. Missing facts, owners, or deadlines need human input. Correct or regenerate the draft before marking it reviewed. Review records who signed off; OpenCluster does not automatically publish the report.
 
-If regeneration fails, the saved draft stays available. If someone edited or reviewed it during generation, reload their changes before trying again. You can still read, edit, and review a saved draft when the model is unavailable.
+If regeneration fails, the saved report and its review state remain unchanged. If someone edited or reviewed it during generation, reload their changes before retrying. Existing reports remain readable, editable, and reviewable when the model is unavailable.

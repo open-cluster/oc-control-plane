@@ -5,12 +5,12 @@ description: "Ask operational questions and investigate production incidents wit
 
 OpenCluster is an open-source AI SRE for answering operational questions and investigating production incidents. It brings together metrics, logs, traces, workload state, code changes, and team discussions from connected systems.
 
-Ask “Why did checkout latency increase?” or “What changed before the errors started?” Use an installed [Slack app](/integrations/collaboration/slack#ask-in-slack) or the [Conversation API](/api-reference/conversations/open-conversation), then ask follow-up questions in the same conversation. An alert is not required. Optional alert sources can open incidents and start investigations automatically.
+Ask "Why did checkout latency increase?" or "What changed before the errors started?" Use web Chat, an installed [Slack app](/integrations/collaboration/slack#ask-in-slack), or the API. Continue the Conversation with follow-up questions. An alert is not required.
 
-Results include findings with citations to the evidence OpenCluster read, recommended actions, and explicit limitations. Inspect the supporting observations to assess whether the explanation fits. OpenCluster proposes production changes for human review and does not execute them.
+Connect alert sources to start Investigations automatically, or request an independent report when you need one. Investigations include cited Findings, limitations, and recommended actions. Review the evidence before making changes; OpenCluster does not execute production changes.
 
 Start with the [Quickstart](/getting-started/quickstart), explore [Integrations](/integrations/overview), or learn how to [review results](/concepts/investigations-and-conversations).
 
 The self-hosted control plane exposes an API. Use a compatible frontend or the API to administer your deployment and connect sources.
 
-OSS v0.1 uses deployment-level model-provider credentials. Organization-level BYOK, billing, managed provisioning, and enterprise directory controls are unavailable in this release.
+In the open-source edition, model-provider credentials are configured for the deployment rather than for individual users or Organizations.

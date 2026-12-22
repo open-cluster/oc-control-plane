@@ -33,12 +33,12 @@ Connect [Prometheus Alertmanager](/integrations/alerting/alertmanager) or [Gener
 
 ## Check your connections
 
-Use `GET /api/v1/integration-types` to see which providers OpenCluster supports. Follow the provider guide to connect your source as an Admin. Use `GET /api/v1/integrations` to see your Organization's connections, their status, and the reads each one supports. For large lists, pass the returned `next` cursor to read the next page.
+An Admin can [browse available integration types](/api-reference/integration-types/list-integration-types) and follow the provider guide to connect a source. [List integrations](/api-reference/integrations/list-integrations) to see the services your Organization has connected, their status, and available reads.
 
-Verify access after setup. For Kubernetes, check the Relay capabilities for the resources you need. For alert sources, send a test alert to confirm delivery.
+Verify access after setup. For Kubernetes, check that the Relay supports the resources you need. For alert sources, send a test alert. A successful check confirms access at that time; permissions, retention, and availability can change.
 
 ## Disconnect
 
-An Admin can [disconnect an Integration](/api-reference/integrations/disconnect-integration). Disconnect removes its saved credentials and webhook secret, releases its provider installation, and prevents new reads and incoming processing. It no longer appears among connected Integrations. Prior investigations, evidence, conversations, and source references remain available. Repeating Disconnect is safe.
+An Admin can [disconnect an Integration](/api-reference/integrations/disconnect-integration) to remove saved credentials and stop new reads and incoming alerts. Existing investigations, evidence, and conversations remain available. Requests already in progress may finish.
 
-Create a new integration with fresh credentials or provider authorization to connect again. Disconnect does not necessarily uninstall the GitHub or Slack app or revoke credentials at the provider. A provider request already admitted before Disconnect may finish afterward.
+To connect again, use fresh credentials or repeat provider authorization. Disconnecting does not necessarily uninstall a GitHub or Slack app or revoke credentials at the provider.

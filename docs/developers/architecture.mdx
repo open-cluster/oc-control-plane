@@ -1,10 +1,12 @@
 ---
 title: "Architecture"
-description: "See the public shape and repository ownership of OpenCluster."
+description: "Understand the control plane, Relay, and agent runtime."
 ---
 
-The control plane serves the product API, webhooks, health checks, and metrics over HTTP. Product requests use the signed-in user's Organization and permissions. Webhooks authenticate each sender separately.
+OpenCluster consists of a control plane and an optional Relay for Kubernetes access.
 
-Chat and Investigations use connected sources to answer questions. For Kubernetes, the Relay connects outbound over gRPC and reads only permitted resources. Cluster credentials stay in your environment. Action Proposals are recommendations for your team to review.
+The control plane exposes the product API, webhooks, health checks, and metrics. Chat and Investigations share an agent runtime powered by AgentScope. PostgreSQL stores conversations, execution state, and evidence. Live Chat streaming requires a single control-plane replica.
 
-PostgreSQL stores execution status, results, and evidence so you can return after a disconnect. For implementation details and service boundaries, see the [repository architecture](https://github.com/open-cluster/oc-control-plane/blob/main/ARCHITECTURE.md).
+The Relay connects outbound over gRPC from your environment and performs authorized Kubernetes reads. Cluster credentials stay with the Relay. Action Proposals require human review and are not executed by OpenCluster.
+
+See the [repository architecture](https://github.com/open-cluster/oc-control-plane/blob/main/ARCHITECTURE.md) for service boundaries and implementation details.
