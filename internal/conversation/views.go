@@ -41,7 +41,7 @@ type messageView struct {
 }
 
 type messageAcceptedView struct {
-	Message     messageView      `json:"message"`
+	Sequence    int64            `json:"sequence"`
 	ExecutionID uuid.UUID        `json:"executionId"`
 	Status      execution.Status `json:"status"`
 	EventsURL   string           `json:"eventsUrl"`

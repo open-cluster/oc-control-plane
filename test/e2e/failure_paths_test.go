@@ -158,7 +158,7 @@ func (h *harness) assertInFlightGuarantees(t *testing.T) {
 		base := "http://" + h.plane.httpAddress + "/api/v1"
 		status, body := h.apiRequest(t, http.MethodPost,
 			base+"/investigations/"+id.String()+"/cancel", nil)
-		if status != http.StatusOK {
+		if status != http.StatusNoContent {
 			t.Fatalf("cancelling a live Relay investigation = %d: %s", status, body)
 		}
 		awaitGate(t, stopped, "cancelled real Kubernetes HTTP request")

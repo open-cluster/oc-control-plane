@@ -5,7 +5,7 @@ description: "Configure OpenCluster, model providers, deployment secrets, and op
 
 Configure OpenCluster through environment variables. Docker Compose provisions the
 bundled database credentials and encryption key; Helm uses your existing Secrets.
-Choose a model provider, model ID, and API key to enable Chat and Investigations.
+Choose a model provider, model ID, and API key to enable Chat and Investigations. Use one control-plane replica for live Chat streaming.
 
 ## Minimal configuration
 
@@ -165,13 +165,13 @@ to a model provider.
 
 ## Chat attachments
 
-PostgreSQL stores uploaded files by default. Back up the database with the rest of your Conversation data.
+PostgreSQL stores uploaded files by default. Back up the database to preserve them.
 
 To store new files in a private S3 bucket, set `OC_S3_BUCKET` and configure the AWS SDK region and credentials. Use a workload role or mount a shared credentials file with `AWS_SHARED_CREDENTIALS_FILE`. For Cloudflare R2 use your account endpoint and `AWS_REGION=auto`. Self-hosted services use the same endpoint setting.
 
 For Compose, add `-f deploy/compose/s3.yaml` after the base Compose file and set `AWS_SHARED_CREDENTIALS_FILE` to the host credentials file. For Helm, set `s3.credentialsKey` to the key containing the AWS shared credentials file in `credentials.existingSecret`. Use the default AWS profile in that file.
 
-Keep the original bucket and endpoint available. Changing storage does not migrate files. Files in PostgreSQL stay readable. If an S3 location is unavailable, restore that configuration to read its files or retry deletion. Failed S3 uploads do not fall back to PostgreSQL. Use an exclusive, private bucket and set a lifecycle for noncurrent versions if bucket versioning is enabled.
+Keep the original bucket and endpoint available, and back up the bucket alongside PostgreSQL. Changing storage does not migrate files. Files in PostgreSQL stay readable. If an S3 location is unavailable, restore that configuration to read its files or retry deletion. Failed S3 uploads do not fall back to PostgreSQL. Use an exclusive, private bucket and set a lifecycle for noncurrent versions if bucket versioning is enabled.
 
 ## Environment reference
 

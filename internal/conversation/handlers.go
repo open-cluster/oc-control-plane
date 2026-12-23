@@ -213,11 +213,13 @@ func (h Handlers) say(writer http.ResponseWriter, request *http.Request) {
 		h.fail(writer, request, err)
 		return
 	}
+	executionURL := "/api/v1/conversations/" + id.String() + "/executions/" + accepted.ExecutionID.String()
+	writer.Header().Set("Location", executionURL)
 	writeJSON(writer, http.StatusAccepted, messageAcceptedView{
-		Message:     messageViewOf(accepted.Message),
+		Sequence:    accepted.Message.Sequence,
 		ExecutionID: accepted.ExecutionID,
 		Status:      accepted.Status,
-		EventsURL:   "/api/v1/conversations/" + id.String() + "/executions/" + accepted.ExecutionID.String() + "/events",
+		EventsURL:   executionURL + "/events",
 	})
 }
 

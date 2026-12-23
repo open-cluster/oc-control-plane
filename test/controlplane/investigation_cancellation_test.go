@@ -56,6 +56,17 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	if status != http.StatusAccepted {
 		t.Fatalf("work was refused merely because the worker was busy: %d: %s", status, body)
 	}
+	var queued struct{ ID string }
+	decodeInto(t, body, &queued)
+	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+queued.ID, nil)
+	var detail map[string]any
+	decodeInto(t, body, &detail)
+	if status != http.StatusOK || detail["status"] != "queued" {
+		t.Fatalf("queued Investigation = %d: %s", status, body)
+	}
+	if err := serializedSchema(t, "InvestigationDetail").Validate(detail); err != nil {
+		t.Fatal(err)
+	}
 	status, body = plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/investigations",
 		map[string]any{"incidentId": incident})
 	if status != http.StatusTooManyRequests {
@@ -63,8 +74,12 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	}
 	path := plane.base(surfaceOrg) + "/investigations/" + runningID + "/cancel"
 	status, body = plane.call(t, http.MethodPost, path, nil)
-	if status != http.StatusOK {
+	if status != http.StatusNoContent || body != "" {
 		t.Fatalf("cancelling an active investigation = %d: %s", status, body)
+	}
+	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+runningID, nil)
+	if status != http.StatusOK {
+		t.Fatalf("reading cancelled investigation = %d: %s", status, body)
 	}
 	var cancelled struct {
 		Status string `json:"status"`

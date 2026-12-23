@@ -171,10 +171,21 @@ func (h Handlers) open(writer http.ResponseWriter, request *http.Request) {
 		slog.String("investigation_id", opened.ID.String()),
 		slog.String("incident_id", opened.IncidentID.String()))
 
-	view := investigationViewOf(opened)
-	view.ExecutionID = opened.ExecutionID.String()
-	view.EventsURL = "/api/v1/investigations/" + opened.ID.String() + "/events"
-	writeJSON(writer, http.StatusAccepted, view)
+	location := "/api/v1/investigations/" + opened.ID.String()
+	writer.Header().Set("Location", location)
+	writeJSON(writer, http.StatusAccepted, struct {
+		ID             uuid.UUID `json:"id"`
+		ExecutionID    uuid.UUID `json:"executionId"`
+		Status         string    `json:"status"`
+		EventsURL      string    `json:"eventsUrl"`
+		ConversationID uuid.UUID `json:"conversationId,omitzero"`
+	}{
+		ID:             opened.ID,
+		ExecutionID:    opened.ExecutionID,
+		Status:         opened.Status.PublicStatus(opened.Claimed),
+		EventsURL:      location + "/events",
+		ConversationID: opened.ConversationID,
+	})
 }
 
 const maxSubjectLength = 512
@@ -273,12 +284,11 @@ func (h Handlers) cancel(writer http.ResponseWriter, request *http.Request) {
 	}
 	ctx, done := context.WithTimeout(request.Context(), readTimeout)
 	defer done()
-	ended, err := h.Store.CancelInvestigation(ctx, principal, organization, id)
-	if err != nil {
+	if _, err := h.Store.CancelInvestigation(ctx, principal, organization, id); err != nil {
 		h.fail(writer, request, err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, investigationViewOf(ended))
+	writer.WriteHeader(http.StatusNoContent)
 }
 
 func (h Handlers) readObservation(writer http.ResponseWriter, request *http.Request) {

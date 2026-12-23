@@ -3,12 +3,11 @@ info:
   title: OpenCluster Control Plane API
   version: 0.1.0
   description: |
-    Use the OpenAPI document for the deployed version. Product operations use session
-    cookies and resolve the Organization from the authenticated User.
-    Include the configured public Origin on write requests.
-    Collection cursors are opaque. Pass next unchanged to the cursor parameter
-    documented by the operation. An empty next value ends pagination.
-    Use HTTP status codes for error handling rather than parsing error text.
+    Use the API reference for your deployed version. Sign in to obtain a session cookie.
+    Your account determines the Organization and permissions. Include the configured
+    public Origin on write requests.
+    To read another page, pass the returned next value unchanged as the cursor.
+    An empty next value ends pagination. Use HTTP status codes to handle errors.
   license:
     name: Apache-2.0
 servers:
@@ -166,8 +165,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
       operationId: completeOIDCSignIn
       summary: Complete OIDC sign in
+      x-hidden: true
+      description: Authorization callback invoked by the identity provider. OpenCluster validates the returned code and state automatically.
       tags:
         - Authentication
       parameters:
@@ -305,8 +308,8 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
-          $ref: '#/components/responses/Member'
+        '204':
+          description: Membership updated.
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: updateMember
@@ -361,8 +364,8 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
-          $ref: '#/components/responses/Policy'
+        '204':
+          description: Organization policy updated.
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: replaceOrganizationPolicy
@@ -430,7 +433,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getIntegrationType
       summary: Get integration type setup
-      description: Returns provider setup fields and connection support. Required fields describe unconditional manual-creation requirements. Provider checks enforce conditional authentication rules.
+      description: Get the configuration fields and authorization options for a supported integration type. Some fields are required only for particular authentication methods.
       tags:
         - Integration Types
   /api/v1/integration-types/{type}/connect:
@@ -493,7 +496,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
       operationId: completeIntegrationConnect
       summary: Complete provider authorization
-      description: Returns to OpenCluster with a connect outcome. installation-ambiguous means a GitHub owner must be chosen before anything is connected. Start authorization again with existing=true and owner set to that GitHub username or organization.
+      x-hidden: true
+      description: Provider callback invoked automatically after authorization. If the outcome is installation-ambiguous, restart authorization with existing=true and the selected GitHub owner.
       tags:
         - Integrations
       parameters:
@@ -885,10 +889,24 @@ paths:
         - SessionCookie: []
       x-opencluster-access: privileged
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
-      x-opencluster-idempotency: not-supported
+      x-opencluster-idempotency: idempotency-key
       responses:
         '202':
-          $ref: '#/components/responses/Investigation'
+          description: Investigation accepted. Read its detail or subscribe to its events for results.
+          headers:
+            Location:
+              schema:
+                type: string
+              description: Path to the Investigation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvestigationAccepted'
+              example:
+                id: 33333333-3333-4333-8333-333333333333
+                executionId: 22222222-2222-4222-8222-222222222222
+                status: queued
+                eventsUrl: /api/v1/investigations/33333333-3333-4333-8333-333333333333/events
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -905,22 +923,25 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: openInvestigation
       summary: Open investigation
-      description: Queue an independent Investigation for an Incident or question. An optional web Conversation link provides navigation context.
+      description: Start a separate Investigation for an Incident or an operational question. Optionally link the report to a web Conversation. Use the returned ID to read the report or eventsUrl to follow its progress.
       tags:
         - Investigations
       parameters:
         - name: Idempotency-Key
           in: header
-          description: Required for questions, Conversation links, and custom windows. Reuse the key for identical retries.
+          description: Required for questions, Conversation links, and custom time ranges. Reuse the key for identical retries.
           schema:
             type: string
             minLength: 1
             maxLength: 128
+            example: checkout-cpu-review-001
       requestBody:
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/OpenInvestigationRequest'
+            example:
+              question: Why did gps-data-worker experience CPU spikes?
         required: true
   /api/v1/investigations/{investigation}:
     parameters:
@@ -977,12 +998,15 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
-          $ref: '#/components/responses/Investigation'
+        '204':
+          description: Investigation cancelled.
+        '409':
+          $ref: '#/components/responses/Conflict'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: cancelInvestigation
       summary: Cancel investigation
+      description: Stop an unfinished Investigation. Returns a conflict if it has already ended.
       tags:
         - Investigations
   /api/v1/investigations/{investigation}/events:
@@ -1025,11 +1049,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Attachment'
+              example:
+                id: 44444444-4444-4444-8444-444444444444
+                name: worker.log
+                mediaType: text/plain
+                size: 2048
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          description: Attachment exceeds the upload size limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: You have 32 outstanding uploads. Send or remove an unsubmitted file, or wait for one to expire.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Attachment storage is temporarily unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: uploadAttachment
-      summary: Stage one private attachment
-      description: Upload a UTF-8 text file, PNG or JPEG up to 8 MiB. Unsubmitted uploads expire after 24 hours.
+      summary: Upload attachment
+      description: Upload one UTF-8 text file, PNG, or JPEG up to 8 MiB. Images can have up to 16 megapixels. Use the returned ID in attachmentIds when sending a Chat message or instruction. Unsubmitted uploads expire after 24 hours.
       tags:
         - Conversations
       requestBody:
@@ -1038,6 +1087,7 @@ paths:
           multipart/form-data:
             schema:
               type: object
+              additionalProperties: false
               required:
                 - file
               properties:
@@ -1073,11 +1123,25 @@ paths:
               schema:
                 type: string
                 format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No accessible attachment matches the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Attachment storage is temporarily unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: downloadAttachment
       summary: Download an attachment
-      description: Staged uploads are available only to their uploader. Submitted files follow Conversation access.
+      description: Before a file is sent, only its uploader can download it. After submission, anyone with access to its Conversation can download it.
       tags:
         - Conversations
     delete:
@@ -1089,10 +1153,25 @@ paths:
       responses:
         '204':
           description: The attachment is unavailable and queued for deletion.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No accessible attachment matches the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Attachment storage is temporarily unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: removeAttachment
       summary: Remove your unsubmitted attachment
+      description: Remove a file you uploaded before sending it in a message.
       tags:
         - Conversations
   /api/v1/conversations:
@@ -1167,8 +1246,8 @@ paths:
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
       x-opencluster-idempotency: not-supported
       responses:
-        '200':
-          $ref: '#/components/responses/ConversationDetail'
+        '204':
+          description: Conversation renamed.
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: renameConversation
@@ -1228,7 +1307,7 @@ paths:
         - SessionCookie: []
       x-opencluster-access: privileged
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
-      x-opencluster-idempotency: not-supported
+      x-opencluster-idempotency: client-message-id
       responses:
         '202':
           $ref: '#/components/responses/ConversationMessageAccepted'
@@ -1248,7 +1327,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       operationId: appendConversationMessage
       summary: Append conversation message
-      description: Save the user Message and queue a Chat reply. An identical clientMessageId retry returns the original Message and execution identity.
+      description: Send text, uploaded files, or both. Files can total up to 8 MiB per message. Follow eventsUrl for the reply. Retry with the same clientMessageId and content to get the same sequence and execution ID with the current status.
       tags:
         - Conversations
       requestBody:
@@ -1256,6 +1335,19 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ConversationMessageRequest'
+            examples:
+              question:
+                summary: Ask a question
+                value:
+                  clientMessageId: 55555555-5555-4555-8555-555555555555
+                  text: Why is gps-data-worker experiencing CPU spikes?
+              attachment:
+                summary: Ask about an uploaded log file
+                value:
+                  clientMessageId: 66666666-6666-4666-8666-666666666666
+                  text: Do these logs explain the CPU spikes?
+                  attachmentIds:
+                    - 44444444-4444-4444-8444-444444444444
         required: true
   /api/v1/conversations/{conversation}/executions/{execution}:
     parameters:
@@ -1274,6 +1366,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: getChatExecution
       summary: Get Chat execution
+      description: Check the reply's status, current text, Tool activity, and any pending question.
       tags:
         - Conversations
   /api/v1/conversations/{conversation}/executions/{execution}/events:
@@ -1296,7 +1389,7 @@ paths:
       operationId: streamChatExecution
       summary: Stream Chat execution updates
       description: |
-        Connect or reconnect to receive a full snapshot. With format=delta, a text-delta event carries executionId and text to append to the current draft. Snapshot events replace the provisional text and carry state changes, resets and committed output. Live text is held by the running process; reconnecting to that process restores the current text. A process restart restores durable execution state, not the provisional text. Disconnecting leaves execution running. Live Chat streaming currently requires a single control-plane replica.
+        Follow a reply as it is generated. On connect or reconnect, a snapshot contains the current state and provisional text. With format=delta, append the text from each text-delta event using its executionId. Replace provisional text on every snapshot, including resets and completion; use the saved Message when available. Leaving the stream does not cancel the reply. Reconnecting to the same process restores the current text. After a restart, the execution can recover but unfinished text may be lost. Live streaming requires a single control-plane replica.
       tags:
         - Conversations
       parameters:
@@ -1319,12 +1412,26 @@ paths:
       x-opencluster-idempotency: not-supported
       responses:
         '200':
-          $ref: '#/components/responses/ExecutionSnapshot'
+          description: Current terminal execution status.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - completed
+                      - failed
+                      - cancelled
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: cancelChatExecution
       summary: Cancel Chat execution
-      description: Return the terminal state. Repeated cancellation preserves any already committed reply.
+      description: Stop an unfinished Chat reply and return its final status. If it has already finished, the saved reply and status remain unchanged.
       tags:
         - Conversations
   /api/v1/conversations/{conversation}/executions/{execution}/steer:
@@ -1339,11 +1446,29 @@ paths:
       x-opencluster-idempotency: client-message-id
       responses:
         '202':
-          description: An accepted instruction or its current steering status on identical retry.
+          description: Instruction accepted, or its current status on identical retry.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ConversationMessage'
+                type: object
+                additionalProperties: false
+                required:
+                  - sequence
+                  - steeringStatus
+                properties:
+                  sequence:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                  steeringStatus:
+                    type: string
+                    enum:
+                      - accepted
+                      - applied
+                      - unapplied
+              example:
+                sequence: 2
+                steeringStatus: accepted
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -1356,7 +1481,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: steerChatExecution
       summary: Steer a running Chat
-      description: Add an instruction to the addressed Chat execution. The instruction is durable when accepted and enters context at the next safe reasoning step. If the turn settles first, the Message stays visible with an unapplied status. Submit a separate question through the append Message operation.
+      description: Refine an ongoing reply with text or uploaded files. Files can total up to 8 MiB. Reuse clientMessageId and content for an identical retry. If the reply finishes first, the instruction remains in history as unapplied.
       tags:
         - Conversations
       requestBody:
@@ -1393,6 +1518,9 @@ paths:
                   uniqueItems: true
                   items:
                     $ref: '#/components/schemas/UUID'
+            example:
+              clientMessageId: 77777777-7777-4777-8777-777777777777
+              text: Focus on the last deployment.
   /api/v1/conversations/{conversation}/executions/{execution}/input:
     parameters:
       - $ref: '#/components/parameters/ConversationID'
@@ -1418,7 +1546,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: answerChatExecutionInput
       summary: Answer a pending Chat question
-      description: Only the original Message author can answer a pending question. Retrying the same occurrence with identical answers returns the original acceptance. A different answer or an obsolete occurrence is rejected. The answer resumes the existing execution and grants no Tool permissions.
+      description: Answer a clarification question to continue the existing reply. Only the person who started the reply can answer. Retry with the same occurrenceId and answers; changed answers or outdated questions are rejected. Answering does not grant additional Tool permissions.
       tags:
         - Conversations
       requestBody:
@@ -1451,7 +1579,7 @@ paths:
         - SessionCookie: []
       x-opencluster-access: privileged
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
-      x-opencluster-idempotency: not-supported
+      x-opencluster-idempotency: idempotency-key
       responses:
         '202':
           $ref: '#/components/responses/PostmortemGenerationAccepted'
@@ -1465,7 +1593,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: generatePostmortem
       summary: Generate postmortem
-      description: Schedule a draft for a resolved Incident. Follow the returned operation before reading the saved report.
+      description: Generate a draft for a resolved Incident using alerts, findings, and optional team input. Follow the returned operation to see when the draft is ready.
       tags:
         - Postmortems
       parameters:
@@ -1495,6 +1623,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: updatePostmortem
       summary: Update postmortem
+      description: Correct the saved report and return the updated version.
       tags:
         - Postmortems
       requestBody:
@@ -1511,7 +1640,7 @@ paths:
         - SessionCookie: []
       x-opencluster-access: privileged
       x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
-      x-opencluster-idempotency: not-supported
+      x-opencluster-idempotency: idempotency-key
       responses:
         '202':
           $ref: '#/components/responses/PostmortemGenerationAccepted'
@@ -1579,11 +1708,33 @@ paths:
       x-opencluster-idempotency: not-supported
       responses:
         '200':
-          $ref: '#/components/responses/Postmortem'
+          description: Postmortem review recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - status
+                  - revision
+                  - reviewedAt
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - reviewed
+                  revision:
+                    type: integer
+                    minimum: 1
+                  reviewedAt:
+                    $ref: '#/components/schemas/Timestamp'
+                  reviewedByUserId:
+                    $ref: '#/components/schemas/UUID'
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: reviewPostmortem
       summary: Review postmortem
+      description: Mark the draft as reviewed and record who signed off. This does not publish the report.
       tags:
         - Postmortems
   /webhooks/v1/integrations/{integration}/alert-events:
@@ -1650,7 +1801,29 @@ paths:
                   description: JSON-encoded Slack interaction payload.
       responses:
         '200':
-          description: Slack challenge or acknowledgement. Modal submissions may include validation feedback.
+          description: Slack challenge, event status, or form errors. A successful interaction can have an empty body.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/WebhookStatus'
+                  - type: object
+                    required:
+                      - challenge
+                    properties:
+                      challenge:
+                        type: string
+                  - type: object
+                    required:
+                      - response_action
+                      - errors
+                    properties:
+                      response_action:
+                        const: errors
+                      errors:
+                        type: object
+                        additionalProperties:
+                          type: string
         '202':
           $ref: '#/components/responses/WebhookAccepted'
         '400':
@@ -1686,7 +1859,7 @@ components:
       name: cursor
       in: query
       required: false
-      description: Opaque resume position returned in the preceding page's next field.
+      description: Copy the next value from the preceding page without changing it.
       schema:
         type: string
         minLength: 1
@@ -1788,14 +1961,9 @@ components:
       name: type
       in: query
       required: false
+      description: Use a key from GET /api/v1/integration-types. An unsupported key is rejected.
       schema:
         type: string
-        enum:
-          - alertmanager
-          - generic_webhook
-          - github
-          - kubernetes
-          - slack
     RelayFilter:
       name: relay
       in: query
@@ -1870,6 +2038,7 @@ components:
       name: code
       in: query
       required: true
+      description: Authorization code supplied by the provider.
       schema:
         type: string
         minLength: 1
@@ -1878,6 +2047,7 @@ components:
       name: state
       in: query
       required: true
+      description: Security value returned by the provider to validate authorization.
       schema:
         type: string
         minLength: 32
@@ -1898,9 +2068,11 @@ components:
       name: type
       in: path
       required: true
+      description: Key from the integration types catalog.
       schema:
         type: string
         pattern: ^[a-z][a-z0-9_]{0,63}$
+        example: prometheus
     RelayRegistrationID:
       name: registration
       in: path
@@ -2096,12 +2268,6 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/InvestigationList'
-    Investigation:
-      description: Investigation.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Investigation'
     InvestigationDetail:
       description: Investigation with durable Tool Runs.
       content:
@@ -2109,7 +2275,7 @@ components:
           schema:
             $ref: '#/components/schemas/InvestigationDetail'
     ToolRunObservation:
-      description: One protected prepared observation, with its Tool Run metadata and current Integration name/type.
+      description: Retained Tool result with its source and execution details.
       content:
         application/json:
           schema:
@@ -2133,11 +2299,21 @@ components:
           schema:
             $ref: '#/components/schemas/Conversation'
     ConversationMessageAccepted:
-      description: Message and Chat execution accepted.
+      description: Message accepted. Follow the execution stream for the reply.
+      headers:
+        Location:
+          schema:
+            type: string
+          description: Path to the Chat execution.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/MessageAccepted'
+          example:
+            sequence: 1
+            executionId: 22222222-2222-4222-8222-222222222222
+            status: queued
+            eventsUrl: /api/v1/conversations/11111111-1111-4111-8111-111111111111/executions/22222222-2222-4222-8222-222222222222/events
     ExecutionSnapshot:
       description: Current execution state.
       content:
@@ -2156,11 +2332,22 @@ components:
         text/event-stream:
           schema:
             type: string
-          example: |+
-            event: snapshot
-            data: {"investigationId":"22222222-2222-4222-8222-222222222222","status":"running","tools":[]}
+          examples:
+            investigation:
+              value: |+
+                event: snapshot
+                data: {"investigationId":"22222222-2222-4222-8222-222222222222","status":"running","tools":[]}
 
-            : keep-alive
+                : keep-alive
+
+            chat:
+              summary: Chat stream with format=delta
+              value: |+
+                event: snapshot
+                data: {"executionId":"22222222-2222-4222-8222-222222222222","status":"running","draftText":"The CPU","tools":[]}
+
+                event: text-delta
+                data: {"executionId":"22222222-2222-4222-8222-222222222222","text":" spikes"}
 
     Postmortem:
       description: Postmortem.
@@ -3588,6 +3775,32 @@ components:
             minimum: 1
           readOnly: true
           description: Historical assigned Message sequences retained from reports that exceeded the input budget.
+    InvestigationAccepted:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - executionId
+        - status
+        - eventsUrl
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        executionId:
+          $ref: '#/components/schemas/UUID'
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - concluded
+            - failed
+            - cancelled
+        eventsUrl:
+          type: string
+          description: Path to the Investigation event stream.
+        conversationId:
+          $ref: '#/components/schemas/UUID'
     Investigation:
       type: object
       additionalProperties: false
@@ -3621,12 +3834,6 @@ components:
           maxLength: 1024
         conversationId:
           $ref: '#/components/schemas/UUID'
-        executionId:
-          $ref: '#/components/schemas/UUID'
-          description: Included on admission.
-        eventsUrl:
-          type: string
-          description: Investigation event stream path. Included on admission.
         incidentId:
           $ref: '#/components/schemas/UUID'
         windowFrom:
@@ -3652,15 +3859,21 @@ components:
           items:
             $ref: '#/components/schemas/Finding'
         hypotheses:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/Hypothesis'
         actions:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/ActionProposal'
         limitations:
-          type: array
+          oneOf:
+            - type: array
+            - type: 'null'
           items:
             $ref: '#/components/schemas/Limitation'
         evidenceUnavailable:
@@ -3811,7 +4024,7 @@ components:
           type: boolean
         modelClipped:
           type: boolean
-          description: Content or arguments were omitted to fit the model/prepared-observation budget; separate from source incompleteness.
+          description: True if OpenCluster shortened the result or arguments before sending them to the model.
         windowApplied:
           oneOf:
             - type: boolean
@@ -3890,7 +4103,7 @@ components:
           type: boolean
         modelClipped:
           type: boolean
-          description: Content or arguments were omitted to fit the model/prepared-observation budget; separate from source incompleteness.
+          description: True if OpenCluster shortened the result or arguments before sending them to the model.
         windowApplied:
           oneOf:
             - type: boolean
@@ -3931,18 +4144,120 @@ components:
             - type: string
             - type: 'null'
           maxLength: 65536
-          description: Exact bounded prepared Tool-result text, at most 65536 UTF-8 bytes including headers and arguments. Null means unavailable; an empty string means retained empty text.
+          description: Retained Tool result after redaction and size limiting, up to 64 KiB. Null means unavailable; an empty string means retained empty text.
     InvestigationDetail:
-      allOf:
-        - $ref: '#/components/schemas/Investigation'
-        - type: object
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - subject
+        - windowFrom
+        - windowUntil
+        - impact
+        - findings
+        - hypotheses
+        - actions
+        - limitations
+        - usage
+        - createdAt
+        - runs
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - concluded
+            - failed
+            - cancelled
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        conversationId:
+          $ref: '#/components/schemas/UUID'
+        incidentId:
+          $ref: '#/components/schemas/UUID'
+        windowFrom:
+          $ref: '#/components/schemas/Timestamp'
+        windowUntil:
+          $ref: '#/components/schemas/Timestamp'
+        conclusionStatus:
+          type: string
+          enum:
+            - verified_cause
+            - supported_explanation
+            - inconclusive
+            - answer_only
+          description: Assessment outcome. Historical unassessed reports can omit it. verified_cause and answer_only are historical values.
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        impact:
+          $ref: '#/components/schemas/Impact'
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+        hypotheses:
+          oneOf:
+            - type: array
+            - type: 'null'
+          items:
+            $ref: '#/components/schemas/Hypothesis'
+        actions:
+          oneOf:
+            - type: array
+            - type: 'null'
+          items:
+            $ref: '#/components/schemas/ActionProposal'
+        limitations:
+          oneOf:
+            - type: array
+            - type: 'null'
+          items:
+            $ref: '#/components/schemas/Limitation'
+        evidenceUnavailable:
+          type: boolean
+          readOnly: true
+          description: Present with value true on detail responses when a cited Tool Run is no longer available.
+        stoppedBy:
+          type: string
+          enum:
+            - tool_runs
+            - reasoner_turns
+            - wall_clock
+            - context
+        error:
+          type: string
+          maxLength: 4096
+        usage:
+          type: object
+          additionalProperties: false
           required:
-            - runs
+            - inputTokens
+            - outputTokens
           properties:
-            runs:
-              type: array
-              items:
-                $ref: '#/components/schemas/ToolRun'
+            inputTokens:
+              type: integer
+              format: int64
+              minimum: 0
+            outputTokens:
+              type: integer
+              format: int64
+              minimum: 0
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        concludedAt:
+          $ref: '#/components/schemas/Timestamp'
+        runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolRun'
     ExecutionSnapshot:
       type: object
       additionalProperties: false
@@ -3968,7 +4283,7 @@ components:
           description: An expired execution available for another claim appears as queued.
         draftText:
           type: string
-          description: Current provisional Chat text. Replace it on each snapshot.
+          description: Text generated so far. Replace the displayed provisional text on each snapshot.
         steeringRevision:
           type: integer
           format: int64
@@ -4217,16 +4532,19 @@ components:
       properties:
         clientMessageId:
           $ref: '#/components/schemas/UUID'
+          description: Generate a new UUID for each message. Reuse it only when retrying the same message.
         text:
           type: string
+          description: Your question or instruction. Omit or leave empty when sending files alone.
         attachmentIds:
           type: array
           uniqueItems: true
           items:
             $ref: '#/components/schemas/UUID'
+          description: IDs returned by the attachment upload operation.
         windowFrom:
           $ref: '#/components/schemas/Timestamp'
-          description: Inclusive start, before windowUntil. Normalized to UTC microseconds.
+          description: Start of the time range, inclusive. Must be before windowUntil. OpenCluster normalizes it to UTC microseconds.
         windowUntil:
           $ref: '#/components/schemas/Timestamp'
           description: Exclusive end, no later than acceptance time. Omit both bounds for the default window.
@@ -4359,13 +4677,15 @@ components:
       type: object
       additionalProperties: false
       required:
-        - message
+        - sequence
         - executionId
         - status
         - eventsUrl
       properties:
-        message:
-          $ref: '#/components/schemas/ConversationMessage'
+        sequence:
+          type: integer
+          format: int64
+          minimum: 1
         executionId:
           $ref: '#/components/schemas/UUID'
         status:
@@ -4379,7 +4699,7 @@ components:
             - cancelled
         eventsUrl:
           type: string
-          description: Path to the Chat execution snapshot stream.
+          description: Path to the reply's event stream.
     PostmortemGeneration:
       type: object
       additionalProperties: false
@@ -4617,52 +4937,72 @@ components:
         reviewedByUserId:
           $ref: '#/components/schemas/UUID'
     PostmortemCorrections:
-      allOf:
-        - $ref: '#/components/schemas/PostmortemHumanInput'
-        - type: object
-          minProperties: 1
-          properties:
-            title:
-              type: string
-              minLength: 1
-              maxLength: 1024
-            executiveSummary:
-              type: string
-              minLength: 1
-              maxLength: 32768
-            detection:
-              type: string
-              minLength: 1
-              maxLength: 32768
-            timeline:
-              type: array
-              items:
-                allOf:
-                  - $ref: '#/components/schemas/TimelineEntry'
-                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
-            rootCauses:
-              type: array
-              items:
-                allOf:
-                  - $ref: '#/components/schemas/CitedStatement'
-                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
-            contributingFactors:
-              type: array
-              items:
-                allOf:
-                  - $ref: '#/components/schemas/CitedStatement'
-                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
-            actionItems:
-              type: array
-              items:
-                allOf:
-                  - $ref: '#/components/schemas/ActionItem'
-                  - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
-            openQuestions:
-              type: array
-              items:
-                type: string
-                maxLength: 8192
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        impact:
+          type: string
+          maxLength: 32768
+        resolution:
+          type: string
+          maxLength: 32768
+        whatWentWell:
+          type: array
+          items:
+            type: string
+            maxLength: 8192
+        whatWentWrong:
+          type: array
+          items:
+            type: string
+            maxLength: 8192
+        detectionGaps:
+          type: array
+          items:
+            type: string
+            maxLength: 8192
+        title:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        executiveSummary:
+          type: string
+          minLength: 1
+          maxLength: 32768
+        detection:
+          type: string
+          minLength: 1
+          maxLength: 32768
+        timeline:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/TimelineEntry'
+              - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
+        rootCauses:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CitedStatement'
+              - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
+        contributingFactors:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CitedStatement'
+              - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
+        actionItems:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/ActionItem'
+              - $ref: '#/components/schemas/PostmortemCorrectionEvidence'
+        openQuestions:
+          type: array
+          items:
+            type: string
+            maxLength: 8192
     PostmortemCorrectionEvidence:
       type: object
       properties:

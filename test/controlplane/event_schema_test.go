@@ -178,7 +178,7 @@ func TestLiveToolCompletionMatchesSerializedSchema(t *testing.T) {
 	}
 	status, body := plane.call(t, http.MethodPost,
 		plane.base(surfaceOrg)+"/investigations/"+turn+"/cancel", nil)
-	if status != http.StatusOK {
+	if status != http.StatusNoContent {
 		t.Fatalf("cancel = %d: %s", status, body)
 	}
 }
@@ -215,7 +215,7 @@ func TestCancelledEventMatchesSerializedSchema(t *testing.T) {
 	plane, _ := agentPlane(t, &blockingModel{})
 	_, turn := plane.openConversation(t, "cancel schema", "investigate checkout")
 	status, body := plane.call(t, http.MethodPost, plane.base(surfaceOrg)+"/investigations/"+turn+"/cancel", nil)
-	if status != http.StatusOK {
+	if status != http.StatusNoContent {
 		t.Fatalf("cancel = %d: %s", status, body)
 	}
 	status, body = plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+turn+"/events", nil)

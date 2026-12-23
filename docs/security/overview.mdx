@@ -5,167 +5,71 @@ description: "Understand identity, Organization isolation, data handling, read-o
 
 OpenCluster checks your identity and Organization role before granting access to data or operations.
 
-Report vulnerabilities through the process in `SECURITY.md`. Do not open a public issue
-containing sensitive details.
+Report vulnerabilities through [SECURITY.md](https://github.com/open-cluster/oc-control-plane/blob/main/SECURITY.md). Do not open a public issue containing sensitive details.
 
 ## Authentication and authorization
 
-Initial local signup creates the first Organization and its Admin account. Follow the
-private initialization instructions for [Docker Compose](/self-hosting/docker-compose)
-or [Helm](/self-hosting/helm). Signup requires
-the configured same Origin even before a cookie exists. The Origin check protects browser
-requests, but does not establish deployment ownership.
+### Accounts and sessions
 
-API requests use the browser session cookie. Unsafe requests require the configured
-same-origin `Origin`. Cross-origin and `Origin: null` requests are rejected.
+OpenCluster uses browser sessions for API access. Write requests must use the configured same-origin `Origin` header. Cross-origin requests and `Origin: null` are rejected.
 
-Browser sessions expire after 12 hours without renewal or seven days after sign-in, whichever comes first.
-Foreground activity can renew a session when your frontend supports [session refresh](/api-reference/sessions/refresh-the-current-session). Idle tabs and background requests do not renew it.
+Sessions expire after 12 hours without renewal or seven days after sign-in, whichever comes first. Foreground activity can [refresh the session](/api-reference/sessions/refresh-the-current-session) when supported by the frontend. Idle tabs and background requests do not renew it.
 
-Roles grant fixed Permissions inside an Organization. Missing authentication returns
-`401`, insufficient Permission returns `403`, and inaccessible Organizations and unknown
-tenant records are indistinguishable.
+Each User belongs to at most one Organization and has the Admin, Editor, or Viewer role. Roles take effect on the next request. Removing a member revokes access without deleting identity history. Requests without authentication return `401`; insufficient permissions return `403`. Unknown and inaccessible tenant records are indistinguishable.
 
-A User has at most one current Organization Membership. The Organization has a
-name, while a User has a display name shown to other operators. An Admin can
-create local Users and assign them `admin`, `editor`, or `viewer` roles.
-Local User creation requires the Admin to supply an initial password. It does
-not send an invitation or let the recipient choose a password through an
-invitation link. Provide initial credentials securely and ask the User to
-change their password after signing in.
+Admins can create local accounts with initial passwords. OpenCluster does not send email invitations. Share credentials securely and ask the recipient to change their password. Choose a unique password or passphrase of 12–64 characters.
 
-Use a unique password or passphrase of 12–64 characters when creating or changing
-a password. Password managers are supported. Sign in with your existing password.
+Users can [change their own password](/api-reference/authentication/change-local-password). This signs them out of all sessions. Admins cannot change another User's password through the membership API. OIDC users manage credentials through their identity provider. OIDC issuers using RSA signing keys must use keys of 4096 bits or fewer.
 
-A User changes their own local password with `PUT /api/v1/auth/local/password`,
-sending `currentPassword` and `newPassword`. Success revokes all their
-sessions and requires sign-in again. An Admin cannot replace another User's
-password through the Membership API. OIDC Users manage credentials through
-their identity provider.
+Sign out to end the current browser session. If sign-out fails, retry.
 
-OIDC issuers using RSA signing keys must use keys of 4096 bits or fewer.
+### Initialize privately
 
-Deployment operators can recover an existing enabled local account using its User UUID:
+**Keep the deployment private until the first Admin account exists.** Anyone who reaches an empty deployment can claim it. Signup requires the configured Origin even before a session exists, but that does not prove ownership.
+
+Follow the private initialization steps for [Docker Compose](/self-hosting/docker-compose) or [Helm](/self-hosting/helm). Compose binds the API to host loopback; use a patched Docker Engine 28.0.0 or newer with standard bridge networking and no remote direct routing or public proxy forwarding during setup. Trust local host processes and containers on that network.
+
+Helm uses a ClusterIP Service by default, which is not isolation from other Pods. Apply network restrictions and initialize through an authorized loopback-bound port-forward before enabling public ingress. Initial signup is available only while both Organization and User records are absent. If the database is reset or replaced, restore or initialize it privately again.
+
+### Recover a local account
+
+Deployment operators can reset an existing enabled local account's password using its User UUID:
 
 ```sh
 controlplane recover-local-password --user USER_UUID < /run/secrets/recovery-password
 ```
 
-Run this with the deployment's existing configuration and database access. Supply the new
-password only through redirected or piped stdin. Terminal input and password arguments are
-refused. One trailing line ending is accepted. Recovery changes the password, deletes all
-the User's sessions and records the action atomically. Unknown and OIDC-only accounts are
-refused. Recovery does not create Users or reactivate bootstrap.
-
-Tokenless signup is available whenever both Organization and User records are absent.
-The first caller who reaches an empty deployment can create the Admin. Protect the entire
-backend from untrusted network access until that Admin exists. An Origin header, Host
-header, forwarded address, or localhost-looking request is not proof of ownership.
-
-Compose publishes the API on host loopback. Use a patched Docker Engine 28.0.0 or newer with standard
-bridge networking and no remote direct routing or public proxy forwarding during setup.
-Trust local host processes and containers on that Docker network. Helm uses a ClusterIP
-Service by default, which is **not** isolation from other Pods. Apply appropriate network
-restrictions and perform first signup through a trusted connection, such as an authorized
-loopback-bound port-forward, before enabling public ingress. An accidentally reset or
-replaced database reopens signup and must also be initialized privately.
-
-Initial signup is unavailable while Organization or User records exist.
-Concurrent signup is serialized in PostgreSQL.
-
-Sessions belong to the User and store no Organization or Role. Each request resolves the
-User's one current Membership, so Role changes take effect immediately and Membership
-removal prevents authentication without deleting identity history.
-
-Logout deletes the current authorized session and clears the browser cookie. If a
-membership has been removed, the now-unusable cookie can still be cleared and the
-orphaned session expires through normal cleanup.
-An absent or expired cookie can be cleared again. Logout still requires the configured
-Origin. When session revocation fails, logout returns an error and leaves the valid cookie
-intact so the user can retry.
+Run the command with the existing deployment configuration and database access. Supply the password through redirected or piped stdin, not as an argument or interactive input. Recovery revokes all sessions and records the action. It does not create accounts, reopen signup, or reset OIDC credentials.
 
 ## Trust boundaries
 
-The browser and product ingress share one origin. PostgreSQL holds durable product truth.
-Customer Relays initiate outbound, pinned sessions. The control plane never receives
-cluster credentials. Integration and model providers remain external trust boundaries,
-and their returned content is always untrusted input.
+The control plane enforces Organization isolation and permissions before reading data or offering Tools. Kubernetes reads must also satisfy the Relay's allowed capabilities, namespace restrictions, and Kubernetes RBAC. Cluster credentials stay in your environment.
 
-Changing an Organization identifier does not change the User's identity: the server
-rejects a value that does not match the current Membership before a Tool is offered or a record is read. A Kubernetes read can
-cross the Relay boundary only when the registered capability and namespace allow-list
-both permit it.
+Integration and model providers are external trust boundaries. Treat their returned data as untrusted. Read-only access reduces the risk of changes, but source data may still be sensitive or misleading.
 
-Read-only Tools reduce change risk but do not make source data harmless or complete.
-
-Prometheus, Loki and Tempo requests go directly from OpenCluster to the configured
-endpoint. Use approved HTTPS destinations and restrict deployment egress. These
-Integrations verify TLS certificates and reject redirects. The deployment does not
-enforce a destination allowlist. Admins and Editors can change endpoint settings.
-An edit that omits a credential retains it, so review the destination before
-changing configuration. Enforce tenant access, query limits and retention at the source.
+Prometheus, Loki, and Tempo connect directly to the configured endpoints. TLS certificates are verified and redirects are rejected. OpenCluster does not enforce a destination allowlist; restrict deployment egress to approved HTTPS destinations. Admins and Editors can change endpoint settings. Review the destination carefully because omitting a credential in an update can retain it. Enforce source-side permissions, query limits, and retention.
 
 ## Data handling
 
-OpenCluster stores normalized Alert Events, Incidents, Messages, Investigation events,
-Tool Runs, cited Findings, audit records, and draft Postmortems in PostgreSQL. Tool
-Runs retain bounded observations prepared for the model, capped at 64 KiB each. Editors
-and Admins can retrieve one observation on demand. Viewers retain summary and metadata
-access. Ordinary detail requests and activity events omit observation bodies.
-Conversations retain user-visible Messages separately from the native AgentScope
-checkpoint used for model context and follow-up replies. Checkpoints and backups
-must be protected as sensitive operational data. The public product API does not
-expose model chain-of-thought.
+PostgreSQL stores alerts, conversations, investigation results, audit records, and postmortems. Editors and Admins can inspect a retained Tool observation of up to 64 KiB; Viewers can see summaries and metadata. OpenCluster does not expose private model reasoning through the product API.
 
-An Investigation can perform live authorized reads, including bounded Kubernetes
-container logs through Relay and Slack channel or thread messages. A configured Slack App
-can also send originating-thread replies. These reads and replies remain constrained by
-the Integration's verified permissions and the current Organization.
+OpenCluster removes known credential values and sensitive argument fields before retaining observations. This does not detect every secret in logs or other source excerpts. Treat evidence and conversation history as sensitive.
 
-Retention and backup policy are deployment responsibilities in OSS. Protect backups as
-production data and verify retention changes against legal and operational requirements.
-Observations follow their Investigation's existing retention practices and have no
-independent expiry. Known credential-shaped argument fields and opened credential
-reflections are removed before new observation persistence. This does not detect every
-secret: retained source excerpts can still contain sensitive operational data.
-
-A retained observation is limited to 64 KiB, including its headers and arguments. Content prepared for the model has a separate 16 KiB budget. Retained observations may therefore contain more source content than the model received. Protect observation access and backups accordingly.
+In OSS deployments, retention and backups are your responsibility. Tool observations have no independent expiry. Chat attachments are stored in PostgreSQL by default; with optional S3-compatible storage, protect and back up the private bucket as well. See [Chat attachments](/self-hosting/configuration#chat-attachments).
 
 ## Secrets and Relay
 
-Secrets accept a direct environment value or an optional `_FILE` path, never both. Startup errors omit secret values and paths. Restart after changing configuration or secret files.
-Inbound webhook credentials are stored as digests. Presentable Integration credentials
-are sealed and never returned after creation. One-time values must be stored immediately.
-Audit details remove credential-shaped keys.
+Where supported, supply a secret through an environment variable or its `_FILE` path, not both. Restart OpenCluster after changing it. Store one-time credentials securely when they are issued. Saved Integration credentials are not returned by the API after creation.
 
-The Relay initiates its connection from the customer boundary, validates configured SPKI
-pins, and executes only closed protocol capabilities. Kubernetes credentials remain with
-the Relay and never enter the control plane. Read-only capabilities still require
-least-privilege Kubernetes RBAC, network controls, credential rotation, and encryption-key
-custody.
+The Relay connects outbound and checks the server against your configured certificate pins. Kubernetes credentials stay with the Relay. Limit its access with Kubernetes RBAC and network policy.
 
-Keep an independent backup of the encryption key. PostgreSQL still retains product records
-if the key is lost, but the control plane refuses to start until it can open stored
-Integration credentials with the original key.
+Back up the encryption key separately from PostgreSQL. OpenCluster needs the original key to open stored Integration credentials at startup.
 
-## Model-provider boundary
+## What the model provider receives
 
-OpenCluster can send an operator's Chat question or Investigation task, authorized
-Incident context, available read Tool definitions, and relevant bounded Tool results
-to the configured model provider. A Conversation may retain previously collected
-context through its AgentScope checkpoint. Integration credentials are resolved by
-the backend and are not included in Tool definitions.
+The configured model provider receives your question or Investigation task, relevant Conversation or Incident context, Tool definitions, and evidence from authorized sources. This can include log excerpts, Slack messages, and Chat attachments. Integration credentials are not included in Tool definitions; source data may still contain sensitive information.
 
-For Investigations, a separate structured request produces the Conclusion.
-OpenCluster validates the report contract and cited Tool Run provenance before
-committing it. Citation validation does not prove that the model's causal explanation
-is correct. Deployment owners must review model-provider retention, training,
-regional processing, contractual terms, and which operational data may leave
-their environment.
-
-Deployment owners remain responsible for HTTPS, identity-provider policy, provider terms,
-retention, backups, and secret custody. Use [Configuration](/self-hosting/configuration)
-to apply the shipped controls.
+Before connecting sensitive sources, check the provider's retention, training, and data residency terms. When reviewing a Finding, open its citations to check whether the evidence supports the explanation. See [Configuration](/self-hosting/configuration) for model and deployment settings.
 
 ## Manage Integrations
 

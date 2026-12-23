@@ -54,7 +54,9 @@ func (h Handlers) cancelExecution(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	writer.Header().Set("Cache-Control", "no-store")
-	writeJSON(writer, http.StatusOK, snapshot)
+	writeJSON(writer, http.StatusOK, struct {
+		Status execution.Status `json:"status"`
+	}{Status: snapshot.Status})
 }
 
 func (h Handlers) executionAddress(writer http.ResponseWriter, request *http.Request) (authz.Principal, uuid.UUID, uuid.UUID, uuid.UUID, bool) {
@@ -120,5 +122,8 @@ func (h Handlers) steerExecution(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	writer.Header().Set("Cache-Control", "no-store")
-	writeJSON(writer, http.StatusAccepted, messageViewOf(message))
+	writeJSON(writer, http.StatusAccepted, struct {
+		Sequence       int64  `json:"sequence"`
+		SteeringStatus string `json:"steeringStatus"`
+	}{Sequence: message.Sequence, SteeringStatus: message.SteeringStatus})
 }

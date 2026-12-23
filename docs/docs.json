@@ -119,6 +119,7 @@
     ]
   },
   "redirects": [
+    { "source": "/api-reference/conversations/stage-one-private-attachment", "destination": "/api-reference/conversations/upload-attachment" },
     { "source": "/api-reference/authentication/sign-in-with-local-authentication", "destination": "/api-reference/authentication/sign-in" },
     { "source": "/api-reference/overview", "destination": "/api-reference/authentication/sign-in" },
     { "source": "/api-reference/workflows", "destination": "/integrations/overview" },

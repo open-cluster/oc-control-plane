@@ -144,7 +144,7 @@ func TestPolicyManagesOnlyAuditRetention(t *testing.T) {
 		body any
 		want int
 	}{
-		{map[string]any{"auditRetentionDays": 365}, http.StatusOK},
+		{map[string]any{"auditRetentionDays": 365}, http.StatusNoContent},
 		{map[string]any{"auditRetentionDays": 366}, http.StatusBadRequest},
 		{map[string]any{"auditRetentionDays": -1}, http.StatusBadRequest},
 		{map[string]any{}, http.StatusBadRequest},
@@ -158,7 +158,7 @@ func TestPolicyManagesOnlyAuditRetention(t *testing.T) {
 	for _, days := range []int{365, 0} {
 		if days == 0 {
 			disabled := plane.call(t, http.MethodPut, url, map[string]int{"auditRetentionDays": 0}, asSession(token))
-			if disabled.status != http.StatusOK {
+			if disabled.status != http.StatusNoContent || disabled.body != "" {
 				t.Fatalf("disabling pruning = %d: %s", disabled.status, disabled.body)
 			}
 		}
@@ -227,7 +227,7 @@ func TestMembershipIsTheOrganizationUserRelation(t *testing.T) {
 	changed := plane.call(t, http.MethodPatch,
 		"http://"+plane.api+"/api/v1/members/"+member.UserID,
 		map[string]any{"role": "editor"}, asSession(admin))
-	if changed.status != http.StatusOK || !strings.Contains(changed.body, `"role":"editor"`) {
+	if changed.status != http.StatusNoContent || changed.body != "" {
 		t.Fatalf("changing membership = %d: %s", changed.status, changed.body)
 	}
 	if who := readSession(t, plane, memberSession); who.Organization.Role != "editor" {

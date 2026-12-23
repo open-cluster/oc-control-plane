@@ -176,7 +176,17 @@ func (h Handlers) review(writer http.ResponseWriter, request *http.Request) {
 		h.fail(writer, request, err)
 		return
 	}
-	writeJSON(writer, http.StatusOK, found)
+	writeJSON(writer, http.StatusOK, struct {
+		Status           Status     `json:"status"`
+		Revision         int        `json:"revision"`
+		ReviewedAt       time.Time  `json:"reviewedAt"`
+		ReviewedByUserID *uuid.UUID `json:"reviewedByUserId,omitempty"`
+	}{
+		Status:           found.Status,
+		Revision:         found.Revision,
+		ReviewedAt:       found.ReviewedAt,
+		ReviewedByUserID: found.ReviewedByUserID,
+	})
 }
 
 func (h Handlers) addressed(

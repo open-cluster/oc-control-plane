@@ -92,6 +92,15 @@ func TestPostmortemGenerationRequiresModelButSavedDraftRemainsEditable(t *testin
 	if status != http.StatusOK {
 		t.Fatalf("review answered %d: %s", status, body)
 	}
+	var receipt map[string]json.RawMessage
+	decodeInto(t, body, &receipt)
+	if len(receipt) != 4 || receipt["executiveSummary"] != nil {
+		t.Fatalf("review returned report content: %s", body)
+	}
+	status, body = plane.call(t, http.MethodGet, base, nil)
+	if status != http.StatusOK {
+		t.Fatalf("read reviewed report = %d: %s", status, body)
+	}
 	if err := json.Unmarshal([]byte(body), &draft); err != nil {
 		t.Fatal(err)
 	}
@@ -407,6 +416,10 @@ func TestNativePostmortemDraftUsesAuthorizedSnapshot(t *testing.T) {
 	if status, body = plane.call(t, http.MethodPost, url+"/review", nil); status != http.StatusOK {
 		t.Fatalf("review = %d: %s", status, body)
 	}
+	status, body = plane.call(t, http.MethodGet, url, nil)
+	if status != http.StatusOK {
+		t.Fatalf("read reviewed report = %d: %s", status, body)
+	}
 	var reviewed postmortem.Postmortem
 	decodeInto(t, body, &reviewed)
 	agent.results <- report("A stale generation completed after review.", successfulRead, 1)
@@ -546,5 +559,15 @@ func awaitPostmortemGeneration(t *testing.T, plane *integrationPlane, path, admi
 			t.Fatalf("operation did not reach %s: %s", want, body)
 		}
 		time.Sleep(40 * time.Millisecond)
+	}
+}
+
+func TestPostmortemCorrectionSchema(t *testing.T) {
+	schema := serializedSchema(t, "PostmortemCorrections")
+	if err := schema.Validate(map[string]any{"title": "Checkout outage"}); err != nil {
+		t.Fatal(err)
+	}
+	if schema.Validate(map[string]any{"unexpected": "value"}) == nil {
+		t.Fatal("correction schema accepted an unknown field")
 	}
 }

@@ -18,8 +18,6 @@ type investigationView struct {
 	Subject             string             `json:"subject"`
 	IncidentID          string             `json:"incidentId,omitempty"`
 	ConversationID      string             `json:"conversationId,omitempty"`
-	ExecutionID         string             `json:"executionId,omitempty"`
-	EventsURL           string             `json:"eventsUrl,omitempty"`
 	WindowFrom          string             `json:"windowFrom"`
 	WindowUntil         string             `json:"windowUntil"`
 	ConclusionStatus    ConclusionStatus   `json:"conclusionStatus,omitempty"`

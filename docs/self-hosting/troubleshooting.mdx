@@ -41,12 +41,6 @@ deliveries while retained history remains available.
 
 ## Data recovery boundary
 
-PostgreSQL is the durable source of truth. The deployment encryption key is also required
-to recover sealed Integration credentials. Protect database backups as production data
-and keep the encryption key under separate custody.
+Back up PostgreSQL and keep the original encryption key separately. The key is required to recover saved Integration credentials. If you use S3-compatible attachment storage, back up the private bucket and preserve its configuration.
 
-Restore a consistent PostgreSQL backup and its original encryption key into an
-isolated deployment running the same OpenCluster version. Verify readiness,
-sign-in, Organization access, Integration credentials, and a cited Investigation
-before restoring production traffic. Validate this recovery procedure for your
-deployment before relying on it.
+Restore the database, key, and any external attachment storage in an isolated deployment running the same OpenCluster version. Check readiness, sign-in, Organization access, Integration credentials, saved attachments, and a cited Investigation before restoring production traffic. Test this recovery procedure for your deployment.

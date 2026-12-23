@@ -47,25 +47,38 @@ func TestWebConversationExposesTrustedSourceAndUserAttribution(t *testing.T) {
 	if status != http.StatusAccepted {
 		t.Fatalf("admitting Message = %d: %s", status, body)
 	}
-	var accepted struct {
-		Message     map[string]json.RawMessage `json:"message"`
-		ExecutionID string                     `json:"executionId"`
+	schema := serializedSchema(t, "MessageAccepted")
+	readAck := func(body string) map[string]any {
+		t.Helper()
+		var ack map[string]any
+		decodeInto(t, body, &ack)
+		if err := schema.Validate(ack); err != nil {
+			t.Fatal(err)
+		}
+		if want := "/api/v1/conversations/" + id + "/executions/" + ack["executionId"].(string) + "/events"; ack["eventsUrl"] != want {
+			t.Fatalf("eventsUrl = %v, want %s", ack["eventsUrl"], want)
+		}
+		return ack
 	}
-	decodeInto(t, body, &accepted)
-	if _, err := uuid.Parse(accepted.ExecutionID); err != nil {
-		t.Fatal(err)
-	}
-	message := accepted.Message
+	accepted := readAck(body)
 	status, retry := plane.call(t, http.MethodPost, path, submission)
-	var repeated = accepted
-	decodeInto(t, retry, &repeated)
-	if status != http.StatusAccepted || repeated.ExecutionID != accepted.ExecutionID {
+	repeated := readAck(retry)
+	if status != http.StatusAccepted || repeated["executionId"] != accepted["executionId"] || repeated["sequence"] != accepted["sequence"] {
 		t.Fatalf("Message retry = %d: %s", status, retry)
 	}
 	submission["text"] = "different question"
 	if status, body := plane.call(t, http.MethodPost, path, submission); status != http.StatusConflict {
 		t.Fatalf("Message conflict = %d: %s", status, body)
 	}
+	status, body = plane.call(t, http.MethodGet, path, nil)
+	var history struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	decodeInto(t, body, &history)
+	if status != http.StatusOK || len(history.Items) == 0 {
+		t.Fatalf("reading Message history = %d: %s", status, body)
+	}
+	message := history.Items[0]
 	if string(message["role"]) != `"user"` {
 		t.Errorf("role = %s, want user", message["role"])
 	}
