@@ -77,9 +77,9 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 		if len(input.Interrupted) > 0 {
 			currentTokens := chatModel.CountTokens([]*message.Msg{current}, nil)
 			for _, previous := range input.Interrupted {
-				marker := "The reply to the preceding Message ended with status " + string(previous.Status) + "."
+				marker := "The reply to previous msg ended with status " + string(previous.Status)
 				if previous.UnappliedSteering {
-					marker = "The preceding steering Message belonged to an earlier completed turn and was not applied to that reply."
+					marker = "The previous steering Message belonged to an earlier completed turn and was not applied to that reply."
 				}
 				history := []*message.Msg{
 					chatMessage(previous.Text, previous.Attachments),
