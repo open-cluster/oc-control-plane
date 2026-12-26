@@ -17,6 +17,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
 
 	ocagent "github.com/open-cluster/oc-control-plane/internal/agent"
@@ -624,14 +625,32 @@ func writeOpenRouterFrame(w http.ResponseWriter, choices string) {
 }
 
 func TestOpenRouterNativeCompaction(t *testing.T) {
-	var summaries atomic.Int32
+	var summaries, rounds atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
+			Stream   bool
 			Messages json.RawMessage
 			Tools    json.RawMessage
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
+			return
+		}
+		if request.Stream {
+			if rounds.Add(1) == 1 {
+				w.Header().Set("Content-Type", "text/event-stream")
+				writeOpenRouterFrame(w, `[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"read","type":"function","function":{"name":"read_logs","arguments":"{}"}}]}}]`)
+				writeOpenRouterFrame(w, `[{"index":0,"finish_reason":"tool_calls","delta":{}}]`)
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			if !bytes.Contains(request.Messages, []byte("slow read")) || !bytes.Contains(request.Messages, []byte("checkout-latency")) || !bytes.Contains(request.Messages, []byte("decisive tail")) {
+				t.Error("continuation lost the native summary or retained Tool result")
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeOpenRouterFrame(w, `[{"index":0,"delta":{"content":"Checking logs"}}]`)
+			writeOpenRouterFrame(w, `[{"index":0,"finish_reason":"stop","delta":{}}]`)
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 			return
 		}
 		if !bytes.Contains(request.Messages, []byte("checkout-latency")) || !bytes.Contains(request.Tools, []byte("generate_structured_output")) {
@@ -642,7 +661,17 @@ func TestOpenRouterNativeCompaction(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"id":"summary","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"summary-tool","type":"function","function":{"name":"generate_structured_output","arguments":"{\"task_overview\":\"checkout-latency\",\"current_state\":\"observed\",\"important_discoveries\":\"slow read\",\"next_steps\":\"inspect logs\",\"context_to_preserve\":\"UTC\"}"}}]}}]}`)
 	}))
 	defer provider.Close()
+	logs := tool.NewFunctionTool("read_logs", "Read the incident logs", json.RawMessage(`{"type":"object"}`), func(context.Context, map[string]any) (any, error) {
+		run := investigation.ToolRun{
+			Outcome: investigation.RunSucceeded,
+			Content: strings.Repeat("event-detail ", 4050) + "decisive tail",
+		}
+		investigation.PrepareToolObservation(&run)
+		return tool.NewTextResponse(*run.ObservationText), nil
+	})
+	logs.ReadOnly = true
 	runtime, err := ocagent.NewAgent(ocagent.Config{
+		Toolkit:         tool.NewToolkit(logs),
 		Name:            "chat",
 		SessionID:       "test",
 		Model:           fixtureModel(t, "openrouter", provider.URL),
@@ -654,16 +683,18 @@ func TestOpenRouterNativeCompaction(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := runtime.Observe(ctx, []*message.Msg{
-		message.UserMsg("operator", "checkout-latency "+strings.Repeat("slow read ", 3000)),
-		message.UserMsg("operator", "inspect logs"),
-	}); err != nil {
+	events, err := runtime.ReplyStream(ctx, "checkout-latency")
+	if err != nil {
 		t.Fatal(err)
 	}
-	before := runtime.ThreadView()
-	compacted, err := runtime.Compact(ctx)
+	var end event.ReplyEndEvent
+	for item := range events {
+		if e, ok := item.(event.ReplyEndEvent); ok {
+			end = e
+		}
+	}
 	after := runtime.ThreadView()
-	if err != nil || !compacted || summaries.Load() != 1 || after.InputTokens >= before.InputTokens {
-		t.Fatalf("native compaction changed estimated input from %d to %d with %d summary calls: %v", before.InputTokens, after.InputTokens, summaries.Load(), err)
+	if end.FinishedReason != types.ReplyCompleted || summaries.Load() != 1 || after.InputTokens >= after.Window || rounds.Load() != 2 {
+		t.Fatalf("compaction ended with %d tokens, %d summaries, %d model rounds and outcome %v", after.InputTokens, summaries.Load(), rounds.Load(), end.FinishedReason)
 	}
 }

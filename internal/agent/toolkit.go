@@ -86,7 +86,14 @@ func (profile *ExecutionProfile) UseIntegrationTools(
 		window = model.ResolveContextSize(profile.Model, 0)
 	}
 	if window > 0 {
-		profile.Context.ToolResultLimit = min(profile.Context.ToolResultLimit, window)
+		// AgentScope can retain an entire recent call/result pair through
+		// compaction. Leave room for instructions, schemas and the summary.
+		// Match the native compression trigger when no override was supplied.
+		trigger := profile.Context.TriggerRatio
+		if trigger <= 0 || trigger > 0.9 {
+			trigger = 0.8
+		}
+		profile.Context.ToolResultLimit = min(profile.Context.ToolResultLimit, int(float64(window)*trigger))
 	}
 	limit := profile.Context.ToolResultLimit
 	for _, name := range slices.Sorted(maps.Keys(operations)) {
