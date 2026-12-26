@@ -268,3 +268,22 @@ func TestAuthenticationUsesTheConfiguredCredential(t *testing.T) {
 		})
 	}
 }
+
+func TestLogResultsPreserveRecordsUnderAggregateBound(t *testing.T) {
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		values := make([]string, 100)
+		for i := range values {
+			values[i] = fmt.Sprintf(`["%d","%s-%d"]`, 1700000000000000000+i, strings.Repeat("a", 3100), i)
+		}
+		_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"app":"api"},"values":[%s]}]}}`, strings.Join(values, ","))
+	}))
+	defer source.Close()
+	result, err := loki.Definition().Tools[0].Run(t.Context(), queryRequest(source.URL, map[string]any{"query": `{app="api"}`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(result.Content)
+	if !result.Truncated || len(raw) > 256<<10 || !strings.Contains(string(raw), `-99"`) || !strings.Contains(string(raw), `-0"`) {
+		t.Fatalf("lost boundary records, bytes=%d", len(raw))
+	}
+}

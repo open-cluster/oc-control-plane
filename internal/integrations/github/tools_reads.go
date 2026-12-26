@@ -2,7 +2,9 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
@@ -20,10 +22,21 @@ const (
 )
 
 func renderChangedFiles(files []ChangedFile) ([]ChangedFile, bool) {
-	if len(files) > maxFilesRendered {
-		return files[:maxFilesRendered], true
+	truncated := len(files) > maxFilesRendered
+	files = slices.Clone(files[:min(len(files), maxFilesRendered)])
+	// Keep file identities even if the patch alone exceeds the result budget.
+	remaining := 256 << 10
+	for i := range files {
+		patch, _ := json.Marshal(files[i].Patch)
+		if len(patch) > remaining && files[i].Patch != "" {
+			files[i].Patch = ""
+			files[i].PatchOmitted = true
+			truncated = true
+			continue
+		}
+		remaining -= len(patch)
 	}
-	return files, false
+	return files, truncated
 }
 
 func readCommitTool(app *App, client *Client) integrations.Tool {

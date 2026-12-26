@@ -122,13 +122,25 @@ func queryTool() integrations.Tool {
 				limited,
 			}
 			encoded, err := json.Marshal(content)
-			if err != nil || len(encoded) > maxResultBytes {
-				return integrations.ToolResult{}, errors.New("loki result exceeds safe output bounds; narrow the query")
+			if err != nil {
+				return integrations.ToolResult{}, err
 			}
 			for _, secret := range secrets {
 				quoted, _ := json.Marshal(secret)
 				if bytes.Contains(encoded, quoted[1:len(quoted)-1]) {
 					return integrations.ToolResult{}, errors.New("loki result could expose its credential; response withheld")
+				}
+			}
+			if len(encoded) > maxResultBytes {
+				limited = true
+				outcome = "incomplete"
+				content.Incomplete, content.Outcome = true, outcome
+				content.Entries = []entry{}
+				base, _ := json.Marshal(content)
+				remaining := maxResultBytes - len(base)
+				content.Entries = fitEntries(entries, remaining)
+				if len(content.Entries) == 0 {
+					return integrations.ToolResult{}, integrations.ErrResultTooLarge
 				}
 			}
 			return integrations.ToolResult{
@@ -137,7 +149,7 @@ func queryTool() integrations.Tool {
 				WindowFrom:  from,
 				WindowUntil: until,
 				Summary: fmt.Sprintf("Loki %s: %d log excerpts, %s to %s (exclusive end), direction=%s",
-					outcome, len(entries), from.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano), direction),
+					outcome, len(content.Entries), from.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano), direction),
 				Sources: []string{"loki:" + request.Integration.ID.String() + ":logs"},
 			}, nil
 		},
@@ -176,4 +188,33 @@ func queryWindow(request integrations.ToolRequest, arguments integrations.Argume
 		return time.Time{}, time.Time{}, false, errors.New("loki timestamps must fit Unix nanoseconds")
 	}
 	return from.UTC(), until.UTC(), limited, nil
+}
+
+// Keep the last record when possible and use the rest for complete earlier records.
+func fitEntries(entries []entry, remaining int) []entry {
+	if len(entries) == 0 {
+		return nil
+	}
+	last := entries[len(entries)-1]
+	encoded, _ := json.Marshal(last)
+	keepLast := len(encoded) <= remaining
+	if keepLast {
+		remaining -= len(encoded)
+	}
+	var kept []entry
+	for _, item := range entries[:len(entries)-1] {
+		record, _ := json.Marshal(item)
+		size := len(record)
+		if len(kept) > 0 || keepLast {
+			size++
+		}
+		if size <= remaining {
+			kept = append(kept, item)
+			remaining -= size
+		}
+	}
+	if keepLast {
+		kept = append(kept, last)
+	}
+	return kept
 }

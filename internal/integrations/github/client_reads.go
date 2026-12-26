@@ -16,11 +16,12 @@ const maxLargeResponseBytes = 16 << 20
 const commitFilePageLimit = 300
 
 type ChangedFile struct {
-	Path      string `json:"path"`
-	Status    string `json:"status"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-	Patch     string `json:"patch,omitempty"`
+	Path         string `json:"path"`
+	Status       string `json:"status"`
+	Additions    int    `json:"additions"`
+	Deletions    int    `json:"deletions"`
+	Patch        string `json:"patch,omitempty"`
+	PatchOmitted bool   `json:"patchOmitted,omitempty"`
 }
 
 type CommitDetail struct {

@@ -295,7 +295,7 @@ func fitObservationRecords(content json.RawMessage, budget int) json.RawMessage 
 			size++
 		}
 		if size > remaining {
-			break
+			continue
 		}
 		kept = append(kept, record)
 		remaining -= size
