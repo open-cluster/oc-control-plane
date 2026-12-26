@@ -77,10 +77,10 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 ) error {
 	ctx, revoke := context.WithCancelCause(processCtx)
 	monitored := make(chan struct{})
-	go func() {
+	go func(claim storage.AgentExecution) {
 		defer close(monitored)
-		renewExecution(ctx, db, org, execution, revoke)
-	}()
+		renewExecution(ctx, db, org, claim, revoke)
+	}(execution)
 	defer func() {
 		revoke(nil)
 		<-monitored
