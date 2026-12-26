@@ -5,6 +5,8 @@ SELECT conversation_id, investigation_id FROM agent_execution
 -- name: EndAgentLease :exec
 UPDATE agent_execution SET status = sqlc.arg(status)::text, lease_token = NULL, lease_expires_at = NULL,
        terminal_reason = sqlc.arg(terminal_reason)::text,
+       chat_input_tokens = CASE WHEN conversation_id IS NOT NULL THEN sqlc.arg(input_tokens)::bigint END,
+       chat_output_tokens = CASE WHEN conversation_id IS NOT NULL THEN sqlc.arg(output_tokens)::bigint END,
        reply_message_sequence = nullif(sqlc.arg(reply_sequence)::bigint, 0),
        pending_input = CASE
            WHEN sqlc.arg(status)::text = 'cancelled' OR (sqlc.arg(status)::text = 'failed' AND NOT coalesce(pending_input ? 'answerDigest', false)) THEN NULL
@@ -126,6 +128,10 @@ ORDER BY created_at, execution_id LIMIT 1;
 UPDATE agent_execution AS e
 SET status = 'running',
     retry_at = NULL,
+    allowance_seconds = coalesce(e.allowance_seconds, CASE WHEN e.investigation_id IS NULL
+        THEN sqlc.arg(chat_seconds)::integer ELSE sqlc.arg(investigation_seconds)::integer END),
+    max_iterations = coalesce(e.max_iterations, CASE WHEN e.investigation_id IS NULL
+        THEN sqlc.arg(chat_iterations)::integer ELSE sqlc.arg(investigation_iterations)::integer END),
     lease_token = sqlc.arg(lease_token)::uuid,
     lease_expires_at = clock_timestamp() + sqlc.arg(lease_duration)::text::interval,
     started_at = coalesce(e.started_at, clock_timestamp())
@@ -140,7 +146,8 @@ WHERE e.org_id = sqlc.arg(org_id) AND e.execution_id = sqlc.arg(execution_id)
 RETURNING e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
-       e.pending_input, e.attachment_failures, EXISTS (
+       e.pending_input, e.attachment_failures, e.allowance_seconds::integer AS budget_seconds,
+       e.max_iterations::integer AS iterations, EXISTS (
     SELECT 1 FROM conversation c
     WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'
 ) AS slack_chat;

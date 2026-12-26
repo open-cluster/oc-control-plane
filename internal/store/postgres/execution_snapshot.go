@@ -51,6 +51,7 @@ func readChatExecutionSnapshot(ctx context.Context, queries *dbgen.Queries, view
 		Status:           execution.Status(row.Status),
 		LeaseToken:       row.LiveLeaseToken,
 		Reason:           row.TerminalReason,
+		Usage:            execution.Usage{InputTokens: row.InputTokens, OutputTokens: row.OutputTokens},
 		SteeringRevision: row.SteeringRevision,
 	}
 	err = readExecutionSnapshotReply(&snapshot, row.MessageSequence, row.MessageText, row.PendingInput, false)
@@ -78,6 +79,8 @@ func (p *Database) InvestigationExecutionSnapshot(ctx context.Context, org, id u
 		ExecutionID:     uuid.UUID(row.ExecutionID.Bytes),
 		ConversationID:  row.ConversationID,
 		InvestigationID: row.InvestigationID,
+		Reason:          row.TerminalReason,
+		Usage:           execution.Usage{InputTokens: row.InputTokens, OutputTokens: row.OutputTokens},
 		Status:          execution.Status(row.Status),
 	}
 	err = json.Unmarshal(row.Tools, &snapshot.Tools)

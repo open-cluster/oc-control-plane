@@ -131,6 +131,15 @@ func finishChatReply(ctx context.Context, db *storage.Database, org uuid.UUID, e
 	checkpoint *agent.AgentState, usage investigation.Usage, modelSecret string,
 ) error {
 	reply, changed := sanitizeAnswer(checkpoint, modelSecret)
+	if limitedReply(checkpoint) {
+		execution.TerminalReason = "iteration_limit"
+		if strings.TrimSpace(reply) != "" {
+			reply = "Iteration limit reached. Partial results follow.\n\n" + reply
+			index, start := terminalReply(checkpoint)
+			checkpoint.Context[index] = replaceFinalReply(checkpoint.Context[index], start, reply)
+			changed = true
+		}
+	}
 	if strings.TrimSpace(reply) == "" {
 		return failAgentExecution(ctx, db, org, execution, usage)
 	}

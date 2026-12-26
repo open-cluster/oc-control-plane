@@ -206,6 +206,9 @@ func TestFailedEventMatchesSerializedSchema(t *testing.T) {
 	if events[len(events)-1]["status"] != "failed" {
 		t.Fatal("no failed ending validated")
 	}
+	if reason := events[len(events)-1]["reason"]; reason != "model_error" {
+		t.Fatalf("expected a safe provider failure, got %v", reason)
+	}
 	if sdkLogs.String() != "" {
 		t.Fatal("AgentScope bypassed the structured process log on model failure")
 	}

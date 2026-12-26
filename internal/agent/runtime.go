@@ -24,6 +24,7 @@ type Config struct {
 	Context         agent.ContextConfig
 	Permissions     *permission.Context
 	ToolConcurrency int
+	MaxIterations   int
 	Hooks           []loop.Hook
 	boundaryInput   agent.BoundaryInput
 }
@@ -69,6 +70,9 @@ func NewAgent(config Config, checkpoint *agent.AgentState) (*agent.UnifiedAgent,
 		agent.WithToolConcurrencyLimit(config.ToolConcurrency),
 		agent.WithLoopHooks(config.Hooks...),
 		agent.WithBoundaryInput(config.boundaryInput),
+	}
+	if config.MaxIterations > 0 {
+		options = append(options, agent.WithReactConfig(agent.ReactConfig{MaxIters: config.MaxIterations}))
 	}
 	if config.Toolkit != nil {
 		options = append(options, agent.WithToolkit(config.Toolkit))

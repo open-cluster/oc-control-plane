@@ -147,7 +147,7 @@ func replyText(snapshot execution.Snapshot) string {
 			return snapshot.Message.Text
 		}
 	case execution.Failed:
-		return "OpenCluster could not complete this reply."
+		return execution.FailureMessage(snapshot.Reason)
 	case execution.Cancelled:
 		return "This reply was cancelled."
 	case execution.NeedsInput:

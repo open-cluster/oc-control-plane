@@ -123,10 +123,14 @@ const claimEligibleAgentExecution = `-- name: ClaimEligibleAgentExecution :one
 UPDATE agent_execution AS e
 SET status = 'running',
     retry_at = NULL,
-    lease_token = $1::uuid,
-    lease_expires_at = clock_timestamp() + $2::text::interval,
+    allowance_seconds = coalesce(e.allowance_seconds, CASE WHEN e.investigation_id IS NULL
+        THEN $1::integer ELSE $2::integer END),
+    max_iterations = coalesce(e.max_iterations, CASE WHEN e.investigation_id IS NULL
+        THEN $3::integer ELSE $4::integer END),
+    lease_token = $5::uuid,
+    lease_expires_at = clock_timestamp() + $6::text::interval,
     started_at = coalesce(e.started_at, clock_timestamp())
-WHERE e.org_id = $3 AND e.execution_id = $4
+WHERE e.org_id = $7 AND e.execution_id = $8
   AND (e.retry_at IS NULL OR e.retry_at <= clock_timestamp())
   AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
   AND NOT EXISTS (
@@ -137,17 +141,22 @@ WHERE e.org_id = $3 AND e.execution_id = $4
 RETURNING e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
-       e.pending_input, e.attachment_failures, EXISTS (
+       e.pending_input, e.attachment_failures, e.allowance_seconds::integer AS budget_seconds,
+       e.max_iterations::integer AS iterations, EXISTS (
     SELECT 1 FROM conversation c
     WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'
 ) AS slack_chat
 `
 
 type ClaimEligibleAgentExecutionParams struct {
-	LeaseToken    uuid.UUID
-	LeaseDuration string
-	OrgID         uuid.UUID
-	ExecutionID   uuid.UUID
+	ChatSeconds             int32
+	InvestigationSeconds    int32
+	ChatIterations          int32
+	InvestigationIterations int32
+	LeaseToken              uuid.UUID
+	LeaseDuration           string
+	OrgID                   uuid.UUID
+	ExecutionID             uuid.UUID
 }
 
 type ClaimEligibleAgentExecutionRow struct {
@@ -162,11 +171,17 @@ type ClaimEligibleAgentExecutionRow struct {
 	ReplyMessageSequence int64
 	PendingInput         []byte
 	AttachmentFailures   int32
+	BudgetSeconds        int32
+	Iterations           int32
 	SlackChat            bool
 }
 
 func (q *Queries) ClaimEligibleAgentExecution(ctx context.Context, arg ClaimEligibleAgentExecutionParams) (ClaimEligibleAgentExecutionRow, error) {
 	row := q.db.QueryRow(ctx, claimEligibleAgentExecution,
+		arg.ChatSeconds,
+		arg.InvestigationSeconds,
+		arg.ChatIterations,
+		arg.InvestigationIterations,
 		arg.LeaseToken,
 		arg.LeaseDuration,
 		arg.OrgID,
@@ -185,6 +200,8 @@ func (q *Queries) ClaimEligibleAgentExecution(ctx context.Context, arg ClaimElig
 		&i.ReplyMessageSequence,
 		&i.PendingInput,
 		&i.AttachmentFailures,
+		&i.BudgetSeconds,
+		&i.Iterations,
 		&i.SlackChat,
 	)
 	return i, err
@@ -206,17 +223,21 @@ func (q *Queries) CountQueuedConversationExecutions(ctx context.Context, orgID u
 const endAgentLease = `-- name: EndAgentLease :exec
 UPDATE agent_execution SET status = $1::text, lease_token = NULL, lease_expires_at = NULL,
        terminal_reason = $2::text,
-       reply_message_sequence = nullif($3::bigint, 0),
+       chat_input_tokens = CASE WHEN conversation_id IS NOT NULL THEN $3::bigint END,
+       chat_output_tokens = CASE WHEN conversation_id IS NOT NULL THEN $4::bigint END,
+       reply_message_sequence = nullif($5::bigint, 0),
        pending_input = CASE
            WHEN $1::text = 'cancelled' OR ($1::text = 'failed' AND NOT coalesce(pending_input ? 'answerDigest', false)) THEN NULL
            WHEN $1::text IN ('failed', 'completed') THEN pending_input - ARRAY['answer', 'questions', 'replyId', 'toolCallId', 'iteration', 'parkedMicros']
            ELSE pending_input END
- WHERE org_id = $4 AND execution_id = $5
+ WHERE org_id = $6 AND execution_id = $7
 `
 
 type EndAgentLeaseParams struct {
 	Status         string
 	TerminalReason string
+	InputTokens    int64
+	OutputTokens   int64
 	ReplySequence  int64
 	OrgID          uuid.UUID
 	ExecutionID    uuid.UUID
@@ -226,6 +247,8 @@ func (q *Queries) EndAgentLease(ctx context.Context, arg EndAgentLeaseParams) er
 	_, err := q.db.Exec(ctx, endAgentLease,
 		arg.Status,
 		arg.TerminalReason,
+		arg.InputTokens,
+		arg.OutputTokens,
 		arg.ReplySequence,
 		arg.OrgID,
 		arg.ExecutionID,

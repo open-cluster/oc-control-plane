@@ -40,7 +40,10 @@ type AgentExecution struct {
 	LeaseExpiresAt       *time.Time
 	StartedAt            *time.Time
 	AttachmentFailures   int32
+	Allowance            time.Duration
+	MaxIterations        int
 	TerminalReason       string
+	usage                investigation.Usage
 	acceptedMessage      conversation.Message
 	pendingInput         *agentInput
 }
@@ -342,10 +345,14 @@ func (p *Database) claimEligibleAgentExecution(
 ) (AgentExecution, error) {
 	queries := p.queries.WithTx(tx)
 	row, err := queries.ClaimEligibleAgentExecution(ctx, dbgen.ClaimEligibleAgentExecutionParams{
-		OrgID:         organization,
-		ExecutionID:   id,
-		LeaseToken:    uuid.New(),
-		LeaseDuration: leaseFor.String(),
+		ChatSeconds:             int32(executionstate.ChatAllowance / time.Second),
+		InvestigationSeconds:    int32(executionstate.InvestigationAllowance / time.Second),
+		ChatIterations:          executionstate.ChatIterations,
+		InvestigationIterations: executionstate.InvestigationIterations,
+		OrgID:                   organization,
+		ExecutionID:             id,
+		LeaseToken:              uuid.New(),
+		LeaseDuration:           leaseFor.String(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentExecution{}, ErrAgentExecutionUnavailable
@@ -362,6 +369,8 @@ func (p *Database) claimEligibleAgentExecution(
 		Status:               executionstate.Status(row.Status),
 		LeaseToken:           row.LeaseToken.Bytes,
 		AttachmentFailures:   row.AttachmentFailures,
+		Allowance:            time.Duration(row.BudgetSeconds) * time.Second,
+		MaxIterations:        int(row.Iterations),
 	}, row.LeaseExpiresAt, row.StartedAt, row.PendingInput)
 	if err != nil {
 		return AgentExecution{}, err
@@ -395,6 +404,8 @@ func endAgentLease(
 		Status:         string(status),
 		ReplySequence:  replySequence,
 		TerminalReason: execution.TerminalReason,
+		InputTokens:    execution.usage.InputTokens,
+		OutputTokens:   execution.usage.OutputTokens,
 	}); err != nil {
 		return err
 	}
@@ -564,6 +575,7 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 					return err
 				}
 			}
+			execution.usage = usage
 			return endAgentLease(ctx, queries, org, execution, status, sequence)
 		})
 	})
@@ -591,7 +603,7 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 	status executionstate.Status, conclusion *investigation.Conclusion, usage investigation.Usage,
 ) error {
 	queries := p.queries.WithTx(tx)
-	reason := "agent reply failed"
+	reason := executionstate.FailureMessage(execution.TerminalReason)
 	result := []byte("{}")
 	if status == executionstate.Completed {
 		if conclusion == nil {

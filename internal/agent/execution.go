@@ -28,8 +28,8 @@ const (
 	executionLease       = 30 * time.Second
 	executionHeartbeat   = 3 * time.Second
 	executionPoll        = 500 * time.Millisecond
-	executionBudget      = 30 * time.Minute
 	completedReplyMarker = "opencluster.completed_reply"
+	limitedReplyMarker   = "opencluster.iteration_limit"
 	checkpointModel      = "opencluster.model"
 )
 
@@ -104,11 +104,15 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	var recoveredUsage investigation.Usage
 	if recovering {
 		recovery := checkpoint.ReplyRecovery
-		if recovery == nil || recovery.Version != 1 || recovery.ReplyID == "" || recovery.ReplyID != checkpoint.ReplyID {
+		if recovery == nil || recovery.Version != 1 || recovery.ReplyID == "" || recovery.ReplyID != checkpoint.ReplyID || recovery.NextIteration < 0 || recovery.NextIteration > execution.MaxIterations {
+			execution.TerminalReason = "invalid_checkpoint"
 			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 		}
 		if !recovery.Active {
-			if !completedReply(checkpoint) {
+			if limitedReply(checkpoint) {
+				execution.TerminalReason = "iteration_limit"
+			} else if !completedReply(checkpoint) {
+				execution.TerminalReason = "model_error"
 				return failAgentExecution(ctx, db, org, execution, checkpointUsage(checkpoint))
 			}
 			if execution.InvestigationID == uuid.Nil {
@@ -118,13 +122,14 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		recoveredUsage = checkpointUsage(checkpoint)
 	}
 
-	runCtx, stop := context.WithDeadline(ctx, execution.StartedAt.Add(executionBudget+execution.ParkedDuration()))
+	runCtx, stop := context.WithDeadline(ctx, execution.StartedAt.Add(execution.Allowance+execution.ParkedDuration()))
 	defer stop()
 	if runCtx.Err() != nil {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
+		execution.TerminalReason = "deadline_exceeded"
+		return failAgentExecution(ctx, db, org, execution, recoveredUsage)
 	}
 
 	if !recovering && execution.MessageSequence == 1 {
@@ -137,7 +142,8 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
+		execution.TerminalReason = failureReason(runCtx, err)
+		return failAgentExecution(ctx, db, org, execution, recoveredUsage)
 	}
 	modelIdentity := checkpointIdentity(profile.Model)
 	if checkpoint != nil {
@@ -147,6 +153,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 					logger.WarnContext(ctx, "agent checkpoint does not match the execution model",
 						slog.String("org_id", org.String()), slog.String("execution_id", execution.ID.String()))
 				}
+				execution.TerminalReason = "invalid_checkpoint"
 				return failAgentExecution(ctx, db, org, execution, recoveredUsage)
 			}
 			restored := *checkpoint
@@ -157,7 +164,8 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 			if errors.Is(err, attachment.ErrStorageUnavailable) || errors.Is(err, attachment.ErrUnavailable) {
 				return attachmentFailure(ctx, db, org, execution, recoveredUsage, err)
 			}
-			if errors.Is(err, storage.ErrAgentCheckpoint) {
+			if errors.Is(err, storage.ErrAgentCheckpoint) || runCtx.Err() != nil {
+				execution.TerminalReason = failureReason(runCtx, err)
 				return failAgentExecution(ctx, db, org, execution, recoveredUsage)
 			}
 			return err
@@ -167,12 +175,14 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		AgentStateSaver: saver,
 		modelSecret:     modelSecret,
 		modelIdentity:   modelIdentity,
+		maxIterations:   execution.MaxIterations,
 		done:            make(chan struct{}),
 	}
 	if logger != nil {
 		lifecycle.logger = logger.With(slog.String("org_id", org.String()), slog.String("execution_id", execution.ID.String()))
 	}
 	profile.SessionID = execution.SessionID()
+	profile.MaxIterations = execution.MaxIterations
 	profile.StateSaver = lifecycle
 	if execution.ConversationID != uuid.Nil {
 		var interrupt context.CancelCauseFunc
@@ -200,7 +210,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	if execution.ConversationID != uuid.Nil {
 		return reply.runChat(processCtx, ctx, runCtx, stop, profile)
 	}
-	return reply.runInvestigator(processCtx, ctx, runCtx, stop, profile.Input, checkpoint)
+	return reply.runInvestigator(processCtx, ctx, runCtx, profile.Input, checkpoint)
 }
 
 type claimedReply struct {
@@ -229,6 +239,10 @@ func (r claimedReply) runNativeReply(
 		err    error
 		usage  investigation.Usage
 	)
+	if runCtx.Err() != nil {
+		r.execution.TerminalReason = failureReason(runCtx, runCtx.Err())
+		return nil, r.recoveredUsage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, r.recoveredUsage)
+	}
 	if r.recovering {
 		if err := r.db.RenewAgentExecution(runCtx, r.org, r.execution, executionLease); err != nil {
 			return nil, usage, err
@@ -240,7 +254,8 @@ func (r claimedReply) runNativeReply(
 			return nil, usage, attachmentFailure(leaseCtx, r.db, r.org, r.execution, usage, inputErr)
 		}
 		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) ||
-			errors.Is(inputErr, errChatHistoryCompaction) {
+			errors.Is(inputErr, errChatHistoryCompaction) || runCtx.Err() != nil {
+			r.execution.TerminalReason = failureReason(runCtx, inputErr)
 			return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 		}
 		if inputErr != nil {
@@ -274,8 +289,9 @@ func (r claimedReply) runNativeReply(
 	if cause := context.Cause(runCtx); errors.Is(cause, attachment.ErrStorageUnavailable) || errors.Is(cause, attachment.ErrUnavailable) {
 		return nil, usage, attachmentFailure(leaseCtx, r.db, r.org, r.execution, usage, cause)
 	}
-	if outcome.unsupportedInput || errors.Is(runErr, context.DeadlineExceeded) ||
+	if outcome.unsupportedInput || errors.Is(runCtx.Err(), context.DeadlineExceeded) || errors.Is(runErr, context.DeadlineExceeded) ||
 		errors.Is(runErr, storage.ErrAgentCheckpoint) || errors.Is(runErr, authz.ErrNotAMember) {
+		r.execution.TerminalReason = failureReason(runCtx, runErr)
 		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 	}
 	if runErr != nil {
@@ -284,17 +300,27 @@ func (r claimedReply) runNativeReply(
 	checkpoint, writer, err := r.lifecycle.Restore(leaseCtx)
 	if err != nil {
 		if errors.Is(err, storage.ErrAgentCheckpoint) {
-			return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, investigation.Usage{})
+			r.execution.TerminalReason = "invalid_checkpoint"
+			return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 		}
 		return nil, usage, err
 	}
 	if writer != r.execution.ID || checkpoint.ReplyRecovery == nil || checkpoint.ReplyRecovery.Active {
 		return nil, usage, errors.New("agent stream closed before its terminal checkpoint")
 	}
+	if outcome.limited && limitedReply(checkpoint) {
+		return checkpoint, usage, nil
+	}
 	if !outcome.completed || !completedReply(checkpoint) {
+		r.execution.TerminalReason = "model_error"
 		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 	}
 	return checkpoint, usage, nil
+}
+
+func limitedReply(state *agent.AgentState) bool {
+	return state.ReplyRecovery != nil && !state.ReplyRecovery.Active &&
+		state.MiddlewareState[limitedReplyMarker] == state.ReplyID
 }
 
 func completedReply(state *agent.AgentState) bool {
@@ -323,6 +349,7 @@ func renewExecution(ctx context.Context, db *storage.Database, org uuid.UUID, ex
 
 type executionOutcome struct {
 	completed        bool
+	limited          bool
 	unsupportedInput bool
 	parked           bool
 	usage            investigation.Usage
@@ -357,6 +384,7 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, publishText 
 				}
 			case event.ReplyEndEvent:
 				outcome.completed = item.FinishedReason == types.ReplyCompleted && item.Error == nil
+				outcome.limited = item.FinishedReason == types.ReplyExceedMaxIters && item.Error == nil
 			case event.ModelCallStartEvent:
 				preview.start(item.GetEventID())
 			case event.TextBlockDeltaEvent:
@@ -379,16 +407,32 @@ func attachmentFailure(ctx context.Context, db *storage.Database, org uuid.UUID,
 	}
 	const maxAttempts = 3
 	delay := time.Second << execution.AttachmentFailures
-	if execution.AttachmentFailures < maxAttempts-1 && time.Now().Add(delay).Before(execution.StartedAt.Add(executionBudget+execution.ParkedDuration())) {
+	if execution.AttachmentFailures < maxAttempts-1 && time.Now().Add(delay).Before(execution.StartedAt.Add(execution.Allowance+execution.ParkedDuration())) {
 		return db.RetryAttachmentRead(ctx, org, execution, delay)
 	}
 	execution.TerminalReason = "attachment_storage_unavailable"
 	return failAgentExecution(ctx, db, org, execution, usage)
 }
 
+func failureReason(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, storage.ErrAgentCheckpoint):
+		return "invalid_checkpoint"
+	case errors.Is(err, authz.ErrNotAMember), errors.Is(err, storage.ErrAgentToolRunUnavailable), errors.Is(err, errChatHistoryCompaction):
+		return "input_unavailable"
+	default:
+		return "model_error"
+	}
+}
+
 func failAgentExecution(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
 	usage investigation.Usage,
 ) error {
+	if execution.TerminalReason == "" {
+		execution.TerminalReason = "model_error"
+	}
 	return db.FinishAgentExecution(ctx, org, execution, executionstate.Failed, "", nil, usage)
 }
 
@@ -399,6 +443,7 @@ type executionReply struct {
 	modelIdentity string
 	modelSecret   string
 	completed     atomic.Bool
+	maxIterations int
 	done          chan struct{}
 }
 
@@ -423,8 +468,12 @@ func (r *executionReply) SaveState(ctx context.Context, session string, state *a
 		return nil
 	}
 	// The native inactive flag also covers errors and forced budget summaries.
-	completed := state.ReplyRecovery != nil && !state.ReplyRecovery.Active && r.completed.Load()
-	if state.MiddlewareState == nil && (r.modelIdentity != "" || completed) {
+	terminal := state.ReplyRecovery != nil && !state.ReplyRecovery.Active
+	completed := terminal && r.completed.Load()
+	// AgentScope saves the terminal checkpoint before emitting ReplyEnd.
+	// A normal answer on the last allowed round still wins over exhaustion.
+	limited := terminal && !completed && r.maxIterations > 0 && state.ReplyRecovery.NextIteration == r.maxIterations
+	if state.MiddlewareState == nil && (r.modelIdentity != "" || completed || limited) {
 		state.MiddlewareState = make(map[string]any)
 	}
 	if r.modelIdentity == "" {
@@ -435,6 +484,9 @@ func (r *executionReply) SaveState(ctx context.Context, session string, state *a
 	if completed {
 		sanitizeAnswer(state, r.modelSecret)
 		state.MiddlewareState[completedReplyMarker] = state.ReplyID
+	} else if limited {
+		sanitizeAnswer(state, r.modelSecret)
+		state.MiddlewareState[limitedReplyMarker] = state.ReplyID
 	}
 	return r.AgentStateSaver.SaveState(ctx, session, state)
 }
