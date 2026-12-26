@@ -96,8 +96,8 @@ func TestChatExecutionSnapshotUsesLongCommittedMessage(t *testing.T) {
 		Items []struct{ ExecutionID, Text string }
 	}
 	decodeInto(t, body, &history)
-	if status != http.StatusOK || len(history.Items) != 2 || history.Items[0].ExecutionID != accepted.ExecutionID || history.Items[1].ExecutionID != "" || history.Items[1].Text != reply {
-		t.Fatalf("history did not link the user Message to its execution: %d %s", status, body)
+	if status != http.StatusOK || len(history.Items) != 2 || history.Items[0].ExecutionID != accepted.ExecutionID || history.Items[1].ExecutionID != accepted.ExecutionID || history.Items[1].Text != reply {
+		t.Fatalf("history did not link both Messages to their execution: %d", status)
 	}
 }
 
