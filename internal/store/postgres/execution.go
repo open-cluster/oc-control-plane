@@ -20,6 +20,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
 var (
@@ -39,6 +40,7 @@ type AgentExecution struct {
 	LeaseToken           uuid.UUID
 	LeaseExpiresAt       *time.Time
 	StartedAt            *time.Time
+	createdAt            time.Time
 	AttachmentFailures   int32
 	Allowance            time.Duration
 	MaxIterations        int
@@ -368,6 +370,7 @@ func (p *Database) claimEligibleAgentExecution(
 		ReplyMessageSequence: row.ReplyMessageSequence,
 		Status:               executionstate.Status(row.Status),
 		LeaseToken:           row.LeaseToken.Bytes,
+		createdAt:            row.CreatedAt,
 		AttachmentFailures:   row.AttachmentFailures,
 		Allowance:            time.Duration(row.BudgetSeconds) * time.Second,
 		MaxIterations:        int(row.Iterations),
@@ -526,7 +529,7 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		conversationID := execution.ConversationID
 		var err error
 		if conversationID != uuid.Nil {
@@ -581,6 +584,14 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			return endAgentLease(ctx, queries, org, execution, status, sequence)
 		})
 	})
+	if err == nil && execution.StartedAt != nil && !execution.createdAt.IsZero() {
+		kind := "chat"
+		if execution.InvestigationID != uuid.Nil {
+			kind = "investigation"
+		}
+		observability.ExecutionFinished(ctx, kind, string(status), execution.TerminalReason, execution.StartedAt.Sub(execution.createdAt), time.Since(*execution.StartedAt), execution.ParkedDuration(), usage.InputTokens, usage.OutputTokens)
+	}
+	return err
 }
 
 func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, text string) (int64, error) {

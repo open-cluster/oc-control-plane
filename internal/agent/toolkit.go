@@ -232,7 +232,9 @@ func runIntegrationTool(
 	)
 	logger.DebugContext(ctx, "Tool execution started")
 	toolContext, cancel := context.WithTimeout(ctx, integrationToolTimeout)
+	started := time.Now()
 	result, providerErr := declared.Run(toolContext, request)
+	elapsed := time.Since(started)
 	providerFailed := providerErr != nil || toolContext.Err() != nil
 	cancel()
 	outcome := "succeeded"
@@ -268,6 +270,7 @@ func runIntegrationTool(
 	if err := database.CompleteAgentToolRun(ctx, org, execution, run, access); err != nil {
 		return nil, errors.New("the Tool observation could not be recorded")
 	}
+	observability.ToolFinished(ctx, elapsed, outcome, run.Truncated, run.ModelClipped)
 	logger.DebugContext(ctx, "Tool execution finished", slog.String("outcome", outcome))
 	response := tool.NewTextResponse(text)
 	if providerFailed {

@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -141,7 +142,7 @@ WHERE e.org_id = $7 AND e.execution_id = $8
 RETURNING e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
-       e.pending_input, e.attachment_failures, e.allowance_seconds::integer AS budget_seconds,
+       e.pending_input, e.created_at, e.attachment_failures, e.allowance_seconds::integer AS budget_seconds,
        e.max_iterations::integer AS iterations, EXISTS (
     SELECT 1 FROM conversation c
     WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'
@@ -170,6 +171,7 @@ type ClaimEligibleAgentExecutionRow struct {
 	StartedAt            pgtype.Timestamptz
 	ReplyMessageSequence int64
 	PendingInput         []byte
+	CreatedAt            time.Time
 	AttachmentFailures   int32
 	BudgetSeconds        int32
 	Iterations           int32
@@ -199,6 +201,7 @@ func (q *Queries) ClaimEligibleAgentExecution(ctx context.Context, arg ClaimElig
 		&i.StartedAt,
 		&i.ReplyMessageSequence,
 		&i.PendingInput,
+		&i.CreatedAt,
 		&i.AttachmentFailures,
 		&i.BudgetSeconds,
 		&i.Iterations,

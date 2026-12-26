@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
 type JobClaim struct {
@@ -44,6 +45,7 @@ func (p *Database) ClaimJobs(
 		if row.CapabilityVersion < 0 {
 			return nil, fmt.Errorf("reading claimed job: negative capability version %d", row.CapabilityVersion)
 		}
+		observability.RelayDispatch(ctx, time.Since(row.CreatedAt))
 		claimed = append(claimed, RelayJob{
 			ID:                row.JobID,
 			IntegrationID:     row.IntegrationID,

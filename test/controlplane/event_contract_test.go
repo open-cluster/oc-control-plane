@@ -85,6 +85,15 @@ func TestCompletedSnapshotKeepsToolRunProvenance(t *testing.T) {
 		t.Fatalf("native Investigation must expose only stable evidence references: %s", result)
 	}
 	runID := final.Runs[0].ID
+	status, metrics := plane.get(t, "/metrics")
+	for _, name := range []string{"oc_execution_duration_seconds_count", "oc_tool_duration_seconds_count", "pgxpool_"} {
+		if status != http.StatusOK || !strings.Contains(metrics, name) {
+			t.Errorf("missing %s on /metrics", name)
+		}
+	}
+	if strings.Contains(metrics, runID.String()) || strings.Contains(metrics, turn) || strings.Contains(metrics, "xoxb-good") || strings.Contains(metrics, "Operator testimony") {
+		t.Error("private data in metrics")
+	}
 	path := plane.base(surfaceOrg) + "/tool-runs/" + runID.String() + "/observation"
 	status, body := plane.call(t, http.MethodGet, path, nil)
 	var retained struct {

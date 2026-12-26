@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/open-cluster/oc-control-plane/internal/migration"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
@@ -45,6 +46,10 @@ func OpenDatabase(ctx context.Context, dsn string) (*Database, error) {
 		return nil, errors.New("storage: database could not be opened")
 	}
 	return &Database{pool: pool, queries: dbgen.New(pool)}, nil
+}
+
+func (p *Database) RecordPoolStats() error {
+	return otelpgx.RecordStats(p.pool, otelpgx.WithStatsAttributes(attribute.String("db.client.connection.pool.name", "control-plane")))
 }
 
 func requireOrganizationID(organization uuid.UUID) error {

@@ -16,6 +16,7 @@ import (
 	relayv1 "github.com/open-cluster/oc-relay/gen/go/opencluster/relay/v1"
 
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
+	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
 const (
@@ -90,6 +91,8 @@ func (s *SessionService) Connect(stream relayv1.RelaySessionService_ConnectServe
 		return session.ending(err)
 	}
 	session.logger.Info("relay session established")
+	endSession := observability.RelaySession(session.ctx)
+	defer endSession()
 	s.recordPresence(session)
 	go watchLiveness(session)
 	go s.watchPresence(session)
