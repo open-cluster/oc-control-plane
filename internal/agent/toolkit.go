@@ -240,6 +240,10 @@ func runIntegrationTool(
 		outcome = "failed"
 		run.Outcome = investigation.RunFailed
 		run.Error = "The Integration Tool did not complete"
+		if errors.Is(providerErr, integrations.ErrResultTooLarge) {
+			run.Error = integrations.ErrResultTooLarge.Error()
+			run.Truncated = true
+		}
 	} else {
 		run.Outcome = investigation.RunSucceeded
 		run.Summary, run.Sources, run.Content = result.Summary, result.Sources, result.Content

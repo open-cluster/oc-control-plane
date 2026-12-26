@@ -2,12 +2,15 @@ package integrations
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+var ErrResultTooLarge = errors.New("result exceeds safe output bounds; narrow the time window or scope and retry")
 
 type Tool struct {
 	Name                string
