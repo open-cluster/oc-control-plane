@@ -102,12 +102,15 @@ func (p *Database) DownloadAttachment(
 	if err != nil {
 		return attachment.File{}, nil, attachment.ErrStorageUnavailable
 	}
-	data, err := p.attachmentContent(ctx, org, id, row.StorageLocation, row.SizeBytes, row.Content)
+	data, err := p.attachmentContent(ctx, org, id, row.StorageLocation, row.SizeBytes, row.Content, false)
+	if err != nil {
+		return attachment.File{}, nil, attachment.ErrStorageUnavailable
+	}
 	return attachment.File{ID: id, Name: row.Filename, MediaType: row.MediaType, Size: row.SizeBytes}, data, err
 }
 
 func (p *Database) attachmentContent(
-	ctx context.Context, org, id uuid.UUID, location string, size int64, content []byte,
+	ctx context.Context, org, id uuid.UUID, location string, size int64, content []byte, executionRead bool,
 ) ([]byte, error) {
 	if location == "" {
 		return content, nil
@@ -117,7 +120,7 @@ func (p *Database) attachmentContent(
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	data, err := p.AttachmentStore.Get(readCtx, org, id, size)
+	data, err := p.AttachmentStore.Get(readCtx, org, id, size, executionRead)
 	if errors.Is(err, attachment.ErrUnavailable) {
 		return nil, err
 	}

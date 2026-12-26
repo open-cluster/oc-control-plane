@@ -77,9 +77,9 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 		if len(input.Interrupted) > 0 {
 			currentTokens := chatModel.CountTokens([]*message.Msg{current}, nil)
 			for _, previous := range input.Interrupted {
-				marker := "The reply to previous msg ended with status " + string(previous.Status)
+				marker := "The reply to previous msg ended with status " + string(previous.Status) + "."
 				if previous.AttachmentUnavailable {
-					marker += ". The attachments were unavailable. Do not infer their contents."
+					marker += " Some attachments were unavailable. Do not infer missing content."
 				}
 				if previous.UnappliedSteering {
 					marker = "The previous steering Message belonged to an earlier completed turn and was not applied to that reply."
@@ -107,12 +107,10 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 	}
 }
 
-func finishChatReply(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
-	checkpoint *agent.AgentState, usage investigation.Usage, modelSecret string,
-) error {
+func sanitizeAnswer(checkpoint *agent.AgentState, modelSecret string) (string, bool) {
 	index, start := terminalReply(checkpoint)
 	if index < 0 {
-		return failAgentExecution(ctx, db, org, execution, usage)
+		return "", false
 	}
 	nativeMessage := checkpoint.Context[index]
 	var text strings.Builder
@@ -123,12 +121,21 @@ func finishChatReply(ctx context.Context, db *storage.Database, org uuid.UUID, e
 	}
 	native := text.String()
 	reply := redactModelSecret(strings.ReplaceAll(native, "\x00", ""), modelSecretForms(modelSecret))
+	if reply != native {
+		checkpoint.Context[index] = replaceFinalReply(nativeMessage, start, reply)
+	}
+	return reply, reply != native
+}
+
+func finishChatReply(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
+	checkpoint *agent.AgentState, usage investigation.Usage, modelSecret string,
+) error {
+	reply, changed := sanitizeAnswer(checkpoint, modelSecret)
 	if strings.TrimSpace(reply) == "" {
 		return failAgentExecution(ctx, db, org, execution, usage)
 	}
 	var promoted []*agent.AgentState
-	if reply != native {
-		checkpoint.Context[index] = replaceFinalReply(nativeMessage, start, reply)
+	if changed {
 		promoted = append(promoted, checkpoint)
 	}
 	err := db.FinishAgentExecution(ctx, org, execution, executionstate.Completed, reply, nil, usage, promoted...)

@@ -152,6 +152,9 @@ func (s *AgentStateSaver) Restore(ctx context.Context) (*agent.AgentState, uuid.
 		return nil, uuid.Nil, err
 	}
 	if state != nil {
+		if _, _, err := checkpointAttachments(state); err != nil {
+			return nil, uuid.Nil, err
+		}
 		s.threadCursor.Store(state.ThreadCursor)
 	}
 	return state, writer, nil
@@ -225,6 +228,7 @@ const attachmentPrefix = "attachment/"
 
 func (p *Database) chatAttachmentBlocks(
 	ctx context.Context, org, chat uuid.UUID, sequences []int64, ids []uuid.UUID,
+	interrupted map[int64]*InterruptedChatInput,
 ) (map[int64][]message.ContentBlock, error) {
 	if len(sequences) == 0 && len(ids) == 0 {
 		return nil, nil
@@ -240,15 +244,19 @@ func (p *Database) chatAttachmentBlocks(
 	}
 	blocks := make(map[int64][]message.ContentBlock)
 	for _, row := range rows {
-		data, err := p.attachmentContent(ctx, org, row.AttachmentID, row.StorageLocation, row.SizeBytes, row.Content)
-		if err != nil {
-			return nil, err
-		}
-		if row.StorageLocation != "" {
-			file, err := attachment.New(row.Filename, data)
-			if err != nil || file.MediaType != row.MediaType {
-				return nil, attachment.ErrUnavailable
+		data, err := p.attachmentContent(ctx, org, row.AttachmentID, row.StorageLocation, row.SizeBytes, row.Content, true)
+		if err == nil && row.StorageLocation != "" {
+			file, validationErr := attachment.New(row.Filename, data)
+			if validationErr != nil || file.MediaType != row.MediaType {
+				err = attachment.ErrUnavailable
 			}
+		}
+		if err != nil {
+			if previous := interrupted[row.Sequence]; previous != nil && ctx.Err() == nil {
+				previous.AttachmentUnavailable = true
+				continue
+			}
+			return nil, err
 		}
 		id := attachmentPrefix + row.AttachmentID.String()
 		var block message.ContentBlock
@@ -271,7 +279,7 @@ func (p *Database) chatAttachmentBlocks(
 	return blocks, nil
 }
 
-func (s *AgentStateSaver) RestoreAttachments(ctx context.Context, state *agent.AgentState) error {
+func checkpointAttachments(state *agent.AgentState) ([]uuid.UUID, map[string]*message.ContentBlock, error) {
 	var ids []uuid.UUID
 	targets := make(map[string]*message.ContentBlock)
 	for _, msg := range state.Context {
@@ -284,17 +292,22 @@ func (s *AgentStateSaver) RestoreAttachments(ctx context.Context, state *agent.A
 				continue
 			}
 			id, err := uuid.Parse(raw)
-			if err != nil || targets[block.GetID()] != nil {
-				return ErrAgentCheckpoint
+			if err != nil || id == uuid.Nil || raw != id.String() || targets[block.GetID()] != nil {
+				return nil, nil, ErrAgentCheckpoint
 			}
 			ids = append(ids, id)
 			targets[block.GetID()] = &msg.Content[i]
 		}
 	}
-	if len(ids) == 0 {
-		return nil
+	return ids, targets, nil
+}
+
+func (s *AgentStateSaver) RestoreAttachments(ctx context.Context, state *agent.AgentState) error {
+	ids, targets, err := checkpointAttachments(state)
+	if err != nil || len(ids) == 0 {
+		return err
 	}
-	blocks, err := s.database.chatAttachmentBlocks(ctx, s.organization, s.execution.ConversationID, nil, ids)
+	blocks, err := s.database.chatAttachmentBlocks(ctx, s.organization, s.execution.ConversationID, nil, ids, nil)
 	if err != nil {
 		return err
 	}

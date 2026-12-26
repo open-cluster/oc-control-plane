@@ -73,13 +73,15 @@ func (s *Store) Put(ctx context.Context, org, id uuid.UUID, data []byte) error {
 	return err
 }
 
-func (s *Store) Get(ctx context.Context, org, id uuid.UUID, size int64) ([]byte, error) {
+func (s *Store) Get(ctx context.Context, org, id uuid.UUID, size int64, executionRead bool) ([]byte, error) {
 	result, err := s.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: &s.bucket,
 		Key:    objectKey(org, id),
 	}, func(options *s3.Options) {
 		// The durable execution owns the retry schedule for input reads.
-		options.RetryMaxAttempts = 1
+		if executionRead {
+			options.RetryMaxAttempts = 1
+		}
 	})
 	if err != nil {
 		var response interface{ HTTPStatusCode() int }

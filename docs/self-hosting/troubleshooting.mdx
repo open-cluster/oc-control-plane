@@ -16,6 +16,8 @@ An Investigation ending `concluded` may still be inconclusive or require human i
 Review its `conclusionStatus`, limitations, and `stoppedBy` before sending a follow-up.
 Interrupted work can resume from its saved checkpoint. Check the current execution
 status before starting another Investigation.
+If a worker stops after a Tool Run finishes but before the agent saves its
+progress, recovery can repeat the read. Each attempt keeps its own Tool Run ID.
 
 Use `request_id` for HTTP logs and `trace_id` when tracing is configured. For Tool
 execution and agent warnings, including OpenRouter credential rejection, search

@@ -86,11 +86,14 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		<-monitored
 	}()
 	saver := db.AgentStateSaver(org, execution)
-	checkpoint, writer, err := saver.Restore(ctx)
+	restoreCtx, cancelRestore := context.WithTimeout(ctx, executionLease)
+	checkpoint, writer, err := saver.Restore(restoreCtx)
+	cancelRestore()
 	if err == nil {
 		err = saver.ValidateAskUserResume(checkpoint)
 	}
-	if errors.Is(err, storage.ErrAgentCheckpoint) || errors.Is(err, attachment.ErrUnavailable) {
+	if errors.Is(err, storage.ErrAgentCheckpoint) {
+		execution.TerminalReason = "invalid_checkpoint"
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
 	if err != nil {
@@ -162,6 +165,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	}
 	lifecycle := &executionReply{
 		AgentStateSaver: saver,
+		modelSecret:     modelSecret,
 		modelIdentity:   modelIdentity,
 		done:            make(chan struct{}),
 	}
@@ -393,6 +397,7 @@ type executionReply struct {
 	*storage.AgentStateSaver
 	logger        *slog.Logger
 	modelIdentity string
+	modelSecret   string
 	completed     atomic.Bool
 	done          chan struct{}
 }
@@ -428,6 +433,7 @@ func (r *executionReply) SaveState(ctx context.Context, session string, state *a
 		state.MiddlewareState[checkpointModel] = r.modelIdentity
 	}
 	if completed {
+		sanitizeAnswer(state, r.modelSecret)
 		state.MiddlewareState[completedReplyMarker] = state.ReplyID
 	}
 	return r.AgentStateSaver.SaveState(ctx, session, state)
