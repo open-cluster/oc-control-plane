@@ -15,6 +15,8 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
+var errReportReserve = errors.New("reporting time reached")
+
 func (r claimedReply) runInvestigator(
 	processCtx, leaseCtx, runCtx context.Context,
 	input func(context.Context) (string, error),
@@ -30,16 +32,18 @@ func (r claimedReply) runInvestigator(
 	}
 	// Reserve one bounded provider request for the structured Conclusion.
 	deadline, _ := runCtx.Deadline()
-	reasonCtx, cancel := context.WithDeadline(runCtx, deadline.Add(-modelRequestTimeout))
+	reasonCtx, cancel := context.WithDeadlineCause(runCtx, deadline.Add(-modelRequestTimeout), errReportReserve)
 	defer cancel()
 	terminal, usage, err := r.runNativeReply(processCtx, leaseCtx, reasonCtx, cancel, func(ctx context.Context) (*message.Msg, error) {
 		text, err := input(ctx)
 		return message.UserMsg("user", text), err
 	}, nil, nil)
-	if terminal == nil {
+	switch {
+	case errors.Is(err, errReportReserve):
+		r.execution.TerminalReason = "deadline_exceeded"
+	case terminal == nil:
 		return err
-	}
-	if limitedReply(terminal) {
+	case limitedReply(terminal):
 		r.execution.TerminalReason = "iteration_limit"
 	}
 	return finishInvestigation(runCtx, leaseCtx, r.db, r.org, r.execution, r.runtime, usage)
@@ -57,8 +61,15 @@ func finishInvestigation(runCtx, leaseCtx context.Context, db *storage.Database,
 		return err
 	}
 	instructions := ConclusionInstructions
-	if execution.TerminalReason == "iteration_limit" {
-		instructions += "\nThe iteration limit was reached. Report only an inconclusive result with verified evidence and no cause."
+	limitation := ""
+	switch execution.TerminalReason {
+	case "iteration_limit":
+		limitation = "The iteration limit was reached."
+	case "deadline_exceeded":
+		limitation = "The time available to collect evidence expired."
+	}
+	if limitation != "" {
+		instructions += "\n" + limitation + " Report only an inconclusive result with at least one evidence-backed observation and no cause."
 	}
 	instruction := message.UserMsg("operator", instructions)
 	if err := runtime.Observe(runCtx, []*message.Msg{instruction}); err != nil {
@@ -84,17 +95,19 @@ func finishInvestigation(runCtx, leaseCtx context.Context, db *storage.Database,
 		return failAgentExecution(leaseCtx, db, org, execution, usage)
 	}
 
-	if execution.TerminalReason == "iteration_limit" {
-		if conclusion.Status != investigation.Inconclusive {
+	if limitation != "" {
+		if conclusion.Status != investigation.Inconclusive || len(conclusion.Findings) == 0 {
 			return failAgentExecution(leaseCtx, db, org, execution, usage)
 		}
-		conclusion.Limitations = append(conclusion.Limitations, investigation.Limitation{Statement: "The iteration limit was reached."})
+		conclusion.Limitations = append(conclusion.Limitations, investigation.Limitation{Statement: limitation})
 	}
 	err = db.FinishAgentExecution(leaseCtx, org, execution, executionstate.Completed,
 		"", &conclusion, usage)
 	if errors.Is(err, storage.ErrAgentEvidenceUnavailable) || errors.Is(err, investigation.ErrInvalidConclusion) ||
 		errors.Is(err, authz.ErrNotAMember) || errors.Is(err, storage.ErrAgentToolRunUnavailable) {
-		if execution.TerminalReason == "" {
+		if errors.Is(err, authz.ErrNotAMember) || errors.Is(err, storage.ErrAgentToolRunUnavailable) {
+			execution.TerminalReason = failureReason(leaseCtx, err)
+		} else if execution.TerminalReason == "" {
 			execution.TerminalReason = "invalid_conclusion"
 		}
 		return failAgentExecution(leaseCtx, db, org, execution, usage)

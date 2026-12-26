@@ -71,23 +71,7 @@ func TestInvestigationFinishesAfterThirtyMinutesAndTwentyRounds(t *testing.T) {
 	if status, body := plane.createSlack(t, "Operations", "xoxb-good-token-1234"); status != http.StatusCreated {
 		t.Fatalf("create Slack = %d: %s", status, body)
 	}
-	conn, err := pgx.Connect(t.Context(), plane.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(t.Context()) }()
-	// Advance the elapsed clock at the first claim without aging the worker lease.
-	_, err = conn.Exec(t.Context(), `CREATE FUNCTION age_investigation() RETURNS trigger LANGUAGE plpgsql AS $$
- BEGIN
- NEW.started_at = NEW.started_at - interval '35 minutes';
- RETURN NEW;
- END $$;
- CREATE TRIGGER age_investigation BEFORE UPDATE OF started_at ON agent_execution
- FOR EACH ROW WHEN (NEW.investigation_id IS NOT NULL AND OLD.started_at IS NULL)
- EXECUTE FUNCTION age_investigation()`)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ageInvestigationClaim(t, plane, 35*60)
 	_, id := plane.openConversation(t, "Long investigation", "Compare all evidence")
 	body := plane.awaitInvestigation(t, id)
 	var detail struct {
@@ -102,5 +86,55 @@ func TestInvestigationFinishesAfterThirtyMinutesAndTwentyRounds(t *testing.T) {
 		if run.Outcome != "succeeded" {
 			t.Fatalf("Tool outcome %s", run.Outcome)
 		}
+	}
+}
+
+type cutoffModel struct{ eventContractModel }
+
+func (m *cutoffModel) Chat(ctx context.Context, prompt []*message.Msg, opts ...model.CallOption) (*model.ChatResponse, error) {
+	if m.calls > 0 && !reportRequested(opts) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return m.eventContractModel.Chat(ctx, prompt, opts...)
+}
+
+func TestInvestigationUsesReportReserve(t *testing.T) {
+	plane, vendor := agentPlane(t, &cutoffModel{eventContractModel{tool: "slack_list_channels"}})
+	vendor.channels = `{"ok":true,"channels":[{"id":"C0INCIDENT","name":"incidents"}]}`
+	if status, body := plane.createSlack(t, "Operations", "xoxb-good-token-1234"); status != http.StatusCreated {
+		t.Fatal(body)
+	}
+	ageInvestigationClaim(t, plane, 55*60-3)
+	_, id := plane.openConversation(t, "Investigation with a slow read", "Compare all evidence")
+	body := plane.awaitInvestigation(t, id)
+	var got struct {
+		Status, ConclusionStatus string
+		Findings, Limitations    []any
+	}
+	decodeInto(t, body, &got)
+	if got.Status != "concluded" || got.ConclusionStatus != "inconclusive" || len(got.Findings) != 1 || len(got.Limitations) == 0 {
+		t.Fatalf("expected an evidence-backed limited conclusion, got %.350s", body)
+	}
+}
+
+func ageInvestigationClaim(t *testing.T, plane *integrationPlane, seconds int) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	// Advance the elapsed clock at the first claim without aging the worker lease.
+	_, err = conn.Exec(t.Context(), fmt.Sprintf(`CREATE FUNCTION age_investigation() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ NEW.started_at = NEW.started_at - interval '%d seconds';
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER age_investigation BEFORE UPDATE OF started_at ON agent_execution
+ FOR EACH ROW WHEN (NEW.investigation_id IS NOT NULL AND OLD.started_at IS NULL)
+ EXECUTE FUNCTION age_investigation()`, seconds))
+	if err != nil {
+		t.Fatal(err)
 	}
 }

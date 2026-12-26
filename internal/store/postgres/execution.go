@@ -505,6 +505,8 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 	status executionstate.Status, reply string, conclusion *investigation.Conclusion, usage investigation.Usage,
 	checkpoint ...*agent.AgentState,
 ) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	if status != executionstate.Failed && status != executionstate.Completed {
 		return errors.New("invalid agent terminal outcome")
 	}

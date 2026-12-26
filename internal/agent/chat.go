@@ -149,6 +149,7 @@ func finishChatReply(ctx context.Context, db *storage.Database, org uuid.UUID, e
 	}
 	err := db.FinishAgentExecution(ctx, org, execution, executionstate.Completed, reply, nil, usage, promoted...)
 	if errors.Is(err, authz.ErrNotAMember) || errors.Is(err, storage.ErrAgentToolRunUnavailable) {
+		execution.TerminalReason = failureReason(ctx, err)
 		return failAgentExecution(ctx, db, org, execution, usage)
 	}
 	return err

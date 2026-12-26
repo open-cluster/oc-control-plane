@@ -194,7 +194,8 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 
 	agent, err := NewAgent(profile.Config, checkpoint)
 	if err != nil {
-		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
+		execution.TerminalReason = failureReason(runCtx, err)
+		return failAgentExecution(ctx, db, org, execution, recoveredUsage)
 	}
 	reply := claimedReply{
 		db:             db,
@@ -237,8 +238,11 @@ func (r claimedReply) runNativeReply(
 	var (
 		stream <-chan event.Event
 		err    error
-		usage  investigation.Usage
+		usage  = r.recoveredUsage
 	)
+	if r.recovering && errors.Is(context.Cause(runCtx), errReportReserve) {
+		return nil, usage, errReportReserve
+	}
 	if runCtx.Err() != nil {
 		r.execution.TerminalReason = failureReason(runCtx, runCtx.Err())
 		return nil, r.recoveredUsage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, r.recoveredUsage)
@@ -264,6 +268,7 @@ func (r claimedReply) runNativeReply(
 		stream, err = r.runtime.ReplyStreamMessage(runCtx, msg)
 	}
 	if err != nil {
+		r.execution.TerminalReason = failureReason(runCtx, err)
 		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 	}
 
@@ -289,15 +294,19 @@ func (r claimedReply) runNativeReply(
 	if cause := context.Cause(runCtx); errors.Is(cause, attachment.ErrStorageUnavailable) || errors.Is(cause, attachment.ErrUnavailable) {
 		return nil, usage, attachmentFailure(leaseCtx, r.db, r.org, r.execution, usage, cause)
 	}
-	if outcome.unsupportedInput || errors.Is(runCtx.Err(), context.DeadlineExceeded) || errors.Is(runErr, context.DeadlineExceeded) ||
+	if outcome.unsupportedInput ||
 		errors.Is(runErr, storage.ErrAgentCheckpoint) || errors.Is(runErr, authz.ErrNotAMember) {
 		r.execution.TerminalReason = failureReason(runCtx, runErr)
 		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 	}
-	if runErr != nil {
+	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	if runErr != nil && !expired {
 		return nil, usage, runErr
 	}
-	checkpoint, writer, err := r.lifecycle.Restore(leaseCtx)
+	// The deadline can race the last event. Reconcile durable output first.
+	readCtx, cancel := context.WithTimeout(leaseCtx, executionLease)
+	defer cancel()
+	checkpoint, writer, err := r.lifecycle.Restore(readCtx)
 	if err != nil {
 		if errors.Is(err, storage.ErrAgentCheckpoint) {
 			r.execution.TerminalReason = "invalid_checkpoint"
@@ -305,7 +314,17 @@ func (r claimedReply) runNativeReply(
 		}
 		return nil, usage, err
 	}
-	if writer != r.execution.ID || checkpoint.ReplyRecovery == nil || checkpoint.ReplyRecovery.Active {
+	if expired {
+		if writer == r.execution.ID && checkpoint != nil && (completedReply(checkpoint) || limitedReply(checkpoint)) {
+			return checkpoint, usage, nil
+		}
+		if errors.Is(context.Cause(runCtx), errReportReserve) {
+			return nil, usage, errReportReserve
+		}
+		r.execution.TerminalReason = "deadline_exceeded"
+		return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
+	}
+	if writer != r.execution.ID || checkpoint == nil || checkpoint.ReplyRecovery == nil || checkpoint.ReplyRecovery.Active {
 		return nil, usage, errors.New("agent stream closed before its terminal checkpoint")
 	}
 	if outcome.limited && limitedReply(checkpoint) {
