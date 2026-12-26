@@ -113,7 +113,7 @@ func TestLimitsAndDirectionApplyAcrossStreams(t *testing.T) {
 				wantApp = "two"
 			}
 			if !result.Truncated || content.Outcome != "incomplete" || len(content.Entries) != 1 ||
-				content.Entries[0].Labels["app"] != wantApp || len([]rune(content.Entries[0].Line)) != 2001 ||
+				content.Entries[0].Labels["app"] != wantApp || len([]rune(content.Entries[0].Line)) != 2200 ||
 				!result.WindowFrom.Equal(input.WindowUntil.Add(-24*time.Hour)) {
 				t.Fatalf("limits/order = %s, result=%+v", body, result)
 			}
@@ -194,13 +194,14 @@ func TestTransportRefusesRedirectsUntrustedTLSAndOversizedDecodedBodies(t *testi
 }
 
 func TestLogQueriesPreserveLabelsNanosecondsAndAppliedWindow(t *testing.T) {
+	line := strings.Repeat("界", 2300) + " final error"
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked := r.URL.Query()
 		if asked.Get("query") != `{app="checkout"} |= "error"` || asked.Get("start") != "1700000000000000000" ||
 			asked.Get("end") != "1700000060000000000" || asked.Get("limit") != "100" || asked.Get("direction") != "backward" {
 			t.Errorf("log request = %s", r.URL)
 		}
-		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"app":"checkout"},"values":[["1700000000000000001","an error"]]}]}}`))
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"app":"checkout"},"values":[["1700000000000000001","` + line + `"]]}]}}`))
 	}))
 	defer source.Close()
 	input := queryRequest(source.URL, map[string]any{"query": `{app="checkout"} |= "error"`, "start": "2023-11-14T22:00:00Z", "end": "2023-11-14T23:00:00Z"})
@@ -224,10 +225,10 @@ func TestLogQueriesPreserveLabelsNanosecondsAndAppliedWindow(t *testing.T) {
 	if err := json.Unmarshal(body, &content); err != nil {
 		t.Fatal(err)
 	}
-	if content.Outcome != "data" || len(content.Entries) != 1 || content.Entries[0].Line != "an error" ||
+	if content.Outcome != "data" || len(content.Entries) != 1 || content.Entries[0].Line != line ||
 		content.Entries[0].Timestamp.UnixNano() != 1700000000000000001 || content.Entries[0].Labels["app"] != "checkout" ||
 		result.Truncated || !result.WindowFrom.Equal(input.WindowFrom) || !result.WindowUntil.Equal(input.WindowUntil) {
-		t.Fatalf("log observations = %s, result=%+v", body, result)
+		t.Fatalf("outcome=%s, truncated=%v", content.Outcome, result.Truncated)
 	}
 }
 

@@ -39,6 +39,7 @@ func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, e
 		WindowFrom      time.Time       `json:"windowFrom"`
 		WindowUntil     time.Time       `json:"windowUntil"`
 		Incident        json.RawMessage `json:"incident,omitempty"`
+		IncidentLimited bool            `json:"incidentLimited,omitempty"`
 	}{InvestigationID: execution.InvestigationID}
 	var trigger investigation.Trigger
 	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
@@ -77,7 +78,8 @@ func (p *Database) AgentInvestigationInput(ctx context.Context, org uuid.UUID, e
 		if err != nil {
 			return "", err
 		}
-		if len(input.Incident) > 16*1024 {
+		if len(input.Incident) > investigation.MaxToolObservationBytes {
+			input.IncidentLimited = true
 			trigger.Labels = nil
 			trigger.Annotations = nil
 			trigger.GeneratorURL = ""

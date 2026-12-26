@@ -94,11 +94,6 @@ func queryTool() integrations.Tool {
 						return integrations.ToolResult{}, errors.New("loki result could expose its credential; response withheld")
 					}
 				}
-				runes := []rune(entries[index].Line)
-				if len(runes) > 2000 {
-					entries[index].Line = string(runes[:2000]) + "…"
-					limited = true
-				}
 			}
 			outcome := "data"
 			if len(entries) == 0 {

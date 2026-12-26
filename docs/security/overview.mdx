@@ -51,7 +51,7 @@ Prometheus, Loki, and Tempo connect directly to the configured endpoints. TLS ce
 
 ## Data handling
 
-PostgreSQL stores alerts, conversations, investigation results, audit records, and postmortems. Editors and Admins can inspect a retained Tool observation of up to 64 KiB; Viewers can see summaries and metadata. OpenCluster does not expose private model reasoning through the product API.
+PostgreSQL stores alerts, conversations, investigation results, audit records, and postmortems. Editors and Admins can inspect a retained Tool observation of up to 256 KiB; Viewers can see summaries and metadata. OpenCluster does not expose private model reasoning through the product API.
 
 OpenCluster removes known credential values and sensitive argument fields before retaining observations. This does not detect every secret in logs or other source excerpts. Treat evidence and conversation history as sensitive.
 

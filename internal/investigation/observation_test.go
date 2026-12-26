@@ -11,7 +11,7 @@ import (
 
 func TestToolObservationRetainsCompleteRedactedRecords(t *testing.T) {
 	const secret = "12345678901234567890"
-	line := strings.Repeat("x", 20<<10)
+	line := strings.Repeat("x", 80<<10)
 	run := ToolRun{
 		ID: uuid.New(), Tool: "read_logs", Outcome: RunSucceeded,
 		WindowApplied: new(true), WindowFrom: time.Unix(100, 0).UTC(), WindowUntil: time.Unix(200, 0).UTC(),
@@ -22,7 +22,7 @@ func TestToolObservationRetainsCompleteRedactedRecords(t *testing.T) {
 				{"line": line + " " + secret, "apiKey": "private value", "field": json.Number(secret)},
 				{"line": line},
 				{"line": line},
-				{"line": line + " omitted record"},
+				{"line": line + " decisive record"},
 			},
 		}},
 	}
@@ -54,16 +54,16 @@ func TestToolObservationRetainsCompleteRedactedRecords(t *testing.T) {
 	}
 	logs := got.Content.Logs
 	if logs.Returned != 4 || len(logs.Lines) != 3 || logs.Lines[0]["line"] != line+" [redacted]" ||
-		logs.Lines[0]["field"] != "[redacted]" || len(logs.Lines[0]) != 2 || logs.Lines[2]["line"] != line {
+		logs.Lines[0]["field"] != "[redacted]" || len(logs.Lines[0]) != 2 || logs.Lines[2]["line"] != line+" decisive record" {
 		t.Fatalf("expected three complete sanitized log records, got %d", len(logs.Lines))
 	}
-	if len(*run.ObservationText) > 64<<10 {
+	if len(*run.ObservationText) > MaxToolObservationBytes {
 		t.Fatal("observation exceeds its PostgreSQL column bound")
 	}
 }
 
 func TestToolObservationKeepsValidUTF8FromAnOversizedTextFile(t *testing.T) {
-	text := strings.Repeat("界<\\\n", 10240)
+	text := strings.Repeat("界<\\\n", 40960) + "decisive tail"
 	run := ToolRun{
 		ID: uuid.New(), Tool: "github_read_file", Outcome: RunSucceeded,
 		Content: map[string]string{"path": "deploy.yaml", "ref": "main", "content": text},
@@ -77,7 +77,16 @@ func TestToolObservationKeepsValidUTF8FromAnOversizedTextFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefix := got.Content["content"]
-	if got.Content["path"] != "deploy.yaml" || prefix == "" || prefix == text || !strings.HasPrefix(text, prefix) {
-		t.Fatalf("expected the file path and a valid content prefix, got %d text bytes", len(prefix))
+	if got.Content["path"] != "deploy.yaml" || prefix == "" || prefix == text || !strings.HasSuffix(prefix, "decisive tail") || !strings.HasPrefix(prefix, "界") {
+		t.Fatalf("expected the file path and a valid head and tail, got %d text bytes", len(prefix))
+	}
+}
+
+func TestObservationRetainsSourceSizedResult(t *testing.T) {
+	text := strings.Repeat("x", 100<<10) + "decisive final field"
+	run := ToolRun{ID: uuid.New(), Outcome: RunSucceeded, Content: map[string]any{"body": text, "timestamp": json.Number("1700000000123456789")}}
+	PrepareToolObservation(&run)
+	if run.ModelClipped || !strings.Contains(*run.ObservationText, text) || !strings.Contains(*run.ObservationText, "1700000000123456789") {
+		t.Fatalf("source result reduced to %d bytes", len(*run.ObservationText))
 	}
 }

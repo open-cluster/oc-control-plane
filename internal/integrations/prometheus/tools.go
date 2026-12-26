@@ -354,17 +354,14 @@ func queryWindow(request integrations.ToolRequest, arguments integrations.Argume
 }
 
 func annotations(values []string, credential string) []string {
-	if len(values) > 8 {
-		values = values[:8]
-	}
-	bounded := make([]string, 0, len(values))
+	safe := make([]string, 0, len(values))
 	for _, value := range values {
 		if credential != "" {
 			value = strings.ReplaceAll(value, credential, "[redacted]")
 		}
-		bounded = append(bounded, truncateDisplayText(value, 256))
+		safe = append(safe, value)
 	}
-	return bounded
+	return safe
 }
 
 func truncateDisplayText(value string, limit int) string {

@@ -4,15 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 )
 
 const (
 	maxFilesRendered = 100
-	maxPatchBytes    = 2048
-	maxPatchBudget   = 24 << 10
 	logTailBytes     = 16 << 10
 	maxFileToolBytes = 64 << 10
 	maxChecks        = 50
@@ -22,53 +19,11 @@ const (
 	maxReleases      = 50
 )
 
-type changedFileContent struct {
-	Path           string `json:"path"`
-	Status         string `json:"status"`
-	Additions      int    `json:"additions"`
-	Deletions      int    `json:"deletions"`
-	Patch          string `json:"patch,omitempty"`
-	PatchTruncated bool   `json:"patchTruncated,omitempty"`
-	PatchOmitted   bool   `json:"patchOmitted,omitempty"`
-}
-
-func renderChangedFiles(files []ChangedFile) ([]changedFileContent, bool) {
-	truncated := len(files) > maxFilesRendered
-	if truncated {
-		files = files[:maxFilesRendered]
+func renderChangedFiles(files []ChangedFile) ([]ChangedFile, bool) {
+	if len(files) > maxFilesRendered {
+		return files[:maxFilesRendered], true
 	}
-	budget := maxPatchBudget
-	rendered := make([]changedFileContent, 0, len(files))
-	for _, one := range files {
-		content := changedFileContent{
-			Path: one.Path, Status: one.Status,
-			Additions: one.Additions, Deletions: one.Deletions,
-		}
-		switch {
-		case one.Patch == "":
-		case budget <= 0:
-			content.PatchOmitted = true
-		default:
-			patch := one.Patch
-			bound := min(maxPatchBytes, budget)
-			if len(patch) > bound {
-				patch = cutAtLine(patch, bound)
-				content.PatchTruncated = true
-			}
-			content.Patch = patch
-			budget -= len(patch)
-		}
-		rendered = append(rendered, content)
-	}
-	return rendered, truncated
-}
-
-func cutAtLine(text string, bound int) string {
-	cut := text[:bound]
-	if last := strings.LastIndexByte(cut, '\n'); last > 0 {
-		cut = cut[:last]
-	}
-	return cut + "\n… [patch cut at " + strconv.Itoa(bound) + " bytes]"
+	return files, false
 }
 
 func readCommitTool(app *App, client *Client) integrations.Tool {
@@ -93,7 +48,7 @@ func readCommitTool(app *App, client *Client) integrations.Tool {
 		Description: "Read one commit's metadata, changed files, and bounded patches. Use " +
 			"after github_read_commits identifies a relevant commit and the Investigation " +
 			"needs the actual change. Do not use to list history or prove deployment. " +
-			"Results report omitted files and truncated patches.",
+			"Results report omitted files.",
 		Arguments: declared,
 		Run: func(ctx context.Context, request integrations.ToolRequest) (integrations.ToolResult, error) {
 			values, err := integrations.ReadArguments(declared, request.Arguments)
@@ -197,8 +152,7 @@ func readPullRequestTool(app *App, client *Client) integrations.Tool {
 			checks, checksTruncated, checksErr := client.CheckRuns(
 				ctx, token, repository, detail.HeadSHA, maxChecks)
 			if checksErr != nil {
-				content["checksUnavailable"] = "the check runs could not be read: " +
-					firstLine(checksErr.Error())
+				content["checksUnavailable"] = "the check runs could not be read"
 			} else {
 				summaries := make([]map[string]string, 0, len(checks))
 				for _, check := range checks {
@@ -215,7 +169,7 @@ func readPullRequestTool(app *App, client *Client) integrations.Tool {
 
 			return integrations.ToolResult{
 				Content:   content,
-				Truncated: cut || filesTruncated,
+				Truncated: cut || filesTruncated || checksTruncated || checksErr != nil,
 				Summary: fmt.Sprintf("pull request #%d (%s): %d files",
 					detail.Number, detail.State, len(files)),
 				Sources: []string{strconv.FormatInt(repository, 10) +
@@ -568,11 +522,4 @@ func listReleasesTool(app *App, client *Client) integrations.Tool {
 			}, nil
 		},
 	}
-}
-
-func firstLine(text string) string {
-	if index := strings.IndexByte(text, '\n'); index >= 0 {
-		return text[:index]
-	}
-	return text
 }

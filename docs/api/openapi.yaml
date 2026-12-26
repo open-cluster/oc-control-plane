@@ -4007,7 +4007,6 @@ components:
           maxLength: 128
         purpose:
           type: string
-          maxLength: 2048
         arguments:
           type: object
           additionalProperties: true
@@ -4032,7 +4031,6 @@ components:
           description: True for adapter-supplied effective bounds, false for known fallback bounds, null for legacy unknown bounds.
         summary:
           type: string
-          maxLength: 32768
         sources:
           type: array
           items:
@@ -4040,7 +4038,6 @@ components:
             maxLength: 2048
         error:
           type: string
-          maxLength: 4096
         startedAt:
           $ref: '#/components/schemas/Timestamp'
         finishedAt:
@@ -4086,7 +4083,6 @@ components:
           maxLength: 128
         purpose:
           type: string
-          maxLength: 2048
         arguments:
           type: object
           additionalProperties: true
@@ -4111,7 +4107,6 @@ components:
           description: True for adapter-supplied effective bounds, false for known fallback bounds, null for legacy unknown bounds.
         summary:
           type: string
-          maxLength: 32768
         sources:
           type: array
           items:
@@ -4119,7 +4114,6 @@ components:
             maxLength: 2048
         error:
           type: string
-          maxLength: 4096
         startedAt:
           $ref: '#/components/schemas/Timestamp'
         finishedAt:
@@ -4143,8 +4137,8 @@ components:
           oneOf:
             - type: string
             - type: 'null'
-          maxLength: 65536
-          description: Retained Tool result after redaction and size limiting, up to 64 KiB. Null means unavailable; an empty string means retained empty text.
+          maxLength: 262144
+          description: Retained redacted Tool result up to 256 KiB. Within the result, truncated signals a partial source and retentionClipped signals omitted records. The model may receive a smaller selection. Null means unavailable; an empty string means retained empty text.
     InvestigationDetail:
       type: object
       additionalProperties: false
