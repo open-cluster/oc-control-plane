@@ -249,6 +249,7 @@ JOIN conversation c USING (org_id, conversation_id)
 LEFT JOIN investigation i ON i.org_id = m.org_id AND i.investigation_id = m.investigation_id
 LEFT JOIN agent_execution e ON e.org_id = m.org_id AND e.conversation_id = m.conversation_id
   AND ((m.steering_execution_id IS NULL AND e.message_sequence = m.sequence AND m.role = 1)
+       OR (m.role = 2 AND e.reply_message_sequence = m.sequence)
        OR e.execution_id = m.steering_execution_id)
 WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_id)
   AND c.source = 'web' AND c.deleted_at IS NULL AND m.sequence > sqlc.arg(after_sequence)::bigint

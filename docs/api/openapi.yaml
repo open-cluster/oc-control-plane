@@ -4664,7 +4664,7 @@ components:
           maxLength: 1024
         executionId:
           $ref: '#/components/schemas/UUID'
-          description: Execution for a user Message in native Chat.
+          description: Execution that accepted the user Message or produced the assistant reply in Chat.
         steeringStatus:
           type: string
           enum:

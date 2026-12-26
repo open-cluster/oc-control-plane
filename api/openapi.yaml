@@ -2246,7 +2246,7 @@ components:
         text: { type: string }
         attachments: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
         sourceReference: { type: string, maxLength: 1024 }
-        executionId: { $ref: "#/components/schemas/UUID", description: Execution for a user Message in native Chat. }
+        executionId: { $ref: "#/components/schemas/UUID", description: Execution that accepted the user Message or produced the assistant reply in Chat. }
         steeringStatus: { type: string, enum: [accepted, applied, unapplied], description: The current outcome of an instruction for an existing execution. }
         createdAt: { $ref: "#/components/schemas/Timestamp" }
     ConversationList:
