@@ -118,6 +118,7 @@ func TestThePR2RouteCutoverHasOneCanonicalShape(t *testing.T) {
 		"GET /api/v1/attachments/{attachmentId}",
 		"GET /api/v1/conversations",
 		"GET /api/v1/conversations/{conversation}",
+		"GET /api/v1/conversations/{conversation}/activity",
 		"GET /api/v1/conversations/{conversation}/executions/{execution}",
 		"GET /api/v1/conversations/{conversation}/executions/{execution}/events",
 		"GET /api/v1/conversations/{conversation}/messages",

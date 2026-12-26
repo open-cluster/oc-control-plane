@@ -8,7 +8,14 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/api/listing"
 )
 
+func (h Handlers) activity(writer http.ResponseWriter, request *http.Request) {
+	h.listConversation(writer, request, true)
+}
 func (h Handlers) messages(writer http.ResponseWriter, request *http.Request) {
+	h.listConversation(writer, request, false)
+}
+
+func (h Handlers) listConversation(writer http.ResponseWriter, request *http.Request, activity bool) {
 	_, org, id, ok := h.addressed(writer, request)
 	if !ok {
 		return
@@ -26,6 +33,15 @@ func (h Handlers) messages(writer http.ResponseWriter, request *http.Request) {
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
 
+	if activity {
+		items, next, err := h.Store.ConversationActivity(ctx, org, id, query.Limit, query.Cursor)
+		if err != nil {
+			h.fail(writer, request, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, listing.NewPage(items, next, nil))
+		return
+	}
 	page, err := h.Store.ConversationMessages(ctx, org, id, query.Limit, query.Cursor)
 	if err != nil {
 		h.fail(writer, request, err)

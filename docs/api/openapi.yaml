@@ -1276,6 +1276,32 @@ paths:
       description: Remove Conversation content and stop its work. Linked independent Investigation reports are retained.
       tags:
         - Conversations
+  /api/v1/conversations/{conversation}/activity:
+    parameters:
+      - $ref: '#/components/parameters/ConversationID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          description: A bounded page of Chat activity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationActivityPage'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: listConversationActivity
+      summary: List Chat execution activity
+      description: Read execution outcomes and Tool Runs in Message sequence and Tool Run ID order. An execution without Tool Runs has one entry without a tool. Refresh after completion to reconcile live changes.
+      tags:
+        - Conversations
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
   /api/v1/conversations/{conversation}/messages:
     parameters:
       - $ref: '#/components/parameters/ConversationID'
@@ -4662,6 +4688,54 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Conversation'
+    ConversationActivityPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - next
+        - total
+      properties:
+        next:
+          oneOf:
+            - type: string
+              maxLength: 512
+            - type: 'null'
+        total:
+          oneOf:
+            - type: integer
+              minimum: 0
+            - type: 'null'
+        items:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - sequence
+              - executionId
+              - status
+            properties:
+              sequence:
+                type: integer
+                format: int64
+                minimum: 1
+              executionId:
+                $ref: '#/components/schemas/UUID'
+              status:
+                type: string
+                enum:
+                  - queued
+                  - running
+                  - needs_input
+                  - failed
+                  - cancelled
+                  - completed
+              reason:
+                type: string
+              tool:
+                $ref: '#/components/schemas/ExecutionToolActivity'
     ConversationMessagePage:
       type: object
       additionalProperties: false

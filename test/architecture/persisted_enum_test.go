@@ -151,6 +151,7 @@ var enumColumns = map[string]map[string][]int{
 		incidentStatusValues...), jobStatusValues...)},
 	"execution.go": {"status": investigationStatusValues, "role": conversationRoleValues},
 
+	"ListChatActivity":                  {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}},
 	"GetChatExecutionSnapshot":          {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "role": conversationRoleValues},
 	"GetInvestigationExecutionSnapshot": {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "status": investigationStatusValues},
 	"GetSlackReplyExecutionSnapshot":    {"outcome": {int(investigation.RunSucceeded), int(investigation.RunFailed)}, "role": conversationRoleValues},

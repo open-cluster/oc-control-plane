@@ -838,6 +838,20 @@ paths:
       responses:
         "204": { description: Conversation deleted. }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/conversations/{conversation}/activity:
+    parameters: *conversation-path
+    get:
+      <<: *privileged-read
+      operationId: listConversationActivity
+      summary: List Chat execution activity
+      description: Read execution outcomes and Tool Runs in Message sequence and Tool Run ID order. An execution without Tool Runs has one entry without a tool. Refresh after completion to reconcile live changes.
+      tags: [Conversations]
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+      responses:
+        "200": { description: A bounded page of Chat activity., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationActivityPage" } } } }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations/{conversation}/messages:
     parameters: *conversation-path
     get:
@@ -2240,6 +2254,25 @@ components:
       properties:
         <<: *page-metadata
         items: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
+    ConversationActivityPage:
+      type: object
+      additionalProperties: false
+      required: [items, next, total]
+      properties:
+        <<: *page-metadata
+        items:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: false
+            required: [sequence, executionId, status]
+            properties:
+              sequence: { type: integer, format: int64, minimum: 1 }
+              executionId: { $ref: "#/components/schemas/UUID" }
+              status: { type: string, enum: [queued, running, needs_input, failed, cancelled, completed] }
+              reason: { type: string }
+              tool: { $ref: "#/components/schemas/ExecutionToolActivity" }
     ConversationMessagePage:
       type: object
       additionalProperties: false
