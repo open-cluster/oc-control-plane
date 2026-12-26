@@ -143,11 +143,12 @@ func TestEvidenceReferencesResolveDistinctRunsAndSurvivePruning(t *testing.T) {
 		if code != http.StatusOK || observation.ObservationText == nil || *observation.ObservationText != "" {
 			t.Fatal("a retained empty observation was confused with legacy absence")
 		}
-		maximum := strings.Repeat("界", 21845) + "a"
+		const limit = investigation.MaxToolObservationBytes
+		maximum := strings.Repeat("界", limit/len("界")) + strings.Repeat("a", limit%len("界"))
 		if _, err := database.Exec(ctx, `UPDATE investigation_tool_run SET observation_text=$3 WHERE org_id=$1 AND investigation_id=$2 AND ordinal=1`, surfaceOrg, ref.InvestigationID, maximum); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := database.Exec(ctx, `UPDATE investigation_tool_run SET observation_text=$3 WHERE org_id=$1 AND investigation_id=$2 AND ordinal=1`, surfaceOrg, ref.InvestigationID, maximum+"界"); err == nil {
+		if _, err := database.Exec(ctx, `UPDATE investigation_tool_run SET observation_text=$3 WHERE org_id=$1 AND investigation_id=$2 AND ordinal=1`, surfaceOrg, ref.InvestigationID, maximum+"a"); err == nil {
 			t.Fatal("database accepted an observation beyond the UTF-8 byte ceiling")
 		}
 		code, retained = plane.call(t, http.MethodGet, observationPath, nil)
