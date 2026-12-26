@@ -218,6 +218,14 @@ func TestAnthropicOutputAllowance(t *testing.T) {
 }
 
 func TestOpenRouterPolicyAndContinuation(t *testing.T) {
+	run := investigation.ToolRun{
+		Content: map[string]any{
+			"log":   strings.Repeat("界\n", 12000) + "decisive tail",
+			"value": json.Number("9007199254740993"),
+		},
+		Outcome: investigation.RunSucceeded,
+	}
+	investigation.PrepareToolObservation(&run)
 	var requests atomic.Int32
 	textReceived := make(chan struct{})
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -277,6 +285,19 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		if number == 2 {
+			var frames []struct {
+				Role    string
+				Content json.RawMessage
+			}
+			if err := json.Unmarshal(request.Messages, &frames); err != nil || len(frames) == 0 {
+				t.Error("missing model messages")
+				return
+			}
+			last := frames[len(frames)-1]
+			var content string
+			if last.Role != "tool" || json.Unmarshal(last.Content, &content) != nil || content != *run.ObservationText {
+				t.Errorf("provider saw incomplete result, role %q, bytes %d, want %d", last.Role, len(content), len(*run.ObservationText))
+			}
 			for _, marker := range []string{`"reasoning_details"`, `"signed-fixture"`, `"encrypted-fixture"`, `"tool_call_id":"lookup-1"`} {
 				if !bytes.Contains(request.Messages, []byte(marker)) {
 					t.Errorf("continuation omitted %s", marker)
@@ -355,7 +376,7 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 			Type:   "tool_result",
 			ID:     call.ID,
 			Name:   call.Name,
-			Output: "8443",
+			Output: []message.ContentBlock{message.TextBlock{Type: "text", Text: *run.ObservationText}},
 		}},
 	})
 	if reply, err := chat.Chat(ctx, restored.Context); err != nil || reply.GetTextContent() != `{"summary":"checkout"}` {
@@ -600,4 +621,49 @@ func fixtureModel(t *testing.T, provider, endpoint string) model.ChatModel {
 
 func writeOpenRouterFrame(w http.ResponseWriter, choices string) {
 	_, _ = fmt.Fprintf(w, "data: {\"id\":\"reply\",\"model\":\"fixture\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":%s}\n\n", choices)
+}
+
+func TestOpenRouterNativeCompaction(t *testing.T) {
+	var summaries atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages json.RawMessage
+			Tools    json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if !bytes.Contains(request.Messages, []byte("checkout-latency")) || !bytes.Contains(request.Tools, []byte("generate_structured_output")) {
+			t.Error("native summary request lost the incident or structured output schema")
+		}
+		summaries.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"summary","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"summary-tool","type":"function","function":{"name":"generate_structured_output","arguments":"{\"task_overview\":\"checkout-latency\",\"current_state\":\"observed\",\"important_discoveries\":\"slow read\",\"next_steps\":\"inspect logs\",\"context_to_preserve\":\"UTC\"}"}}]}}]}`)
+	}))
+	defer provider.Close()
+	runtime, err := ocagent.NewAgent(ocagent.Config{
+		Name:            "chat",
+		SessionID:       "test",
+		Model:           fixtureModel(t, "openrouter", provider.URL),
+		ToolConcurrency: 1,
+		Context:         agent.ContextConfig{ContextSize: 16_000},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := runtime.Observe(ctx, []*message.Msg{
+		message.UserMsg("operator", "checkout-latency "+strings.Repeat("slow read ", 3000)),
+		message.UserMsg("operator", "inspect logs"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := runtime.ThreadView()
+	compacted, err := runtime.Compact(ctx)
+	after := runtime.ThreadView()
+	if err != nil || !compacted || summaries.Load() != 1 || after.InputTokens >= before.InputTokens {
+		t.Fatalf("native compaction changed estimated input from %d to %d with %d summary calls: %v", before.InputTokens, after.InputTokens, summaries.Load(), err)
+	}
 }

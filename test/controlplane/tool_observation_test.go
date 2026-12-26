@@ -7,13 +7,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/google/uuid"
 )
 
+type smallerContextModel struct{ *eventContractModel }
+
+func (*smallerContextModel) ContextSize() int { return 16000 }
+
 func TestNativeObservationBudgetKeepsCompleteRecords(t *testing.T) {
 	model := &eventContractModel{tool: "slack_list_channels", observation: make(chan message.ToolResultBlock, 1)}
-	plane, vendor := agentPlane(t, model)
+	plane, vendor := agentPlane(t, &smallerContextModel{model})
 	channels := make([]string, 90)
 	for i := range channels {
 		channels[i] = fmt.Sprintf(`{"id":"C%d","name":"incidents","topic":{"value":"%s %d"}}`, i, strings.Repeat("界", 300), i)
@@ -45,6 +50,9 @@ func TestNativeObservationBudgetKeepsCompleteRecords(t *testing.T) {
 	}
 	select {
 	case observed := <-model.observation:
+		if _, clipped := agent.TruncateToolResult(observed.GetOutputText(), 16000); clipped {
+			t.Error("a single Tool result exceeds the model context window")
+		}
 		if err := json.Unmarshal([]byte(observed.GetOutputText()), &projected); err != nil {
 			t.Fatalf("invalid native Tool result JSON: %v", err)
 		}
