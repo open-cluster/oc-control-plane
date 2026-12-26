@@ -298,6 +298,7 @@ func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Du
 		return uuid.Nil, AgentExecution{}, fmt.Errorf("claiming the next agent execution: %w", err)
 	}
 	if execution.Status == executionstate.Failed {
+		execution.recordSettlement(ctx, executionstate.Failed, investigation.Usage{})
 		return uuid.Nil, AgentExecution{}, ErrAgentExecutionUnavailable
 	}
 	return organization, execution, nil
@@ -337,6 +338,7 @@ func (p *Database) ClaimAgentExecution(
 		return AgentExecution{}, fmt.Errorf("claiming an agent execution: %w", err)
 	}
 	if execution.Status == executionstate.Failed {
+		execution.recordSettlement(ctx, executionstate.Failed, investigation.Usage{})
 		return AgentExecution{}, ErrAgentExecutionUnavailable
 	}
 	return execution, nil
@@ -388,6 +390,7 @@ func (p *Database) claimEligibleAgentExecution(
 		}
 		if errors.Is(err, ErrAgentToolRunUnavailable) || errors.Is(err, integrations.ErrUnknown) || errors.Is(err, integrations.ErrDisconnected) {
 			execution.Status = executionstate.Failed
+			execution.TerminalReason = "authorization_revoked"
 			return execution, endAgentLease(ctx, queries, organization, execution, execution.Status, 0)
 		}
 		if err != nil {
@@ -584,14 +587,20 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 			return endAgentLease(ctx, queries, org, execution, status, sequence)
 		})
 	})
-	if err == nil && execution.StartedAt != nil && !execution.createdAt.IsZero() {
+	if err == nil {
+		execution.recordSettlement(ctx, status, usage)
+	}
+	return err
+}
+
+func (execution AgentExecution) recordSettlement(ctx context.Context, status executionstate.Status, usage investigation.Usage) {
+	if execution.StartedAt != nil && !execution.createdAt.IsZero() {
 		kind := "chat"
 		if execution.InvestigationID != uuid.Nil {
 			kind = "investigation"
 		}
 		observability.ExecutionFinished(ctx, kind, string(status), execution.TerminalReason, execution.StartedAt.Sub(execution.createdAt), time.Since(*execution.StartedAt), execution.ParkedDuration(), usage.InputTokens, usage.OutputTokens)
 	}
-	return err
 }
 
 func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUID, execution AgentExecution, text string) (int64, error) {

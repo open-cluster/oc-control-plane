@@ -257,6 +257,7 @@ func runIntegrationTool(
 		}
 	}
 	investigation.PrepareToolObservation(&run, credential)
+	retentionClipped := run.ModelClipped
 	text := *run.ObservationText
 	if sample, clipped := agent.TruncateToolResult(text, tokenLimit); clipped {
 		run.ModelClipped = true
@@ -270,7 +271,7 @@ func runIntegrationTool(
 	if err := database.CompleteAgentToolRun(ctx, org, execution, run, access); err != nil {
 		return nil, errors.New("the Tool observation could not be recorded")
 	}
-	observability.ToolFinished(ctx, elapsed, outcome, run.Truncated, run.ModelClipped)
+	observability.ToolFinished(ctx, elapsed, outcome, run.Truncated, retentionClipped, run.ModelClipped)
 	logger.DebugContext(ctx, "Tool execution finished", slog.String("outcome", outcome))
 	response := tool.NewTextResponse(text)
 	if providerFailed {

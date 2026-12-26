@@ -13,7 +13,8 @@ const runtimeMeter = "github.com/open-cluster/oc-control-plane/runtime"
 
 // Record timings only after their owning operation has committed.
 func duration(ctx context.Context, name string, elapsed time.Duration, labels ...attribute.KeyValue) {
-	histogram, err := otel.Meter(runtimeMeter).Float64Histogram(name, metric.WithUnit("s"))
+	histogram, err := otel.Meter(runtimeMeter).Float64Histogram(name, metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300, 900, 1800, 3600))
 	if err == nil {
 		histogram.Record(ctx, max(0, elapsed.Seconds()), metric.WithAttributes(labels...))
 	}
@@ -31,8 +32,9 @@ func ExecutionFinished(ctx context.Context, kind, status, reason string, queued,
 	tokens(ctx, "oc.execution.tokens", "output", output)
 }
 
-func ToolFinished(ctx context.Context, elapsed time.Duration, outcome string, sourcePartial, modelClipped bool) {
-	duration(ctx, "oc.tool.duration", elapsed, attribute.String("outcome", outcome), attribute.Bool("source_partial", sourcePartial), attribute.Bool("model_clipped", modelClipped))
+func ToolFinished(ctx context.Context, elapsed time.Duration, outcome string, sourcePartial, retentionClipped, modelClipped bool) {
+	duration(ctx, "oc.tool.duration", elapsed, attribute.String("outcome", outcome), attribute.Bool("source_partial", sourcePartial),
+		attribute.Bool("retention_clipped", retentionClipped), attribute.Bool("model_clipped", modelClipped))
 }
 
 func Recovery(ctx context.Context, outcome string) {
