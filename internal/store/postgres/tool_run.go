@@ -220,7 +220,7 @@ func (p *Database) CompleteAgentToolRun(
 	})
 }
 
-const interruptedToolRunReason = "execution ended before Tool completion"
+const interruptedToolRunReason = investigation.InterruptedToolRunReason
 
 func interruptAgentToolRuns(ctx context.Context, queries *dbgen.Queries, org, executionID uuid.UUID) error {
 	// A later claim can replay the read but must allocate a new attempt.

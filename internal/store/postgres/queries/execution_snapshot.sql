@@ -38,10 +38,10 @@ SELECT e.execution_id, c.conversation_id, e.terminal_reason, (CASE WHEN e.status
                            WHEN r.active THEN 'running'
                            WHEN r.outcome IS NULL OR r.error = sqlc.arg(interrupted_reason)::text THEN 'interrupted'
                            ELSE 'failed' END,
-            'startedAt', r.started_at, 'finishedAt', r.finished_at, 'truncated', r.truncated
+            'startedAt', r.started_at, 'finishedAt', r.finished_at, 'truncated', r.truncated, 'modelClipped', r.model_clipped
         )) ORDER BY r.active DESC NULLS LAST, greatest(r.started_at, r.finished_at) DESC, r.tool_run_id DESC), '[]'::jsonb) AS tools
         FROM (
-            SELECT r.tool_run_id, r.tool, r.outcome, r.error, r.started_at, r.finished_at, r.truncated,
+            SELECT r.tool_run_id, r.tool, r.outcome, r.error, r.started_at, r.finished_at, r.truncated, r.model_clipped,
                    (r.outcome IS NULL AND (e.status = 'running' AND e.lease_expires_at > statement_timestamp())) AS active
             FROM investigation_tool_run r
             WHERE r.org_id = e.org_id AND r.execution_id = e.execution_id
@@ -70,10 +70,10 @@ SELECT e.execution_id, coalesce(CASE WHEN c.source = 'web' AND c.deleted_at IS N
                            WHEN r.active THEN 'running'
                            WHEN r.outcome IS NULL OR r.error = sqlc.arg(interrupted_reason)::text THEN 'interrupted'
                            ELSE 'failed' END,
-            'startedAt', r.started_at, 'finishedAt', r.finished_at, 'truncated', r.truncated
+            'startedAt', r.started_at, 'finishedAt', r.finished_at, 'truncated', r.truncated, 'modelClipped', r.model_clipped
         )) ORDER BY r.active DESC NULLS LAST, greatest(r.started_at, r.finished_at) DESC, r.tool_run_id DESC), '[]'::jsonb) AS tools
         FROM (
-            SELECT r.tool_run_id, r.tool, r.outcome, r.error, r.started_at, r.finished_at, r.truncated,
+            SELECT r.tool_run_id, r.tool, r.outcome, r.error, r.started_at, r.finished_at, r.truncated, r.model_clipped,
                    (r.outcome IS NULL AND (e.status = 'running' AND e.lease_expires_at > statement_timestamp())) AS active
             FROM investigation_tool_run r
             WHERE r.org_id = i.org_id
@@ -133,10 +133,10 @@ SELECT e.execution_id, delivery.conversation_id, e.investigation_id, e.terminal_
                            WHEN r.active THEN 'running'
                            WHEN r.outcome IS NULL OR r.error = sqlc.arg(interrupted_reason)::text THEN 'interrupted'
                            ELSE 'failed' END,
-            'startedAt', r.started_at, 'finishedAt', r.finished_at, 'truncated', r.truncated
+            'startedAt', r.started_at, 'finishedAt', r.finished_at, 'truncated', r.truncated, 'modelClipped', r.model_clipped
         )) ORDER BY r.active DESC NULLS LAST, greatest(r.started_at, r.finished_at) DESC, r.tool_run_id DESC), '[]'::jsonb) AS tools
         FROM (
-            SELECT r.tool_run_id, r.tool, r.outcome, r.error, r.started_at, r.finished_at, r.truncated,
+            SELECT r.tool_run_id, r.tool, r.outcome, r.error, r.started_at, r.finished_at, r.truncated, r.model_clipped,
                    (r.outcome IS NULL AND (e.status = 'running' AND e.lease_expires_at > statement_timestamp())) AS active
             FROM investigation_tool_run r
            WHERE r.org_id = e.org_id AND r.execution_id = e.execution_id

@@ -4045,6 +4045,9 @@ components:
           enum:
             - succeeded
             - failed
+        interrupted:
+          type: boolean
+          description: Execution ended before the Tool Run finished.
         truncated:
           type: boolean
         modelClipped:
@@ -4121,6 +4124,9 @@ components:
           enum:
             - succeeded
             - failed
+        interrupted:
+          type: boolean
+          description: Execution ended before the Tool Run finished.
         truncated:
           type: boolean
         modelClipped:
@@ -4460,6 +4466,8 @@ components:
         finishedAt:
           $ref: '#/components/schemas/Timestamp'
         truncated:
+          type: boolean
+        modelClipped:
           type: boolean
     MergeIncidentRequest:
       type: object

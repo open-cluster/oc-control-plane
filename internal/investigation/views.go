@@ -54,6 +54,7 @@ type runView struct {
 	FinishedAt    string         `json:"finishedAt"`
 	DurationMs    float64        `json:"durationMs"`
 	WindowApplied *bool          `json:"windowApplied"`
+	Interrupted   bool           `json:"interrupted,omitempty"`
 	ModelClipped  bool           `json:"modelClipped"`
 }
 
@@ -159,6 +160,7 @@ func runViewOf(run ToolRunRead) runView {
 		DurationMs:    float64(run.FinishedAt.Sub(run.StartedAt)) / float64(time.Millisecond),
 		WindowApplied: run.WindowApplied,
 		ModelClipped:  run.ModelClipped,
+		Interrupted:   run.Outcome == RunFailed && run.Error == InterruptedToolRunReason,
 	}
 	if run.IntegrationID != uuid.Nil {
 		rendered.IntegrationID = run.IntegrationID.String()

@@ -2023,6 +2023,7 @@ components:
         windowFrom: { $ref: "#/components/schemas/Timestamp" }
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
         outcome: { type: string, enum: [succeeded, failed] }
+        interrupted: { type: boolean, description: Execution ended before the Tool Run finished. }
         truncated: { type: boolean }
         modelClipped: { type: boolean, description: True if OpenCluster shortened the result or arguments before sending them to the model. }
         windowApplied: { oneOf: [{ type: boolean }, { type: "null" }], description: "True for adapter-supplied effective bounds, false for known fallback bounds, null for legacy unknown bounds." }
@@ -2155,6 +2156,7 @@ components:
         startedAt: { $ref: "#/components/schemas/Timestamp" }
         finishedAt: { $ref: "#/components/schemas/Timestamp" }
         truncated: { type: boolean }
+        modelClipped: { type: boolean }
     MergeIncidentRequest:
       type: object
       additionalProperties: false

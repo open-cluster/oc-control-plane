@@ -150,6 +150,8 @@ type Investigation struct {
 	ConcludedAt         time.Time
 }
 
+const InterruptedToolRunReason = "execution ended before Tool completion"
+
 type ToolRun struct {
 	ID              uuid.UUID
 	IntegrationID   uuid.UUID

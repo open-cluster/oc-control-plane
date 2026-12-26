@@ -54,11 +54,12 @@ func (p *Database) ConversationActivity(ctx context.Context, org, id uuid.UUID, 
 		}
 		if row.RunID != uuid.Nil {
 			item.Tool = &execution.ToolActivity{
-				ToolRunID: row.RunID,
-				Tool:      row.Tool,
-				Status:    row.Outcome,
-				StartedAt: row.StartedAt.Time,
-				Truncated: row.Truncated,
+				ToolRunID:    row.RunID,
+				Tool:         row.Tool,
+				Status:       row.Outcome,
+				StartedAt:    row.StartedAt.Time,
+				Truncated:    row.Truncated,
+				ModelClipped: row.ModelClipped,
 			}
 			if row.FinishedAt.Valid {
 				item.Tool.FinishedAt = &row.FinishedAt.Time

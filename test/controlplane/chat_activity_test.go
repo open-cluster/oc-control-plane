@@ -32,8 +32,8 @@ func TestChatActivityPagesPastSnapshotOnFailedTurn(t *testing.T) {
 	}
 	defer func() { _ = conn.Close(t.Context()) }()
 	_, err = conn.Exec(t.Context(), `INSERT INTO investigation_tool_run
- (org_id,execution_id,tool,arguments,window_from,window_until,started_at,finished_at,outcome,error)
- SELECT org_id,execution_id,'inspect_logs','{"value":"private-input"}',now(),now(),now()-interval '1 second',now(),2,'private-error'
+ (org_id,execution_id,tool,arguments,window_from,window_until,started_at,finished_at,outcome,error,model_clipped)
+ SELECT org_id,execution_id,'inspect_logs','{"value":"private-input"}',now(),now(),now()-interval '1 second',now(),2,'private-error',true
  FROM agent_execution CROSS JOIN generate_series(1,35) WHERE execution_id=$1`, accepted.ExecutionID)
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +54,7 @@ func TestChatActivityPagesPastSnapshotOnFailedTurn(t *testing.T) {
 				ExecutionID, Status, Reason string
 				Tool                        struct {
 					ToolRunID, Tool, Status string
+					ModelClipped            bool
 					StartedAt, FinishedAt   string
 				}
 			}
@@ -70,7 +71,7 @@ func TestChatActivityPagesPastSnapshotOnFailedTurn(t *testing.T) {
 		}
 		for _, item := range page.Items {
 			run := item.Tool
-			if item.ExecutionID != accepted.ExecutionID || item.Status != "failed" || item.Reason != "model_error" || run.ToolRunID == "" || seen[run.ToolRunID] || run.Status != "failed" || run.Tool != "inspect_logs" || run.StartedAt == "" || run.FinishedAt == "" {
+			if item.ExecutionID != accepted.ExecutionID || item.Status != "failed" || item.Reason != "model_error" || run.ToolRunID == "" || seen[run.ToolRunID] || !run.ModelClipped || run.Status != "failed" || run.Tool != "inspect_logs" || run.StartedAt == "" || run.FinishedAt == "" {
 				t.Fatalf("incorrect history: %+v", item)
 			}
 			seen[run.ToolRunID] = true

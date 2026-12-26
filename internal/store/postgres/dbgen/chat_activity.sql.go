@@ -18,7 +18,7 @@ SELECT e.message_sequence::bigint AS sequence, e.execution_id, e.terminal_reason
              THEN 'queued' ELSE e.status END)::text AS status,
        coalesce(r.tool_run_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS run_id,
        coalesce(r.tool, '')::text AS tool, r.started_at, r.finished_at,
-       coalesce(r.truncated, false)::boolean AS truncated,
+       coalesce(r.truncated, false)::boolean AS truncated, coalesce(r.model_clipped,false)::boolean AS model_clipped,
        (CASE WHEN r.outcome = 1 THEN 'succeeded'
              WHEN r.outcome IS NULL AND e.status = 'running' AND e.lease_expires_at > statement_timestamp() THEN 'running'
              WHEN r.outcome IS NULL OR r.error = $1::text THEN 'interrupted'
@@ -53,6 +53,7 @@ type ListChatActivityRow struct {
 	StartedAt      pgtype.Timestamptz
 	FinishedAt     pgtype.Timestamptz
 	Truncated      bool
+	ModelClipped   bool
 	Outcome        string
 }
 
@@ -82,6 +83,7 @@ func (q *Queries) ListChatActivity(ctx context.Context, arg ListChatActivityPara
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.Truncated,
+			&i.ModelClipped,
 			&i.Outcome,
 		); err != nil {
 			return nil, err
