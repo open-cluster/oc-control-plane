@@ -157,7 +157,7 @@ WITH last_reply AS (
         ORDER BY latest.message_sequence DESC LIMIT 1
     ), 0)::bigint AS sequence
 )
-SELECT m.sequence, m.text, e.status, m.provider_message_id,
+SELECT m.sequence, m.text, e.status, e.terminal_reason, m.provider_message_id,
        (e.status = 'completed')::boolean AS unapplied_steering,
        coalesce(CASE WHEN person.disabled_at IS NULL THEN membership.role END, '')::text AS author_role
 FROM agent_execution e

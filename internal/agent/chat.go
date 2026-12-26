@@ -78,13 +78,17 @@ func prepareChatInput(ctx context.Context, db *storage.Database, org uuid.UUID,
 			currentTokens := chatModel.CountTokens([]*message.Msg{current}, nil)
 			for _, previous := range input.Interrupted {
 				marker := "The reply to previous msg ended with status " + string(previous.Status)
+				if previous.AttachmentUnavailable {
+					marker += ". The attachments were unavailable. Do not infer their contents."
+				}
 				if previous.UnappliedSteering {
 					marker = "The previous steering Message belonged to an earlier completed turn and was not applied to that reply."
 				}
-				history := []*message.Msg{
-					chatMessage(previous.Text, previous.Attachments),
-					message.UserMsg("user", marker),
+				var history []*message.Msg
+				if previous.Text != "" || len(previous.Attachments) > 0 {
+					history = append(history, chatMessage(previous.Text, previous.Attachments))
 				}
+				history = append(history, message.UserMsg("user", marker))
 				if err := runtime.Observe(ctx, history); err != nil {
 					return nil, err
 				}

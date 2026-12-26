@@ -113,9 +113,14 @@ func (p *Database) attachmentContent(
 		return content, nil
 	}
 	if p.AttachmentStore == nil || p.AttachmentStore.Location() != location {
-		return nil, attachment.ErrStorageUnavailable
+		return nil, attachment.ErrUnavailable
 	}
-	data, err := p.AttachmentStore.Get(ctx, org, id, size)
+	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	data, err := p.AttachmentStore.Get(readCtx, org, id, size)
+	if errors.Is(err, attachment.ErrUnavailable) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, attachment.ErrStorageUnavailable
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
@@ -117,10 +118,13 @@ func (s *AgentStateSaver) LoadState(ctx context.Context, session string) (*agent
 		return nil, ErrAgentCheckpoint
 	}
 	state, _, err := s.Restore(ctx)
+	if err == nil && state != nil {
+		err = s.RestoreAttachments(ctx, state)
+	}
 	return state, err
 }
 
-// Restore returns the current writer, or uuid.Nil for committed Conversation context.
+// Restore reads reference-only state. Publication never requires attachment bytes.
 func (s *AgentStateSaver) Restore(ctx context.Context) (*agent.AgentState, uuid.UUID, error) {
 	session := s.execution.SessionID()
 	var state *agent.AgentState
@@ -148,9 +152,6 @@ func (s *AgentStateSaver) Restore(ctx context.Context) (*agent.AgentState, uuid.
 		return nil, uuid.Nil, err
 	}
 	if state != nil {
-		if err := s.restoreAttachments(ctx, state); err != nil {
-			return nil, uuid.Nil, err
-		}
 		s.threadCursor.Store(state.ThreadCursor)
 	}
 	return state, writer, nil
@@ -243,6 +244,12 @@ func (p *Database) chatAttachmentBlocks(
 		if err != nil {
 			return nil, err
 		}
+		if row.StorageLocation != "" {
+			file, err := attachment.New(row.Filename, data)
+			if err != nil || file.MediaType != row.MediaType {
+				return nil, attachment.ErrUnavailable
+			}
+		}
 		id := attachmentPrefix + row.AttachmentID.String()
 		var block message.ContentBlock
 		if row.MediaType == "text/plain" {
@@ -264,7 +271,7 @@ func (p *Database) chatAttachmentBlocks(
 	return blocks, nil
 }
 
-func (s *AgentStateSaver) restoreAttachments(ctx context.Context, state *agent.AgentState) error {
+func (s *AgentStateSaver) RestoreAttachments(ctx context.Context, state *agent.AgentState) error {
 	var ids []uuid.UUID
 	targets := make(map[string]*message.ContentBlock)
 	for _, msg := range state.Context {
@@ -277,7 +284,7 @@ func (s *AgentStateSaver) restoreAttachments(ctx context.Context, state *agent.A
 				continue
 			}
 			id, err := uuid.Parse(raw)
-			if err != nil {
+			if err != nil || targets[block.GetID()] != nil {
 				return ErrAgentCheckpoint
 			}
 			ids = append(ids, id)
@@ -302,7 +309,7 @@ func (s *AgentStateSaver) restoreAttachments(ctx context.Context, state *agent.A
 		}
 	}
 	if len(targets) != 0 {
-		return ErrAgentCheckpoint
+		return attachment.ErrUnavailable
 	}
 	return nil
 }

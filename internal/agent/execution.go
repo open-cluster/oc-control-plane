@@ -150,6 +150,15 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 			restored.Context = portableChatHistory(checkpoint.Context)
 			checkpoint = &restored
 		}
+		if err := saver.RestoreAttachments(runCtx, checkpoint); err != nil {
+			if errors.Is(err, attachment.ErrStorageUnavailable) || errors.Is(err, attachment.ErrUnavailable) {
+				return attachmentFailure(ctx, db, org, execution, recoveredUsage, err)
+			}
+			if errors.Is(err, storage.ErrAgentCheckpoint) {
+				return failAgentExecution(ctx, db, org, execution, recoveredUsage)
+			}
+			return err
+		}
 	}
 	lifecycle := &executionReply{
 		AgentStateSaver: saver,
@@ -162,7 +171,10 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	profile.SessionID = execution.SessionID()
 	profile.StateSaver = lifecycle
 	if execution.ConversationID != uuid.Nil {
-		profile.boundaryInput = chatSteeringBoundary(db, org, execution, saver)
+		var interrupt context.CancelCauseFunc
+		runCtx, interrupt = context.WithCancelCause(runCtx)
+		defer interrupt(nil)
+		profile.boundaryInput = chatSteeringBoundary(db, org, execution, saver, interrupt)
 	}
 	profile.Hooks = append(slices.Clone(profile.Hooks), lifecycle)
 
@@ -220,8 +232,11 @@ func (r claimedReply) runNativeReply(
 		stream, err = r.runtime.ResumeReplyStream(runCtx)
 	} else {
 		msg, inputErr := input(runCtx)
+		if errors.Is(inputErr, attachment.ErrStorageUnavailable) || errors.Is(inputErr, attachment.ErrUnavailable) {
+			return nil, usage, attachmentFailure(leaseCtx, r.db, r.org, r.execution, usage, inputErr)
+		}
 		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) ||
-			errors.Is(inputErr, errChatHistoryCompaction) || errors.Is(inputErr, attachment.ErrUnavailable) {
+			errors.Is(inputErr, errChatHistoryCompaction) {
 			return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 		}
 		if inputErr != nil {
@@ -251,6 +266,9 @@ func (r claimedReply) runNativeReply(
 	}
 	if leaseCtx.Err() != nil {
 		return nil, usage, context.Cause(leaseCtx)
+	}
+	if cause := context.Cause(runCtx); errors.Is(cause, attachment.ErrStorageUnavailable) || errors.Is(cause, attachment.ErrUnavailable) {
+		return nil, usage, attachmentFailure(leaseCtx, r.db, r.org, r.execution, usage, cause)
 	}
 	if outcome.unsupportedInput || errors.Is(runErr, context.DeadlineExceeded) ||
 		errors.Is(runErr, storage.ErrAgentCheckpoint) || errors.Is(runErr, authz.ErrNotAMember) {
@@ -345,6 +363,23 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, publishText 
 			}
 		}
 	}
+}
+
+func attachmentFailure(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution, usage investigation.Usage, err error) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if errors.Is(err, attachment.ErrUnavailable) {
+		execution.TerminalReason = "attachment_unavailable"
+		return failAgentExecution(ctx, db, org, execution, usage)
+	}
+	const maxAttempts = 3
+	delay := time.Second << execution.AttachmentFailures
+	if execution.AttachmentFailures < maxAttempts-1 && time.Now().Add(delay).Before(execution.StartedAt.Add(executionBudget+execution.ParkedDuration())) {
+		return db.RetryAttachmentRead(ctx, org, execution, delay)
+	}
+	execution.TerminalReason = "attachment_storage_unavailable"
+	return failAgentExecution(ctx, db, org, execution, usage)
 }
 
 func failAgentExecution(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,

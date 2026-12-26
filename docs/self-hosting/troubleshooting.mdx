@@ -7,6 +7,11 @@ Start with health and readiness, then inspect structured logs using the request 
 
 For webhook failures, distinguish permanent `400` or `401` responses from retryable `429` and `503` responses. For Relay failures, verify outbound connectivity, certificate pins, protocol compatibility, and the closed capability list. For provider failures, check the mounted key file, model name, outbound HTTPS, quota, and timeout. OpenRouter credential rejections indicate HTTP 401. Check that the mounted key is active.
 
+If Chat reports `attachment_unavailable`, check the file and upload it again. For
+`attachment_storage_unavailable`, restore access to the private bucket before
+resubmitting. Chat retries temporary read failures twice. A completed reply can
+still publish while the bucket is offline.
+
 An Investigation ending `concluded` may still be inconclusive or require human input.
 Review its `conclusionStatus`, limitations, and `stoppedBy` before sending a follow-up.
 Interrupted work can resume from its saved checkpoint. Check the current execution

@@ -13,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
+
+	"github.com/open-cluster/oc-control-plane/internal/attachment"
 )
 
 type Store struct {
@@ -75,8 +77,18 @@ func (s *Store) Get(ctx context.Context, org, id uuid.UUID, size int64) ([]byte,
 	result, err := s.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: &s.bucket,
 		Key:    objectKey(org, id),
+	}, func(options *s3.Options) {
+		// The durable execution owns the retry schedule for input reads.
+		options.RetryMaxAttempts = 1
 	})
 	if err != nil {
+		var response interface{ HTTPStatusCode() int }
+		if errors.As(err, &response) {
+			status := response.HTTPStatusCode()
+			if status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+				return nil, attachment.ErrUnavailable
+			}
+		}
 		return nil, err
 	}
 	defer func() { _ = result.Body.Close() }()
@@ -85,7 +97,7 @@ func (s *Store) Get(ctx context.Context, org, id uuid.UUID, size int64) ([]byte,
 		return nil, err
 	}
 	if int64(len(data)) != size {
-		return nil, errors.New("attachment size differs from stored metadata")
+		return nil, attachment.ErrUnavailable
 	}
 	return data, nil
 }

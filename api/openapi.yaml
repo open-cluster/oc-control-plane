@@ -2057,6 +2057,7 @@ components:
         conversationId: { $ref: "#/components/schemas/UUID" }
         investigationId: { $ref: "#/components/schemas/UUID" }
         status: { type: string, enum: [queued, running, needs_input, completed, failed, cancelled], description: An expired execution available for another claim appears as queued. }
+        reason: { type: string, description: Safe reason for a failed or limited result. }
         draftText: { type: string, description: Text generated so far. Replace the displayed provisional text on each snapshot. }
         steeringRevision: { type: integer, format: int64, description: Reload Chat messages when this value changes to refresh their steering status. }
         pendingInput:

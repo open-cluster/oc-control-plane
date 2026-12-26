@@ -461,11 +461,12 @@ type ChatInput struct {
 }
 
 type InterruptedChatInput struct {
-	Sequence          int64
-	Attachments       []message.ContentBlock
-	Text              string
-	Status            execution.Status
-	UnappliedSteering bool
+	AttachmentUnavailable bool
+	Sequence              int64
+	Attachments           []message.ContentBlock
+	Text                  string
+	Status                execution.Status
+	UnappliedSteering     bool
 }
 
 func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim AgentExecution, after int64) (ChatInput, error) {
@@ -521,7 +522,8 @@ func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim Agen
 				continue
 			}
 			input.Interrupted = append(input.Interrupted, InterruptedChatInput{
-				Sequence: row.Sequence, Text: row.Text, Status: execution.Status(row.Status), UnappliedSteering: row.UnappliedSteering,
+				AttachmentUnavailable: row.TerminalReason == "attachment_storage_unavailable" || row.TerminalReason == "attachment_unavailable",
+				Sequence:              row.Sequence, Text: row.Text, Status: execution.Status(row.Status), UnappliedSteering: row.UnappliedSteering,
 			})
 		}
 		return nil
@@ -534,7 +536,9 @@ func (p *Database) AgentChatInput(ctx context.Context, org uuid.UUID, claim Agen
 		sequences = append(sequences, claim.MessageSequence)
 	}
 	for _, prior := range input.Interrupted {
-		sequences = append(sequences, prior.Sequence)
+		if !prior.AttachmentUnavailable {
+			sequences = append(sequences, prior.Sequence)
+		}
 	}
 	blocks, err := p.chatAttachmentBlocks(ctx, org, claim.ConversationID, sequences, nil)
 	if err != nil {

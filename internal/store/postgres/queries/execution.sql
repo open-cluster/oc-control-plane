@@ -4,12 +4,20 @@ SELECT conversation_id, investigation_id FROM agent_execution
 
 -- name: EndAgentLease :exec
 UPDATE agent_execution SET status = sqlc.arg(status)::text, lease_token = NULL, lease_expires_at = NULL,
+       terminal_reason = sqlc.arg(terminal_reason)::text,
        reply_message_sequence = nullif(sqlc.arg(reply_sequence)::bigint, 0),
        pending_input = CASE
            WHEN sqlc.arg(status)::text = 'cancelled' OR (sqlc.arg(status)::text = 'failed' AND NOT coalesce(pending_input ? 'answerDigest', false)) THEN NULL
            WHEN sqlc.arg(status)::text IN ('failed', 'completed') THEN pending_input - ARRAY['answer', 'questions', 'replyId', 'toolCallId', 'iteration', 'parkedMicros']
            ELSE pending_input END
  WHERE org_id = sqlc.arg(org_id) AND execution_id = sqlc.arg(execution_id);
+
+-- name: RetryAttachmentRead :exec
+UPDATE agent_execution
+SET status = 'queued', lease_token = NULL, lease_expires_at = NULL,
+    attachment_failures = attachment_failures + 1,
+    retry_at = clock_timestamp() + sqlc.arg(delay)::text::interval
+WHERE org_id = sqlc.arg(org_id) AND execution_id = sqlc.arg(execution_id);
 
 -- name: LockCurrentExecutionLease :one
 WITH owned AS MATERIALIZED (
@@ -89,6 +97,7 @@ WITH chat AS MATERIALIZED (
     FROM agent_execution e
     JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
     WHERE c.deleted_at IS NULL AND e.status IN ('queued', 'running')
+      AND (e.retry_at IS NULL OR e.retry_at <= statement_timestamp())
       AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
       AND NOT EXISTS (
           SELECT 1 FROM agent_execution head
@@ -116,10 +125,12 @@ ORDER BY created_at, execution_id LIMIT 1;
 -- name: ClaimEligibleAgentExecution :one
 UPDATE agent_execution AS e
 SET status = 'running',
+    retry_at = NULL,
     lease_token = sqlc.arg(lease_token)::uuid,
     lease_expires_at = clock_timestamp() + sqlc.arg(lease_duration)::text::interval,
     started_at = coalesce(e.started_at, clock_timestamp())
 WHERE e.org_id = sqlc.arg(org_id) AND e.execution_id = sqlc.arg(execution_id)
+  AND (e.retry_at IS NULL OR e.retry_at <= clock_timestamp())
   AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
   AND NOT EXISTS (
       SELECT 1 FROM agent_execution head
@@ -129,7 +140,7 @@ WHERE e.org_id = sqlc.arg(org_id) AND e.execution_id = sqlc.arg(execution_id)
 RETURNING e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
-       e.pending_input, EXISTS (
+       e.pending_input, e.attachment_failures, EXISTS (
     SELECT 1 FROM conversation c
     WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'
 ) AS slack_chat;
