@@ -40,7 +40,7 @@ type AgentExecution struct {
 	LeaseToken           uuid.UUID
 	LeaseExpiresAt       *time.Time
 	StartedAt            *time.Time
-	createdAt            time.Time
+	queuedAt             time.Time
 	AttachmentFailures   int32
 	Allowance            time.Duration
 	MaxIterations        int
@@ -372,7 +372,7 @@ func (p *Database) claimEligibleAgentExecution(
 		ReplyMessageSequence: row.ReplyMessageSequence,
 		Status:               executionstate.Status(row.Status),
 		LeaseToken:           row.LeaseToken.Bytes,
-		createdAt:            row.CreatedAt,
+		queuedAt:             row.QueuedAt.Time,
 		AttachmentFailures:   row.AttachmentFailures,
 		Allowance:            time.Duration(row.BudgetSeconds) * time.Second,
 		MaxIterations:        int(row.Iterations),
@@ -594,12 +594,12 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 }
 
 func (execution AgentExecution) recordSettlement(ctx context.Context, status executionstate.Status, usage investigation.Usage) {
-	if execution.StartedAt != nil && !execution.createdAt.IsZero() {
+	if execution.StartedAt != nil {
 		kind := "chat"
 		if execution.InvestigationID != uuid.Nil {
 			kind = "investigation"
 		}
-		observability.ExecutionFinished(ctx, kind, string(status), execution.TerminalReason, execution.StartedAt.Sub(execution.createdAt), time.Since(*execution.StartedAt), execution.ParkedDuration(), usage.InputTokens, usage.OutputTokens)
+		observability.ExecutionFinished(ctx, kind, string(status), execution.TerminalReason, execution.queuedAt, *execution.StartedAt, execution.ParkedDuration(), usage.InputTokens, usage.OutputTokens)
 	}
 }
 

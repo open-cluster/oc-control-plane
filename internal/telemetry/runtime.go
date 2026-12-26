@@ -20,10 +20,13 @@ func duration(ctx context.Context, name string, elapsed time.Duration, labels ..
 	}
 }
 
-func ExecutionFinished(ctx context.Context, kind, status, reason string, queued, elapsed, parked time.Duration, input, output int64) {
+func ExecutionFinished(ctx context.Context, kind, status, reason string, queuedAt, startedAt time.Time, parked time.Duration, input, output int64) {
+	elapsed := time.Since(startedAt)
 	profile := attribute.String("profile", kind)
 	duration(ctx, "oc.execution.duration", elapsed, profile, attribute.String("status", status), attribute.String("reason", reason))
-	duration(ctx, "oc.execution.queue", queued, profile)
+	if !queuedAt.IsZero() {
+		duration(ctx, "oc.execution.queue", startedAt.Sub(queuedAt), profile)
+	}
 	duration(ctx, "oc.execution.active", elapsed-parked, profile)
 	if parked > 0 {
 		duration(ctx, "oc.execution.parked", parked, profile)
