@@ -13,7 +13,9 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
-func chatSteeringBoundary(db *storage.Database, org uuid.UUID, execution storage.AgentExecution, saver *storage.AgentStateSaver, interrupt context.CancelCauseFunc) agent.BoundaryInput {
+func chatSteeringBoundary(db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
+	saver *storage.AgentStateSaver, interrupt context.CancelCauseFunc,
+) agent.BoundaryInput {
 	return func(ctx context.Context) (*agent.ThreadUpdate, error) {
 		cursor := saver.ThreadCursor()
 		through, rows, err := db.AgentChatSteering(ctx, org, execution, int64(cursor))
