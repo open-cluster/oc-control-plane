@@ -123,14 +123,10 @@ const claimEligibleAgentExecution = `-- name: ClaimEligibleAgentExecution :one
 UPDATE agent_execution AS e
 SET status = 'running',
     retry_at = NULL,
-    allowance_seconds = coalesce(e.allowance_seconds, CASE WHEN e.investigation_id IS NULL
-        THEN $1::integer ELSE $2::integer END),
-    max_iterations = coalesce(e.max_iterations, CASE WHEN e.investigation_id IS NULL
-        THEN $3::integer ELSE $4::integer END),
-    lease_token = $5::uuid,
-    lease_expires_at = clock_timestamp() + $6::text::interval,
+    lease_token = $1::uuid,
+    lease_expires_at = clock_timestamp() + $2::text::interval,
     started_at = coalesce(e.started_at, clock_timestamp())
-WHERE e.org_id = $7 AND e.execution_id = $8
+WHERE e.org_id = $3 AND e.execution_id = $4
   AND (e.retry_at IS NULL OR e.retry_at <= clock_timestamp())
   AND (e.status = 'queued' OR (e.status = 'running' AND e.lease_expires_at <= clock_timestamp()))
   AND NOT EXISTS (
@@ -142,22 +138,17 @@ RETURNING e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
        e.pending_input, (CASE WHEN isfinite(e.created_at) THEN e.created_at END)::timestamptz AS queued_at,
-       e.attachment_failures, e.allowance_seconds::integer AS budget_seconds,
-       e.max_iterations::integer AS iterations, EXISTS (
+       e.attachment_failures, EXISTS (
     SELECT 1 FROM conversation c
     WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'
 ) AS slack_chat
 `
 
 type ClaimEligibleAgentExecutionParams struct {
-	ChatSeconds             int32
-	InvestigationSeconds    int32
-	ChatIterations          int32
-	InvestigationIterations int32
-	LeaseToken              uuid.UUID
-	LeaseDuration           string
-	OrgID                   uuid.UUID
-	ExecutionID             uuid.UUID
+	LeaseToken    uuid.UUID
+	LeaseDuration string
+	OrgID         uuid.UUID
+	ExecutionID   uuid.UUID
 }
 
 type ClaimEligibleAgentExecutionRow struct {
@@ -173,17 +164,11 @@ type ClaimEligibleAgentExecutionRow struct {
 	PendingInput         []byte
 	QueuedAt             pgtype.Timestamptz
 	AttachmentFailures   int32
-	BudgetSeconds        int32
-	Iterations           int32
 	SlackChat            bool
 }
 
 func (q *Queries) ClaimEligibleAgentExecution(ctx context.Context, arg ClaimEligibleAgentExecutionParams) (ClaimEligibleAgentExecutionRow, error) {
 	row := q.db.QueryRow(ctx, claimEligibleAgentExecution,
-		arg.ChatSeconds,
-		arg.InvestigationSeconds,
-		arg.ChatIterations,
-		arg.InvestigationIterations,
 		arg.LeaseToken,
 		arg.LeaseDuration,
 		arg.OrgID,
@@ -203,8 +188,6 @@ func (q *Queries) ClaimEligibleAgentExecution(ctx context.Context, arg ClaimElig
 		&i.PendingInput,
 		&i.QueuedAt,
 		&i.AttachmentFailures,
-		&i.BudgetSeconds,
-		&i.Iterations,
 		&i.SlackChat,
 	)
 	return i, err

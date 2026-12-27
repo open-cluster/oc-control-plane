@@ -26,12 +26,16 @@ import (
 )
 
 const (
-	executionLease       = 30 * time.Second
-	executionHeartbeat   = 3 * time.Second
-	executionPoll        = 500 * time.Millisecond
-	completedReplyMarker = "opencluster.completed_reply"
-	limitedReplyMarker   = "opencluster.iteration_limit"
-	checkpointModel      = "opencluster.model"
+	executionLease                = 30 * time.Second
+	executionHeartbeat            = 3 * time.Second
+	executionPoll                 = 500 * time.Millisecond
+	chatExecutionTimeout          = 30 * time.Minute
+	investigationExecutionTimeout = time.Hour
+	chatMaxIterations             = 20 // Match the pinned AgentScope UnifiedAgent default.
+	investigationMaxIterations    = 60
+	completedReplyMarker          = "opencluster.completed_reply"
+	limitedReplyMarker            = "opencluster.iteration_limit"
+	checkpointModel               = "opencluster.model"
 )
 
 // ExecutionProfile supplies current authorized agent configuration for a claim.
@@ -76,6 +80,15 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 	}
 }
 
+// Each claim applies the current runtime limits to the original start time.
+func executionLimits(execution storage.AgentExecution) (deadline time.Time, maxIterations int) {
+	start := execution.StartedAt.Add(execution.ParkedDuration())
+	if execution.InvestigationID != uuid.Nil {
+		return start.Add(investigationExecutionTimeout), investigationMaxIterations
+	}
+	return start.Add(chatExecutionTimeout), chatMaxIterations
+}
+
 func runClaimedExecution(processCtx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
 	prepare PrepareExecution, logger *slog.Logger, modelSecret string, live *executionstate.Live,
 ) error {
@@ -104,6 +117,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		return err
 	}
 
+	deadline, maxIterations := executionLimits(execution)
 	recovering := writer == execution.ID
 	var recoveredUsage investigation.Usage
 	if recovering {
@@ -113,27 +127,31 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 			recovery.Version != 1 ||
 			recovery.ReplyID == "" ||
 			recovery.ReplyID != checkpoint.ReplyID ||
-			recovery.NextIteration < 0 ||
-			recovery.NextIteration > execution.MaxIterations {
+			recovery.NextIteration < 0 {
 			execution.TerminalReason = "invalid_checkpoint"
 			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 		}
 
+		recoveredUsage = checkpointUsage(checkpoint)
+		// AgentScope cannot resume past a lower cap after a deployment.
+		if recovery.Active && recovery.NextIteration > maxIterations {
+			execution.TerminalReason = "iteration_limit"
+			return failAgentExecution(ctx, db, org, execution, recoveredUsage)
+		}
 		if !recovery.Active {
 			if limitedReply(checkpoint) {
 				execution.TerminalReason = "iteration_limit"
 			} else if !completedReply(checkpoint) {
 				execution.TerminalReason = "model_error"
-				return failAgentExecution(ctx, db, org, execution, checkpointUsage(checkpoint))
+				return failAgentExecution(ctx, db, org, execution, recoveredUsage)
 			}
 			if execution.InvestigationID == uuid.Nil {
-				return finishChatReply(ctx, db, org, execution, checkpoint, checkpointUsage(checkpoint), modelSecret)
+				return finishChatReply(ctx, db, org, execution, checkpoint, recoveredUsage, modelSecret)
 			}
 		}
-		recoveredUsage = checkpointUsage(checkpoint)
 	}
 
-	runCtx, stop := context.WithDeadline(ctx, execution.StartedAt.Add(execution.Allowance+execution.ParkedDuration()))
+	runCtx, stop := context.WithDeadline(ctx, deadline)
 	defer stop()
 	if runCtx.Err() != nil {
 		if ctx.Err() != nil {
@@ -186,14 +204,14 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 		AgentStateSaver: saver,
 		modelSecret:     modelSecret,
 		modelIdentity:   modelIdentity,
-		maxIterations:   execution.MaxIterations,
+		maxIterations:   maxIterations,
 		done:            make(chan struct{}),
 	}
 	if logger != nil {
 		lifecycle.logger = logger.With(slog.String("org_id", org.String()), slog.String("execution_id", execution.ID.String()))
 	}
 	profile.SessionID = execution.SessionID()
-	profile.MaxIterations = execution.MaxIterations
+	profile.MaxIterations = maxIterations
 	profile.StateSaver = lifecycle
 	if execution.ConversationID != uuid.Nil {
 		var interrupt context.CancelCauseFunc
@@ -438,7 +456,8 @@ func attachmentFailure(ctx context.Context, db *storage.Database, org uuid.UUID,
 	}
 	const maxAttempts = 3
 	delay := time.Second << execution.AttachmentFailures
-	if execution.AttachmentFailures < maxAttempts-1 && time.Now().Add(delay).Before(execution.StartedAt.Add(execution.Allowance+execution.ParkedDuration())) {
+	deadline, _ := executionLimits(execution)
+	if execution.AttachmentFailures < maxAttempts-1 && time.Now().Add(delay).Before(deadline) {
 		err := db.RetryAttachmentRead(ctx, org, execution, delay)
 		if err == nil {
 			observability.Recovery(ctx, "attachment_retry")
