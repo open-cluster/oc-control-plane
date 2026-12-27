@@ -121,6 +121,12 @@ func TestChatTextStreamsThroughProxyBeforeCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close(t.Context()) }()
+	// A recovering worker may have a different provider key.
+	if _, err := conn.Exec(t.Context(), `ALTER TABLE agent_checkpoint ADD CONSTRAINT safe_terminal
+		CHECK (NOT (state->'middleware_context' ? 'opencluster.completed_reply')
+		       OR position('streaming-canary-provider-key' in state::text) = 0)`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := conn.Exec(t.Context(), "CREATE EXTENSION pg_stat_statements"); err != nil {
 		t.Fatal(err)
 	}

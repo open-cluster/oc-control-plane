@@ -158,7 +158,7 @@ func (p *Database) AgentChatSteering(ctx context.Context, org uuid.UUID, claim A
 	for i, row := range messages {
 		sequences[i] = row.Sequence
 	}
-	blocks, err := p.chatAttachmentBlocks(ctx, org, claim.ConversationID, sequences, nil)
+	blocks, err := p.chatAttachmentBlocks(ctx, org, claim.ConversationID, sequences, nil, nil)
 	for i := range messages {
 		messages[i].Attachments = blocks[messages[i].Sequence]
 	}

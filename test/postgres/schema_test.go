@@ -43,6 +43,8 @@ VALUES ($1,'Organization A')`, org); err != nil {
 	}
 }
 
+var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery"}
+
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
 	dsn := postgresDSN(t)
@@ -55,7 +57,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments"}) {
+	if !reflect.DeepEqual(applied, currentMigrations) {
 		t.Fatalf("fresh migration applied %v, want the current migration history", applied)
 	}
 	if applied, err := migrateTestDatabase(database, ctx); err != nil || len(applied) != 0 {
@@ -265,7 +267,7 @@ func TestLifecycleMigrationPreservesRetainedInvestigationWithoutExecution(t *tes
 	}
 	database := openDatabaseForTest(t, dsn)
 	applied, err := migrateTestDatabase(database, ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{"0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments"}) {
+	if err != nil || !reflect.DeepEqual(applied, currentMigrations[1:]) {
 		t.Fatalf("forward migration = %v: %v", applied, err)
 	}
 	report, err := database.Investigation(ctx, org, retained)
@@ -430,7 +432,7 @@ func TestBaselineFailureRollsBackCompletely(t *testing.T) {
 	if _, err := connection.Exec(ctx, `DROP TRIGGER reject_migration_commit ON public.schema_migration`); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments"}) {
+	if applied, err := migrateTestDatabase(database, ctx); err != nil || !reflect.DeepEqual(applied, currentMigrations) {
 		t.Fatalf("retry after failed migration = %v, %v", applied, err)
 	}
 }

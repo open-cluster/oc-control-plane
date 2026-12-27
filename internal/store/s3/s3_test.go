@@ -33,11 +33,11 @@ func TestPrivateObject(t *testing.T) {
 	if err = store.Put(t.Context(), org, id, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	data, err := store.Get(t.Context(), org, id, 5)
+	data, err := store.Get(t.Context(), org, id, 5, false)
 	if err != nil || !bytes.Equal(data, []byte("hello")) {
 		t.Fatalf("read %q: %v", data, err)
 	}
-	if _, err = store.Get(t.Context(), org, id, 4); err == nil {
+	if _, err = store.Get(t.Context(), org, id, 4, false); err == nil {
 		t.Fatal("accepted more bytes than recorded")
 	}
 	if err = store.Delete(t.Context(), org, id); err != nil {

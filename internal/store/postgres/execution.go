@@ -39,6 +39,8 @@ type AgentExecution struct {
 	LeaseToken           uuid.UUID
 	LeaseExpiresAt       *time.Time
 	StartedAt            *time.Time
+	AttachmentFailures   int32
+	TerminalReason       string
 	acceptedMessage      conversation.Message
 	pendingInput         *agentInput
 }
@@ -359,6 +361,7 @@ func (p *Database) claimEligibleAgentExecution(
 		ReplyMessageSequence: row.ReplyMessageSequence,
 		Status:               executionstate.Status(row.Status),
 		LeaseToken:           row.LeaseToken.Bytes,
+		AttachmentFailures:   row.AttachmentFailures,
 	}, row.LeaseExpiresAt, row.StartedAt, row.PendingInput)
 	if err != nil {
 		return AgentExecution{}, err
@@ -387,10 +390,11 @@ func endAgentLease(
 	execution AgentExecution, status executionstate.Status, replySequence int64,
 ) error {
 	if err := queries.EndAgentLease(ctx, dbgen.EndAgentLeaseParams{
-		OrgID:         organization,
-		ExecutionID:   execution.ID,
-		Status:        string(status),
-		ReplySequence: replySequence,
+		OrgID:          organization,
+		ExecutionID:    execution.ID,
+		Status:         string(status),
+		ReplySequence:  replySequence,
+		TerminalReason: execution.TerminalReason,
 	}); err != nil {
 		return err
 	}
@@ -398,6 +402,16 @@ func endAgentLease(
 		return err
 	}
 	return finishAgentCheckpoint(ctx, queries, organization, execution, status)
+}
+
+func (p *Database) RetryAttachmentRead(ctx context.Context, org uuid.UUID, execution AgentExecution, delay time.Duration) error {
+	return p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+		return p.queries.WithTx(tx).RetryAttachmentRead(ctx, dbgen.RetryAttachmentReadParams{
+			OrgID:       org,
+			ExecutionID: execution.ID,
+			Delay:       delay.String(),
+		})
+	})
 }
 
 func (p *Database) withAgentLease(ctx context.Context, organization uuid.UUID, execution AgentExecution, action func(pgx.Tx) error) error {

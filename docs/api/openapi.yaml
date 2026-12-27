@@ -4281,6 +4281,9 @@ components:
             - failed
             - cancelled
           description: An expired execution available for another claim appears as queued.
+        reason:
+          type: string
+          description: Safe reason for a failed or limited result.
         draftText:
           type: string
           description: Text generated so far. Replace the displayed provisional text on each snapshot.

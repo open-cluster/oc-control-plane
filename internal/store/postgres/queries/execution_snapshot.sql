@@ -1,5 +1,5 @@
 -- name: GetChatExecutionSnapshot :one
-SELECT e.execution_id, c.conversation_id, (CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
+SELECT e.execution_id, c.conversation_id, e.terminal_reason, (CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
                                      THEN 'queued' ELSE e.status END)::text AS status,
            coalesce(CASE WHEN (e.status = 'running' AND e.lease_expires_at > statement_timestamp()) AND EXISTS (
                SELECT 1 FROM conversation_message input_message

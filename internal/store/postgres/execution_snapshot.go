@@ -50,6 +50,7 @@ func readChatExecutionSnapshot(ctx context.Context, queries *dbgen.Queries, view
 		ConversationID:   row.ConversationID,
 		Status:           execution.Status(row.Status),
 		LeaseToken:       row.LiveLeaseToken,
+		Reason:           row.TerminalReason,
 		SteeringRevision: row.SteeringRevision,
 	}
 	err = readExecutionSnapshotReply(&snapshot, row.MessageSequence, row.MessageText, row.PendingInput, false)

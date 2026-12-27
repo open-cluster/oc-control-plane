@@ -77,20 +77,23 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 ) error {
 	ctx, revoke := context.WithCancelCause(processCtx)
 	monitored := make(chan struct{})
-	go func() {
+	go func(claim storage.AgentExecution) {
 		defer close(monitored)
-		renewExecution(ctx, db, org, execution, revoke)
-	}()
+		renewExecution(ctx, db, org, claim, revoke)
+	}(execution)
 	defer func() {
 		revoke(nil)
 		<-monitored
 	}()
 	saver := db.AgentStateSaver(org, execution)
-	checkpoint, writer, err := saver.Restore(ctx)
+	restoreCtx, cancelRestore := context.WithTimeout(ctx, executionLease)
+	checkpoint, writer, err := saver.Restore(restoreCtx)
+	cancelRestore()
 	if err == nil {
 		err = saver.ValidateAskUserResume(checkpoint)
 	}
-	if errors.Is(err, storage.ErrAgentCheckpoint) || errors.Is(err, attachment.ErrUnavailable) {
+	if errors.Is(err, storage.ErrAgentCheckpoint) {
+		execution.TerminalReason = "invalid_checkpoint"
 		return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 	}
 	if err != nil {
@@ -150,9 +153,19 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 			restored.Context = portableChatHistory(checkpoint.Context)
 			checkpoint = &restored
 		}
+		if err := saver.RestoreAttachments(runCtx, checkpoint); err != nil {
+			if errors.Is(err, attachment.ErrStorageUnavailable) || errors.Is(err, attachment.ErrUnavailable) {
+				return attachmentFailure(ctx, db, org, execution, recoveredUsage, err)
+			}
+			if errors.Is(err, storage.ErrAgentCheckpoint) {
+				return failAgentExecution(ctx, db, org, execution, recoveredUsage)
+			}
+			return err
+		}
 	}
 	lifecycle := &executionReply{
 		AgentStateSaver: saver,
+		modelSecret:     modelSecret,
 		modelIdentity:   modelIdentity,
 		done:            make(chan struct{}),
 	}
@@ -162,7 +175,10 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	profile.SessionID = execution.SessionID()
 	profile.StateSaver = lifecycle
 	if execution.ConversationID != uuid.Nil {
-		profile.boundaryInput = chatSteeringBoundary(db, org, execution, saver)
+		var interrupt context.CancelCauseFunc
+		runCtx, interrupt = context.WithCancelCause(runCtx)
+		defer interrupt(nil)
+		profile.boundaryInput = chatSteeringBoundary(db, org, execution, saver, interrupt)
 	}
 	profile.Hooks = append(slices.Clone(profile.Hooks), lifecycle)
 
@@ -220,8 +236,11 @@ func (r claimedReply) runNativeReply(
 		stream, err = r.runtime.ResumeReplyStream(runCtx)
 	} else {
 		msg, inputErr := input(runCtx)
+		if errors.Is(inputErr, attachment.ErrStorageUnavailable) || errors.Is(inputErr, attachment.ErrUnavailable) {
+			return nil, usage, attachmentFailure(leaseCtx, r.db, r.org, r.execution, usage, inputErr)
+		}
 		if errors.Is(inputErr, authz.ErrNotAMember) || errors.Is(inputErr, storage.ErrAgentToolRunUnavailable) ||
-			errors.Is(inputErr, errChatHistoryCompaction) || errors.Is(inputErr, attachment.ErrUnavailable) {
+			errors.Is(inputErr, errChatHistoryCompaction) {
 			return nil, usage, failAgentExecution(leaseCtx, r.db, r.org, r.execution, usage)
 		}
 		if inputErr != nil {
@@ -251,6 +270,9 @@ func (r claimedReply) runNativeReply(
 	}
 	if leaseCtx.Err() != nil {
 		return nil, usage, context.Cause(leaseCtx)
+	}
+	if cause := context.Cause(runCtx); errors.Is(cause, attachment.ErrStorageUnavailable) || errors.Is(cause, attachment.ErrUnavailable) {
+		return nil, usage, attachmentFailure(leaseCtx, r.db, r.org, r.execution, usage, cause)
 	}
 	if outcome.unsupportedInput || errors.Is(runErr, context.DeadlineExceeded) ||
 		errors.Is(runErr, storage.ErrAgentCheckpoint) || errors.Is(runErr, authz.ErrNotAMember) {
@@ -347,6 +369,23 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, publishText 
 	}
 }
 
+func attachmentFailure(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution, usage investigation.Usage, err error) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if errors.Is(err, attachment.ErrUnavailable) {
+		execution.TerminalReason = "attachment_unavailable"
+		return failAgentExecution(ctx, db, org, execution, usage)
+	}
+	const maxAttempts = 3
+	delay := time.Second << execution.AttachmentFailures
+	if execution.AttachmentFailures < maxAttempts-1 && time.Now().Add(delay).Before(execution.StartedAt.Add(executionBudget+execution.ParkedDuration())) {
+		return db.RetryAttachmentRead(ctx, org, execution, delay)
+	}
+	execution.TerminalReason = "attachment_storage_unavailable"
+	return failAgentExecution(ctx, db, org, execution, usage)
+}
+
 func failAgentExecution(ctx context.Context, db *storage.Database, org uuid.UUID, execution storage.AgentExecution,
 	usage investigation.Usage,
 ) error {
@@ -358,6 +397,7 @@ type executionReply struct {
 	*storage.AgentStateSaver
 	logger        *slog.Logger
 	modelIdentity string
+	modelSecret   string
 	completed     atomic.Bool
 	done          chan struct{}
 }
@@ -393,6 +433,7 @@ func (r *executionReply) SaveState(ctx context.Context, session string, state *a
 		state.MiddlewareState[checkpointModel] = r.modelIdentity
 	}
 	if completed {
+		sanitizeAnswer(state, r.modelSecret)
 		state.MiddlewareState[completedReplyMarker] = state.ReplyID
 	}
 	return r.AgentStateSaver.SaveState(ctx, session, state)
