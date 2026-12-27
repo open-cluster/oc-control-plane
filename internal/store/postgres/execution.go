@@ -40,8 +40,6 @@ type AgentExecution struct {
 	LeaseExpiresAt       *time.Time
 	StartedAt            *time.Time
 	AttachmentFailures   int32
-	Allowance            time.Duration
-	MaxIterations        int
 	TerminalReason       string
 	usage                investigation.Usage
 	acceptedMessage      conversation.Message
@@ -345,14 +343,10 @@ func (p *Database) claimEligibleAgentExecution(
 ) (AgentExecution, error) {
 	queries := p.queries.WithTx(tx)
 	row, err := queries.ClaimEligibleAgentExecution(ctx, dbgen.ClaimEligibleAgentExecutionParams{
-		ChatSeconds:             int32(executionstate.ChatAllowance / time.Second),
-		InvestigationSeconds:    int32(executionstate.InvestigationAllowance / time.Second),
-		ChatIterations:          executionstate.ChatIterations,
-		InvestigationIterations: executionstate.InvestigationIterations,
-		OrgID:                   organization,
-		ExecutionID:             id,
-		LeaseToken:              uuid.New(),
-		LeaseDuration:           leaseFor.String(),
+		OrgID:         organization,
+		ExecutionID:   id,
+		LeaseToken:    uuid.New(),
+		LeaseDuration: leaseFor.String(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentExecution{}, ErrAgentExecutionUnavailable
@@ -369,8 +363,6 @@ func (p *Database) claimEligibleAgentExecution(
 		Status:               executionstate.Status(row.Status),
 		LeaseToken:           row.LeaseToken.Bytes,
 		AttachmentFailures:   row.AttachmentFailures,
-		Allowance:            time.Duration(row.BudgetSeconds) * time.Second,
-		MaxIterations:        int(row.Iterations),
 	}, row.LeaseExpiresAt, row.StartedAt, row.PendingInput)
 	if err != nil {
 		return AgentExecution{}, err
