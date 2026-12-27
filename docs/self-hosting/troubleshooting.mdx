@@ -15,10 +15,16 @@ still publish while the bucket is offline.
 An Investigation ending `concluded` may still be inconclusive or require human input.
 Review its `conclusionStatus`, limitations, and `stoppedBy` before sending a follow-up.
 
-New Investigations have up to one hour and 60 reasoning rounds, with the final five minutes reserved for reporting.
+Investigations have up to one hour and 60 reasoning rounds, with the final five minutes reserved for reporting.
 Chat has 30 minutes and 20 rounds. Waiting for a requested answer pauses the Chat clock.
 Reconnecting does not restart the clock or cancel work. Use Stop to cancel.
 If you reach a limit, check the saved Tool Runs and narrow the time window or scope of your next request.
+
+After a restart or failover, the worker that resumes the request applies its current limits.
+Time since the first start (including downtime but excluding time waiting for your answer)
+and completed rounds still count. Higher limits can extend the request. Lower limits can
+end it immediately. To keep limits unchanged for active requests, let them finish before upgrading.
+
 Interrupted work can resume from its saved checkpoint. Check the current execution
 status before starting another Investigation.
 If a worker stops after a Tool Run finishes but before the agent saves its
