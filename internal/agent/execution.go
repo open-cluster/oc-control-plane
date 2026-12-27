@@ -104,10 +104,16 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	var recoveredUsage investigation.Usage
 	if recovering {
 		recovery := checkpoint.ReplyRecovery
-		if recovery == nil || recovery.Version != 1 || recovery.ReplyID == "" || recovery.ReplyID != checkpoint.ReplyID || recovery.NextIteration < 0 || recovery.NextIteration > execution.MaxIterations {
+		if recovery == nil ||
+			recovery.Version != 1 ||
+			recovery.ReplyID == "" ||
+			recovery.ReplyID != checkpoint.ReplyID ||
+			recovery.NextIteration < 0 ||
+			recovery.NextIteration > execution.MaxIterations {
 			execution.TerminalReason = "invalid_checkpoint"
 			return failAgentExecution(ctx, db, org, execution, investigation.Usage{})
 		}
+
 		if !recovery.Active {
 			if limitedReply(checkpoint) {
 				execution.TerminalReason = "iteration_limit"
