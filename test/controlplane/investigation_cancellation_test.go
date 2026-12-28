@@ -117,7 +117,7 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	}
 	assertCounters()
 	if status, body = plane.call(t, http.MethodPost, path, nil); status != http.StatusConflict {
-		t.Fatalf("repeated cancellation = %d", status)
+		t.Fatalf("repeated cancellation = %d: %s", status, body)
 	}
 	assertCounters()
 	foreign := plane.base(neighbourOrg) + "/investigations/" + runningID + "/cancel"
