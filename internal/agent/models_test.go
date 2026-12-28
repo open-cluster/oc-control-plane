@@ -17,6 +17,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
 
 	ocagent "github.com/open-cluster/oc-control-plane/internal/agent"
@@ -218,6 +219,14 @@ func TestAnthropicOutputAllowance(t *testing.T) {
 }
 
 func TestOpenRouterPolicyAndContinuation(t *testing.T) {
+	run := investigation.ToolRun{
+		Content: map[string]any{
+			"log":   strings.Repeat("界\n", 12000) + "decisive tail",
+			"value": json.Number("9007199254740993"),
+		},
+		Outcome: investigation.RunSucceeded,
+	}
+	investigation.PrepareToolObservation(&run)
 	var requests atomic.Int32
 	textReceived := make(chan struct{})
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -277,6 +286,19 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		if number == 2 {
+			var frames []struct {
+				Role    string
+				Content json.RawMessage
+			}
+			if err := json.Unmarshal(request.Messages, &frames); err != nil || len(frames) == 0 {
+				t.Error("missing model messages")
+				return
+			}
+			last := frames[len(frames)-1]
+			var content string
+			if last.Role != "tool" || json.Unmarshal(last.Content, &content) != nil || content != *run.ObservationText {
+				t.Errorf("provider saw incomplete result, role %q, bytes %d, want %d", last.Role, len(content), len(*run.ObservationText))
+			}
 			for _, marker := range []string{`"reasoning_details"`, `"signed-fixture"`, `"encrypted-fixture"`, `"tool_call_id":"lookup-1"`} {
 				if !bytes.Contains(request.Messages, []byte(marker)) {
 					t.Errorf("continuation omitted %s", marker)
@@ -355,7 +377,7 @@ func TestOpenRouterPolicyAndContinuation(t *testing.T) {
 			Type:   "tool_result",
 			ID:     call.ID,
 			Name:   call.Name,
-			Output: "8443",
+			Output: []message.ContentBlock{message.TextBlock{Type: "text", Text: *run.ObservationText}},
 		}},
 	})
 	if reply, err := chat.Chat(ctx, restored.Context); err != nil || reply.GetTextContent() != `{"summary":"checkout"}` {
@@ -600,4 +622,79 @@ func fixtureModel(t *testing.T, provider, endpoint string) model.ChatModel {
 
 func writeOpenRouterFrame(w http.ResponseWriter, choices string) {
 	_, _ = fmt.Fprintf(w, "data: {\"id\":\"reply\",\"model\":\"fixture\",\"object\":\"chat.completion.chunk\",\"created\":1,\"choices\":%s}\n\n", choices)
+}
+
+func TestOpenRouterNativeCompaction(t *testing.T) {
+	var summaries, rounds atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Stream   bool
+			Messages json.RawMessage
+			Tools    json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.Stream {
+			if rounds.Add(1) == 1 {
+				w.Header().Set("Content-Type", "text/event-stream")
+				writeOpenRouterFrame(w, `[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"read","type":"function","function":{"name":"read_logs","arguments":"{}"}}]}}]`)
+				writeOpenRouterFrame(w, `[{"index":0,"finish_reason":"tool_calls","delta":{}}]`)
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			if !bytes.Contains(request.Messages, []byte("slow read")) || !bytes.Contains(request.Messages, []byte("checkout-latency")) || !bytes.Contains(request.Messages, []byte("decisive tail")) {
+				t.Error("continuation lost the native summary or retained Tool result")
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeOpenRouterFrame(w, `[{"index":0,"delta":{"content":"Checking logs"}}]`)
+			writeOpenRouterFrame(w, `[{"index":0,"finish_reason":"stop","delta":{}}]`)
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		if !bytes.Contains(request.Messages, []byte("checkout-latency")) || !bytes.Contains(request.Tools, []byte("generate_structured_output")) {
+			t.Error("native summary request lost the incident or structured output schema")
+		}
+		summaries.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"summary","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"summary-tool","type":"function","function":{"name":"generate_structured_output","arguments":"{\"task_overview\":\"checkout-latency\",\"current_state\":\"observed\",\"important_discoveries\":\"slow read\",\"next_steps\":\"inspect logs\",\"context_to_preserve\":\"UTC\"}"}}]}}]}`)
+	}))
+	defer provider.Close()
+	logs := tool.NewFunctionTool("read_logs", "Read the incident logs", json.RawMessage(`{"type":"object"}`), func(context.Context, map[string]any) (any, error) {
+		run := investigation.ToolRun{
+			Outcome: investigation.RunSucceeded,
+			Content: strings.Repeat("event-detail ", 4050) + "decisive tail",
+		}
+		investigation.PrepareToolObservation(&run)
+		return tool.NewTextResponse(*run.ObservationText), nil
+	})
+	logs.ReadOnly = true
+	runtime, err := ocagent.NewAgent(ocagent.Config{
+		Toolkit:         tool.NewToolkit(logs),
+		Name:            "chat",
+		SessionID:       "test",
+		Model:           fixtureModel(t, "openrouter", provider.URL),
+		ToolConcurrency: 1,
+		Context:         agent.ContextConfig{ContextSize: 16_000},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	events, err := runtime.ReplyStream(ctx, "checkout-latency")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var end event.ReplyEndEvent
+	for item := range events {
+		if e, ok := item.(event.ReplyEndEvent); ok {
+			end = e
+		}
+	}
+	after := runtime.ThreadView()
+	if end.FinishedReason != types.ReplyCompleted || summaries.Load() != 1 || after.InputTokens >= after.Window || rounds.Load() != 2 {
+		t.Fatalf("compaction ended with %d tokens, %d summaries, %d model rounds and outcome %v", after.InputTokens, summaries.Load(), rounds.Load(), end.FinishedReason)
+	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/google/uuid"
@@ -79,6 +80,20 @@ func (profile *ExecutionProfile) UseIntegrationTools(
 	// structured results before its plain-text elision can split a JSON record.
 	if profile.Context.ToolResultLimit <= 0 {
 		profile.Context.ToolResultLimit = 50_000
+	}
+	window := profile.Context.ContextSize
+	if window <= 0 {
+		window = model.ResolveContextSize(profile.Model, 0)
+	}
+	if window > 0 {
+		// AgentScope can retain an entire recent call/result pair through
+		// compaction. Leave room for instructions, schemas and the summary.
+		// Match the native compression trigger when no override was supplied.
+		trigger := profile.Context.TriggerRatio
+		if trigger <= 0 || trigger > 0.9 {
+			trigger = 0.8
+		}
+		profile.Context.ToolResultLimit = min(profile.Context.ToolResultLimit, int(float64(window)*trigger))
 	}
 	limit := profile.Context.ToolResultLimit
 	for _, name := range slices.Sorted(maps.Keys(operations)) {
