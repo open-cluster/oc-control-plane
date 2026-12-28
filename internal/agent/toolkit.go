@@ -256,8 +256,7 @@ func runIntegrationTool(
 			run.WindowApplied = &applied
 		}
 	}
-	investigation.PrepareToolObservation(&run, credential)
-	retentionClipped := run.ModelClipped
+	retentionClipped := investigation.PrepareToolObservation(&run, credential)
 	text := *run.ObservationText
 	if sample, clipped := agent.TruncateToolResult(text, tokenLimit); clipped {
 		run.ModelClipped = true

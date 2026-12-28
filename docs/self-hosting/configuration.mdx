@@ -221,6 +221,7 @@ Use `oc.execution.duration` to compare terminal outcomes by profile and reason.
 `oc.execution.queue` measures the initial wait. `oc.execution.active` includes recovery delays
 and excludes time parked for input. `oc.execution.parked` reports that wait separately.
 These timings are recorded when a worker commits a completed or failed result.
+`oc.execution.cancellations` counts committed cancellations. `oc.tool.interruptions` counts unfinished Tool Runs closed when the execution loses or releases its lease.
 `oc.execution.recovery` counts retries, checkpoint restores and lease losses.
 
 Compare `oc.tool.duration` with `oc.relay.sessions`, `oc.relay.job_age` at dispatch and
