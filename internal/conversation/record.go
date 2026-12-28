@@ -88,6 +88,8 @@ type Message struct {
 	SourceReference         string
 	ExecutionID             uuid.UUID
 	SteeringStatus          string
+	ExecutionStatus         string
+	ExecutionReason         string
 	CreatedAt               time.Time
 }
 
@@ -141,16 +143,8 @@ type MessagePage struct {
 	Next     string
 }
 
-type Activity struct {
-	Sequence    int64                   `json:"sequence"`
-	ExecutionID uuid.UUID               `json:"executionId"`
-	Status      execution.Status        `json:"status"`
-	Reason      string                  `json:"reason,omitempty"`
-	Tool        *execution.ToolActivity `json:"tool,omitempty"`
-}
-
 type Store interface {
-	ConversationActivity(ctx context.Context, org, id uuid.UUID, limit int, cursor string) ([]Activity, string, error)
+	ExecutionToolRuns(ctx context.Context, org, chat, id uuid.UUID, limit int, cursor string) ([]execution.ToolActivity, string, error)
 	OpenConversation(ctx context.Context, who authz.Principal, org uuid.UUID,
 		wanted NewConversation) (Conversation, error)
 	QueryConversations(ctx context.Context, who authz.Principal,

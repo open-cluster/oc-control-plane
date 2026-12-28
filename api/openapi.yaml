@@ -838,20 +838,6 @@ paths:
       responses:
         "204": { description: Conversation deleted. }
         default: { $ref: "#/components/responses/ErrorResponse" }
-  /api/v1/conversations/{conversation}/activity:
-    parameters: *conversation-path
-    get:
-      <<: *privileged-read
-      operationId: listConversationActivity
-      summary: List Chat execution activity
-      description: Read execution outcomes and Tool Runs in Message sequence and Tool Run ID order. An execution without Tool Runs has one entry without a tool. Refresh after completion to reconcile live changes.
-      tags: [Conversations]
-      parameters:
-        - { $ref: "#/components/parameters/Limit" }
-        - { $ref: "#/components/parameters/Cursor" }
-      responses:
-        "200": { description: A bounded page of Chat activity., content: { application/json: { schema: { $ref: "#/components/schemas/ConversationActivityPage" } } } }
-        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations/{conversation}/messages:
     parameters: *conversation-path
     get:
@@ -911,6 +897,20 @@ paths:
       tags: [Conversations]
       responses:
         "200": { $ref: "#/components/responses/ExecutionSnapshot" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/conversations/{conversation}/executions/{execution}/tool-runs:
+    parameters: *chat-execution-path
+    get:
+      <<: *privileged-read
+      operationId: listExecutionToolRuns
+      summary: List Tool Runs for one Chat execution
+      description: Page through authorized Tool Run metadata in Tool Run ID order.
+      tags: [Conversations]
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+      responses:
+        "200": { description: A bounded page of Chat activity., content: { application/json: { schema: { $ref: "#/components/schemas/ExecutionToolRunPage" } } } }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations/{conversation}/executions/{execution}/events:
     parameters: *chat-execution-path
@@ -2025,7 +2025,7 @@ components:
         outcome: { type: string, enum: [succeeded, failed] }
         interrupted: { type: boolean, description: Execution ended before the Tool Run finished. }
         truncated: { type: boolean }
-        modelClipped: { type: boolean, description: True if OpenCluster shortened the result or arguments before sending them to the model. }
+        modelClipped: { type: boolean, description: Whether the model received a smaller projection of the retained observation. Older Tool Runs can also flag retention loss here. }
         windowApplied: { oneOf: [{ type: boolean }, { type: "null" }], description: "True for adapter-supplied effective bounds, false for known fallback bounds, null for legacy unknown bounds." }
         summary: { type: string }
         sources: { type: array, items: { type: string, maxLength: 2048 } }
@@ -2247,6 +2247,8 @@ components:
         attachments: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
         sourceReference: { type: string, maxLength: 1024 }
         executionId: { $ref: "#/components/schemas/UUID", description: Execution that accepted the user Message or produced the assistant reply in Chat. }
+        executionStatus: { type: string, enum: [queued, running, needs_input, failed, cancelled, completed] }
+        executionReason: { type: string }
         steeringStatus: { type: string, enum: [accepted, applied, unapplied], description: The current outcome of an instruction for an existing execution. }
         createdAt: { $ref: "#/components/schemas/Timestamp" }
     ConversationList:
@@ -2256,25 +2258,13 @@ components:
       properties:
         <<: *page-metadata
         items: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
-    ConversationActivityPage:
+    ExecutionToolRunPage:
       type: object
       additionalProperties: false
       required: [items, next, total]
       properties:
         <<: *page-metadata
-        items:
-          type: array
-          maxItems: 200
-          items:
-            type: object
-            additionalProperties: false
-            required: [sequence, executionId, status]
-            properties:
-              sequence: { type: integer, format: int64, minimum: 1 }
-              executionId: { $ref: "#/components/schemas/UUID" }
-              status: { type: string, enum: [queued, running, needs_input, failed, cancelled, completed] }
-              reason: { type: string }
-              tool: { $ref: "#/components/schemas/ExecutionToolActivity" }
+        items: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/ExecutionToolActivity" } }
     ConversationMessagePage:
       type: object
       additionalProperties: false

@@ -36,6 +36,8 @@ type messageView struct {
 	Text            string            `json:"text"`
 	SourceReference string            `json:"sourceReference,omitempty"`
 	ExecutionID     uuid.UUID         `json:"executionId,omitzero"`
+	ExecutionStatus string            `json:"executionStatus,omitempty"`
+	ExecutionReason string            `json:"executionReason,omitempty"`
 	SteeringStatus  string            `json:"steeringStatus,omitempty"`
 	CreatedAt       string            `json:"createdAt"`
 }
@@ -72,6 +74,8 @@ func messageViewOf(message Message) messageView {
 		Text:            message.Text,
 		ExecutionID:     message.ExecutionID,
 		SteeringStatus:  message.SteeringStatus,
+		ExecutionStatus: message.ExecutionStatus,
+		ExecutionReason: message.ExecutionReason,
 		SourceReference: message.SourceReference,
 		CreatedAt:       stamp(message.CreatedAt),
 	}

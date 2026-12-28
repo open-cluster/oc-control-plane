@@ -12,11 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const listChatActivity = `-- name: ListChatActivity :many
-SELECT e.message_sequence::bigint AS sequence, e.execution_id, e.terminal_reason,
-       (CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
-             THEN 'queued' ELSE e.status END)::text AS status,
-       coalesce(r.tool_run_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS run_id,
+const listExecutionToolRuns = `-- name: ListExecutionToolRuns :many
+SELECT coalesce(r.tool_run_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS run_id,
        coalesce(r.tool, '')::text AS tool, r.started_at, r.finished_at,
        coalesce(r.truncated, false)::boolean AS truncated, coalesce(r.model_clipped,false)::boolean AS model_clipped,
        (CASE WHEN r.outcome = 1 THEN 'succeeded'
@@ -26,58 +23,48 @@ SELECT e.message_sequence::bigint AS sequence, e.execution_id, e.terminal_reason
 FROM agent_execution e
 JOIN conversation c ON c.org_id = e.org_id AND c.conversation_id = e.conversation_id
 LEFT JOIN investigation_tool_run r ON r.org_id = e.org_id AND r.execution_id = e.execution_id
-WHERE e.org_id = $2 AND e.conversation_id = $3::uuid
-  AND c.source = 'web' AND c.deleted_at IS NULL
-  AND (e.message_sequence, coalesce(r.tool_run_id, '00000000-0000-0000-0000-000000000000'::uuid))
-      > ($4::bigint, $5::uuid)
-ORDER BY e.message_sequence, run_id
-LIMIT $6::integer
+ AND r.tool_run_id > $2::uuid
+WHERE e.org_id = $3 AND e.conversation_id = $4::uuid
+  AND e.execution_id = $5::uuid AND c.source = 'web' AND c.deleted_at IS NULL
+ORDER BY r.tool_run_id LIMIT $6::integer
 `
 
-type ListChatActivityParams struct {
+type ListExecutionToolRunsParams struct {
 	InterruptedReason string
+	AfterRun          uuid.UUID
 	OrgID             uuid.UUID
 	ConversationID    uuid.UUID
-	AfterSequence     int64
-	AfterRun          uuid.UUID
+	ExecutionID       uuid.UUID
 	RowLimit          int32
 }
 
-type ListChatActivityRow struct {
-	Sequence       int64
-	ExecutionID    uuid.UUID
-	TerminalReason string
-	Status         string
-	RunID          uuid.UUID
-	Tool           string
-	StartedAt      pgtype.Timestamptz
-	FinishedAt     pgtype.Timestamptz
-	Truncated      bool
-	ModelClipped   bool
-	Outcome        string
+type ListExecutionToolRunsRow struct {
+	RunID        uuid.UUID
+	Tool         string
+	StartedAt    pgtype.Timestamptz
+	FinishedAt   pgtype.Timestamptz
+	Truncated    bool
+	ModelClipped bool
+	Outcome      string
 }
 
-func (q *Queries) ListChatActivity(ctx context.Context, arg ListChatActivityParams) ([]ListChatActivityRow, error) {
-	rows, err := q.db.Query(ctx, listChatActivity,
+func (q *Queries) ListExecutionToolRuns(ctx context.Context, arg ListExecutionToolRunsParams) ([]ListExecutionToolRunsRow, error) {
+	rows, err := q.db.Query(ctx, listExecutionToolRuns,
 		arg.InterruptedReason,
+		arg.AfterRun,
 		arg.OrgID,
 		arg.ConversationID,
-		arg.AfterSequence,
-		arg.AfterRun,
+		arg.ExecutionID,
 		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListChatActivityRow
+	var items []ListExecutionToolRunsRow
 	for rows.Next() {
-		var i ListChatActivityRow
+		var i ListExecutionToolRunsRow
 		if err := rows.Scan(
-			&i.Sequence,
-			&i.ExecutionID,
-			&i.TerminalReason,
-			&i.Status,
 			&i.RunID,
 			&i.Tool,
 			&i.StartedAt,

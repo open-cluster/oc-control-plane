@@ -84,9 +84,9 @@ func (h Handlers) Routes() []authz.Route {
 		},
 		{
 			Method:     http.MethodGet,
-			Pattern:    base + "/{conversation}/activity",
+			Pattern:    execution + "/tool-runs",
 			Permission: authz.ConversationRead,
-			Handler:    http.HandlerFunc(h.activity),
+			Handler:    http.HandlerFunc(h.executionToolRuns),
 		},
 		{
 			Method:     http.MethodGet,
