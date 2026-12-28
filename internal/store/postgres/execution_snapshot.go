@@ -117,6 +117,7 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 	if err := requireOrganizationID(org); err != nil {
 		return snapshot, err
 	}
+	var changes executionTransitions
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		if _, err := queries.LockWebConversation(ctx, dbgen.LockWebConversationParams{
@@ -127,7 +128,7 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 			}
 			return err
 		}
-		found, changed, err := revokeAgentExecution(ctx, queries, org, conversationID, executionID, uuid.Nil)
+		found, changed, err := changes.revokeAgentExecution(ctx, queries, org, conversationID, executionID, uuid.Nil)
 		if err != nil {
 			return err
 		}
@@ -151,5 +152,8 @@ func (p *Database) CancelChatExecution(ctx context.Context, principal authz.Prin
 		snapshot, err = readChatExecutionSnapshot(ctx, queries, principal, org, conversationID, executionID)
 		return err
 	})
+	if err == nil {
+		changes.record(ctx)
+	}
 	return snapshot, err
 }

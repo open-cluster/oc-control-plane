@@ -116,6 +116,7 @@ func TestExportedStorageFunctionsTakeAnOrganization(t *testing.T) {
 
 	databaseWide := map[string]string{
 		"BootstrapLocalUser":            "deployment bootstrap atomically creates the first Organization, User, Membership, password, and session",
+		"RecordPoolStats":               "observes deployment pool statistics without querying tenant data",
 		"OpenDatabase":                  "constructs the deployment pool; performs no tenant read",
 		"CheckSchema":                   "checks the deployment migration ledger without reading tenant rows or changing the schema",
 		"StartRiver":                    "starts River's deployment-wide maintenance scheduler on the existing pool",

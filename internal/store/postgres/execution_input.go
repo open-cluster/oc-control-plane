@@ -69,6 +69,7 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 	questions []tool.AskUserQuestion,
 ) (*message.ToolResultBlock, error) {
 	var answer *message.ToolResultBlock
+	var changes executionTransitions
 	err := s.database.withAgentLease(ctx, s.organization, s.execution, func(tx pgx.Tx) error {
 		if err := s.database.authorizeAskUserExecution(ctx, tx, s.organization, s.execution); err != nil {
 			return err
@@ -128,8 +129,11 @@ func (s *AgentStateSaver) ParkAskUser(ctx context.Context, replyID string, call 
 		}); err != nil {
 			return err
 		}
-		return endAgentLease(ctx, queries, s.organization, s.execution, execution.NeedsInput, 0)
+		return changes.endAgentLease(ctx, queries, s.organization, s.execution, execution.NeedsInput, 0)
 	})
+	if err == nil {
+		changes.record(ctx)
+	}
 	return answer, err
 }
 
@@ -372,6 +376,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		return question, nil, err
 	}
 	target := interaction.Target
+	var changes executionTransitions
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		conversationID, err := slackThreadConversation(ctx, queries, org, integration, target.Channel, target.Thread)
@@ -427,7 +432,7 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 			},
 		}
 		if interaction.Cancel {
-			_, cancelled, err := revokeAgentExecution(ctx, queries, org, conversationID, target.Execution, uuid.Nil)
+			_, cancelled, err := changes.revokeAgentExecution(ctx, queries, org, conversationID, target.Execution, uuid.Nil)
 			if err != nil {
 				return err
 			}
@@ -450,6 +455,9 @@ func (p *Database) SlackQuestion(ctx context.Context, org, integration uuid.UUID
 		}
 		return recordInputAnswer(ctx, queries, org, target.Execution, target.Occurrence, row.Status, input, answer, row.CheckedAt.Time, event)
 	})
+	if err == nil {
+		changes.record(ctx)
+	}
 	return question, credential, err
 }
 

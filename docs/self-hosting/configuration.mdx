@@ -217,6 +217,20 @@ The metrics endpoint exposes `oc.webhooks.requests` by `surface` and bounded `re
 `oc.webhooks.alert_events` for newly committed Alert Events, and
 `oc.webhooks.slack_ack_duration` for Slack acknowledgement latency.
 
+Use `oc.execution.duration` to compare terminal outcomes by profile and reason.
+`oc.execution.queue` measures the initial wait. `oc.execution.active` includes recovery delays
+and excludes time parked for input. `oc.execution.parked` reports that wait separately.
+These timings are recorded when a worker commits a completed or failed result.
+`oc.execution.cancellations` counts committed cancellations. `oc.tool.interruptions` counts unfinished Tool Runs closed when the execution loses or releases its lease.
+`oc.execution.recovery` counts retries, checkpoint restores and lease losses.
+
+Compare `oc.tool.duration` with `oc.relay.sessions`, `oc.relay.job_age` at dispatch and
+`pgxpool` connection metrics to distinguish a slow source from a queued Relay job or a busy database.
+The Tool labels distinguish incomplete sources and reduced model input.
+`oc.model.observed_tokens` records new model events including cache usage.
+`oc.execution.tokens` reports known input and output on commit. These totals can overlap.
+Do not add them together or treat them as a provider invoice.
+
 Each replica runs up to eight Chat and Investigation executions concurrently. Each
 Organization can have up to 100 unclaimed Investigations across replicas. Automatic
 and manually requested Investigations share that capacity. Chat admission has its own

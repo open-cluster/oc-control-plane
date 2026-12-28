@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -95,7 +96,7 @@ UPDATE relay_job
         -- Concurrent claimers take disjoint work instead of blocking on each other.
         FOR UPDATE SKIP LOCKED)
 RETURNING job_id, integration_id, registration_id, capability_id, capability_version,
-          arguments, lease_session, lease_epoch
+          arguments, lease_session, lease_epoch, created_at
 `
 
 type ClaimRelayJobsParams struct {
@@ -115,6 +116,7 @@ type ClaimRelayJobsRow struct {
 	Arguments         []byte
 	LeaseSession      pgtype.UUID
 	LeaseEpoch        int64
+	CreatedAt         time.Time
 }
 
 func (q *Queries) ClaimRelayJobs(ctx context.Context, arg ClaimRelayJobsParams) ([]ClaimRelayJobsRow, error) {
@@ -141,6 +143,7 @@ func (q *Queries) ClaimRelayJobs(ctx context.Context, arg ClaimRelayJobsParams) 
 			&i.Arguments,
 			&i.LeaseSession,
 			&i.LeaseEpoch,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -56,7 +56,7 @@ UPDATE relay_job
         -- Concurrent claimers take disjoint work instead of blocking on each other.
         FOR UPDATE SKIP LOCKED)
 RETURNING job_id, integration_id, registration_id, capability_id, capability_version,
-          arguments, lease_session, lease_epoch;
+          arguments, lease_session, lease_epoch, created_at;
 
 -- name: AdoptRelayJobLeases :many
 UPDATE relay_job

@@ -13,6 +13,7 @@ import (
 	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
+	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
 var errReportReserve = errors.New("reporting time reached")
@@ -76,12 +77,14 @@ func finishInvestigation(runCtx, leaseCtx context.Context, db *storage.Database,
 		return failAgentExecution(leaseCtx, db, org, execution, usage)
 	}
 	report, err := runtime.GenerateStructuredResponseWithUsage(runCtx, investigation.ConclusionSchema())
-	if leaseCtx.Err() != nil {
-		return context.Cause(leaseCtx)
-	}
 	if report != nil && report.Usage != nil {
+		u := report.Usage
+		observability.ModelUsage(runCtx, int64(u.InputTokens), int64(u.OutputTokens), int64(u.CacheInputTokens), int64(u.CacheCreationInputTokens))
 		usage.InputTokens += int64(report.Usage.EffectiveInputTokens())
 		usage.OutputTokens += int64(report.Usage.OutputTokens)
+	}
+	if leaseCtx.Err() != nil {
+		return context.Cause(leaseCtx)
 	}
 	if err != nil || report == nil {
 		execution.TerminalReason = failureReason(runCtx, err)

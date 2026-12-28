@@ -80,6 +80,9 @@ func Run(
 		return err
 	}
 	defer database.Close()
+	if err := database.RecordPoolStats(); err != nil {
+		logger.WarnContext(ctx, "Database pool metrics unavailable")
+	}
 
 	if err := database.CheckSchema(ctx); err != nil {
 		return fmt.Errorf("checking database schema: %w", err)

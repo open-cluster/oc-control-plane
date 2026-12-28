@@ -336,42 +336,47 @@ func (q *Queries) HasMissingVisibleToolRunEvidence(ctx context.Context, arg HasM
 	return missing, err
 }
 
-const interruptAgentToolRuns = `-- name: InterruptAgentToolRuns :exec
+const interruptAgentToolRuns = `-- name: InterruptAgentToolRuns :one
 WITH interrupted AS (
-    UPDATE investigation_tool_run active SET outcome = $6::smallint, finished_at = clock_timestamp(),
-           error = $7::text
+    UPDATE investigation_tool_run active SET outcome = $1::smallint, finished_at = clock_timestamp(),
+           error = $2::text
      WHERE active.org_id = $3::uuid AND active.execution_id = $4::uuid AND active.outcome IS NULL
-)
+     RETURNING 1
+), jobs AS (
 UPDATE relay_job job
-   SET status = CASE WHEN job.status = $1::smallint THEN $2::smallint ELSE job.status END,
-       terminal_at = CASE WHEN job.status = $1::smallint THEN now() ELSE job.terminal_at END,
+   SET status = CASE WHEN job.status = $5::smallint THEN $6::smallint ELSE job.status END,
+       terminal_at = CASE WHEN job.status = $5::smallint THEN now() ELSE job.terminal_at END,
        cancel_requested_at = coalesce(job.cancel_requested_at, now())
   FROM investigation_tool_run run
  WHERE job.org_id = $3::uuid AND run.org_id = job.org_id AND run.tool_run_id = job.tool_run_id
-   AND run.execution_id = $4::uuid AND job.status IN ($1::smallint, $5::smallint)
+   AND run.execution_id = $4::uuid AND job.status IN ($5::smallint, $7::smallint)
+)
+SELECT count(*) FROM interrupted
 `
 
 type InterruptAgentToolRunsParams struct {
-	PendingStatus   int16
-	CancelledStatus int16
-	OrgID           uuid.UUID
-	ExecutionID     uuid.UUID
-	LeasedStatus    int16
 	FailedOutcome   int16
 	Error           string
+	OrgID           uuid.UUID
+	ExecutionID     uuid.UUID
+	PendingStatus   int16
+	CancelledStatus int16
+	LeasedStatus    int16
 }
 
-func (q *Queries) InterruptAgentToolRuns(ctx context.Context, arg InterruptAgentToolRunsParams) error {
-	_, err := q.db.Exec(ctx, interruptAgentToolRuns,
-		arg.PendingStatus,
-		arg.CancelledStatus,
-		arg.OrgID,
-		arg.ExecutionID,
-		arg.LeasedStatus,
+func (q *Queries) InterruptAgentToolRuns(ctx context.Context, arg InterruptAgentToolRunsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, interruptAgentToolRuns,
 		arg.FailedOutcome,
 		arg.Error,
+		arg.OrgID,
+		arg.ExecutionID,
+		arg.PendingStatus,
+		arg.CancelledStatus,
+		arg.LeasedStatus,
 	)
-	return err
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const investigationToolScope = `-- name: InvestigationToolScope :one

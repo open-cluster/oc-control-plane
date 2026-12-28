@@ -22,6 +22,7 @@ import (
 	executionstate "github.com/open-cluster/oc-control-plane/internal/execution"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
+	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
 const (
@@ -55,6 +56,9 @@ func runExecutionWorker(ctx context.Context, db *storage.Database, wake <-chan s
 		org, execution, err := db.ClaimNextAgentExecution(ctx, executionLease)
 		if err == nil {
 			err = runClaimedExecution(ctx, db, org, execution, prepare, logger, modelSecret, live)
+			if errors.Is(err, storage.ErrAgentLeaseLost) {
+				observability.Recovery(ctx, "lease_lost")
+			}
 			if err == nil || errors.Is(err, storage.ErrAgentLeaseLost) {
 				continue
 			}
@@ -117,6 +121,7 @@ func runClaimedExecution(processCtx context.Context, db *storage.Database, org u
 	recovering := writer == execution.ID
 	var recoveredUsage investigation.Usage
 	if recovering {
+		observability.Recovery(ctx, "checkpoint")
 		recovery := checkpoint.ReplyRecovery
 		if recovery == nil ||
 			recovery.Version != 1 ||
@@ -433,6 +438,7 @@ func drainExecution(ctx context.Context, stream <-chan event.Event, publishText 
 			case event.TextBlockDeltaEvent:
 				preview.append(item.Delta)
 			case event.ModelCallEndEvent:
+				observability.ModelUsage(ctx, int64(item.InputTokens), int64(item.OutputTokens), int64(item.CacheReadTokens), int64(item.CacheCreationTokens))
 				outcome.usage.InputTokens += int64(item.InputTokens) + int64(item.CacheCreationTokens) + int64(item.CacheReadTokens)
 				outcome.usage.OutputTokens += int64(item.OutputTokens)
 			}
@@ -452,7 +458,11 @@ func attachmentFailure(ctx context.Context, db *storage.Database, org uuid.UUID,
 	delay := time.Second << execution.AttachmentFailures
 	deadline, _ := executionLimits(execution)
 	if execution.AttachmentFailures < maxAttempts-1 && time.Now().Add(delay).Before(deadline) {
-		return db.RetryAttachmentRead(ctx, org, execution, delay)
+		err := db.RetryAttachmentRead(ctx, org, execution, delay)
+		if err == nil {
+			observability.Recovery(ctx, "attachment_retry")
+		}
+		return err
 	}
 	execution.TerminalReason = "attachment_storage_unavailable"
 	return failAgentExecution(ctx, db, org, execution, usage)

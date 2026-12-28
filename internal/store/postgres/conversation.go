@@ -169,7 +169,8 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+	var changes executionTransitions
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
 		_, err := queries.LockWebConversation(ctx, dbgen.LockWebConversationParams{
 			OrgID: org, ConversationID: id,
@@ -187,7 +188,7 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 			return err
 		}
 		for _, executionID := range executions {
-			if _, _, err := revokeAgentExecution(ctx, queries, org, id, executionID, uuid.Nil); err != nil {
+			if _, _, err := changes.revokeAgentExecution(ctx, queries, org, id, executionID, uuid.Nil); err != nil {
 				return err
 			}
 		}
@@ -218,6 +219,10 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationDeleted,
 			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
 	})
+	if err == nil {
+		changes.record(ctx)
+	}
+	return err
 }
 
 func (p *Database) RenameConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID, title string) (conversation.Conversation, error) {

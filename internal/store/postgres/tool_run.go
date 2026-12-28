@@ -15,6 +15,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
+	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
 const maxToolRunArgumentsBytes = 64 << 10
@@ -222,9 +223,18 @@ func (p *Database) CompleteAgentToolRun(
 
 const interruptedToolRunReason = investigation.InterruptedToolRunReason
 
-func interruptAgentToolRuns(ctx context.Context, queries *dbgen.Queries, org, executionID uuid.UUID) error {
+// Count only transitions committed by the surrounding transaction.
+type executionTransitions struct {
+	cancelled, interrupted int64
+}
+
+func (changes executionTransitions) record(ctx context.Context) {
+	observability.ExecutionTransitions(ctx, changes.cancelled, changes.interrupted)
+}
+
+func (changes *executionTransitions) interruptAgentToolRuns(ctx context.Context, queries *dbgen.Queries, org, executionID uuid.UUID) error {
 	// A later claim can replay the read but must allocate a new attempt.
-	return queries.InterruptAgentToolRuns(ctx, dbgen.InterruptAgentToolRunsParams{
+	count, err := queries.InterruptAgentToolRuns(ctx, dbgen.InterruptAgentToolRunsParams{
 		OrgID:           org,
 		ExecutionID:     executionID,
 		FailedOutcome:   int16(investigation.RunFailed),
@@ -233,6 +243,8 @@ func interruptAgentToolRuns(ctx context.Context, queries *dbgen.Queries, org, ex
 		CancelledStatus: int16(JobCancelled),
 		Error:           interruptedToolRunReason,
 	})
+	changes.interrupted += count
+	return err
 }
 
 func conversationOrigin(ctx context.Context, queries *dbgen.Queries, organization, id uuid.UUID) (*investigation.ConversationOrigin, error) {

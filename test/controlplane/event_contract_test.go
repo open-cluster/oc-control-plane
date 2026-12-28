@@ -53,7 +53,11 @@ func (m *eventContractModel) Chat(_ context.Context, prompt []*message.Msg, opts
 			}
 		}
 	}
-	return reportResponse(conclusion)
+	response, err := reportResponse(conclusion)
+	if err == nil {
+		response.Usage = &model.ChatUsage{InputTokens: 31, OutputTokens: 13, CacheInputTokens: 7}
+	}
+	return response, err
 }
 
 func TestCompletedSnapshotKeepsToolRunProvenance(t *testing.T) {
@@ -85,6 +89,15 @@ func TestCompletedSnapshotKeepsToolRunProvenance(t *testing.T) {
 		t.Fatalf("native Investigation must expose only stable evidence references: %s", result)
 	}
 	runID := final.Runs[0].ID
+	status, metrics := plane.get(t, "/metrics")
+	for _, name := range []string{"oc_execution_duration_seconds_count", "oc_tool_duration_seconds_count", "pgxpool_", "oc_model_observed_tokens_total", `kind="cache_read"`, `retention_clipped="false"`, `le="0.1"`} {
+		if status != http.StatusOK || !strings.Contains(metrics, name) {
+			t.Errorf("missing %s on /metrics", name)
+		}
+	}
+	if strings.Contains(metrics, runID.String()) || strings.Contains(metrics, turn) || strings.Contains(metrics, "xoxb-good") || strings.Contains(metrics, "Operator testimony") {
+		t.Error("private data in metrics")
+	}
 	path := plane.base(surfaceOrg) + "/tool-runs/" + runID.String() + "/observation"
 	status, body := plane.call(t, http.MethodGet, path, nil)
 	var retained struct {
