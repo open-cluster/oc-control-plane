@@ -5,6 +5,9 @@ import _ "embed"
 //go:embed prompts/chat.md
 var ChatInstructions string
 
+//go:embed prompts/openui-v1.txt
+var openUIInstructions string
+
 //go:embed prompts/title.md
 var TitleInstructions string
 

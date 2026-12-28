@@ -98,7 +98,8 @@ func TestOpenUIReplyNegotiatesLiveAndHistoricalReads(t *testing.T) {
 			var chat struct{ ID string }
 			decodeInto(t, body, &chat)
 			path := base + "/" + chat.ID + "/messages"
-			code, body := plane.call(t, http.MethodPost, path, map[string]string{"clientMessageId": uuid.NewString(), "text": "Summarize checkout"}, rich)
+			input := map[string]string{"clientMessageId": uuid.NewString(), "text": "Summarize checkout"}
+			code, body := plane.call(t, http.MethodPost, path, input, rich)
 			if code != http.StatusAccepted {
 				t.Fatal(body)
 			}
@@ -177,6 +178,17 @@ func TestOpenUIReplyNegotiatesLiveAndHistoricalReads(t *testing.T) {
 					case strings.Contains(data, "root = Answer") || !strings.Contains(data, "updated OpenCluster client"):
 						t.Fatalf("unexpected legacy reply on %s: %s", endpoint, data)
 					}
+				}
+			}
+			if tc.name == "plain" {
+				status, replay := plane.call(t, http.MethodPost, path, input, rich)
+				var repeated struct{ ExecutionID string }
+				decodeInto(t, replay, &repeated)
+				if status != http.StatusAccepted || repeated.ExecutionID != accepted.ExecutionID {
+					t.Fatalf("retry of original rich request = %d: %s", status, replay)
+				}
+				if status, _ := plane.call(t, http.MethodPost, path, input); status != http.StatusConflict {
+					t.Fatalf("same message ID with changed format = %d", status)
 				}
 			}
 		})
