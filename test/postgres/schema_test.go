@@ -43,7 +43,7 @@ VALUES ($1,'Organization A')`, org); err != nil {
 	}
 }
 
-var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery"}
+var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy"}
 
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
@@ -92,6 +92,9 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	}
 
 	for _, assertion := range []string{
+		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema='public' AND table_name='agent_execution'
+			AND column_name IN ('allowance_seconds', 'max_iterations'))`,
 		`SELECT data_type='text' AND is_nullable='YES' AND column_default IS NULL
 			FROM information_schema.columns WHERE table_name='investigation_tool_run' AND column_name='observation_text'`,
 		`SELECT data_type='boolean' AND is_nullable='NO' AND column_default='false'

@@ -1056,7 +1056,7 @@ func TestAgentChatUsesExistingQueueCapacity(t *testing.T) {
 	}
 }
 
-func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
+func TestAgentCoordinatorDistinguishesLimitedAndIncompleteReplies(t *testing.T) {
 	database, org, _ := twoOrganizationsInOneDatabase(t)
 	pool, err := poolForTest(database, org)
 	if err != nil {
@@ -1149,11 +1149,16 @@ func TestAgentCoordinatorRejectsIncompleteReplies(t *testing.T) {
 			var hasReply bool
 			err = pool.QueryRow(ctx, "SELECT status, reply_message_sequence IS NOT NULL FROM agent_execution WHERE org_id = $1 AND execution_id = $2",
 				org, first.ID).Scan(&status, &hasReply)
-			if err != nil || status != execution.Failed || hasReply {
+			if fault == "iteration limit" {
+				var reason string
+				if err != nil || status != execution.Completed || !hasReply || !forced.Load() {
+					t.Fatalf("native forced finalization: status %s, hasReply %t, forced %t: %v", status, hasReply, forced.Load(), err)
+				}
+				if err := pool.QueryRow(ctx, "SELECT terminal_reason FROM agent_execution WHERE org_id = $1 AND execution_id = $2", org, first.ID).Scan(&reason); err != nil || reason != "iteration_limit" {
+					t.Fatalf("missing limitation: %q, %v", reason, err)
+				}
+			} else if err != nil || status != execution.Failed || hasReply {
 				t.Fatalf("incomplete reply persisted as %s, hasReply %t: %v", status, hasReply, err)
-			}
-			if fault == "iteration limit" && !forced.Load() {
-				t.Fatal("the case never reached native forced finalization")
 			}
 		})
 	}

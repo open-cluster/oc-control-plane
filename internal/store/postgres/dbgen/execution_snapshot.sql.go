@@ -23,6 +23,7 @@ SELECT e.execution_id, c.conversation_id, e.terminal_reason, (CASE WHEN e.status
                  AND input_message.sequence = e.message_sequence AND input_message.role = 1
                  AND input_message.author_id = member.user_id::text AND member.role IN ('admin', 'editor')
                  AND person.disabled_at IS NULL) THEN e.lease_token END, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS live_lease_token,
+           coalesce(e.chat_input_tokens, 0)::bigint AS input_tokens, coalesce(e.chat_output_tokens, 0)::bigint AS output_tokens,
            m.sequence AS message_sequence, m.text AS message_text, activity.tools::jsonb AS tools,
            (SELECT jsonb_build_object('role', member.role, 'occurrenceId', e.pending_input -> 'occurrenceId',
                                       'questions', e.pending_input -> 'questions')
@@ -81,6 +82,8 @@ type GetChatExecutionSnapshotRow struct {
 	TerminalReason   string
 	Status           string
 	LiveLeaseToken   uuid.UUID
+	InputTokens      int64
+	OutputTokens     int64
 	MessageSequence  pgtype.Int8
 	MessageText      pgtype.Text
 	Tools            []byte
@@ -105,6 +108,8 @@ func (q *Queries) GetChatExecutionSnapshot(ctx context.Context, arg GetChatExecu
 		&i.TerminalReason,
 		&i.Status,
 		&i.LiveLeaseToken,
+		&i.InputTokens,
+		&i.OutputTokens,
 		&i.MessageSequence,
 		&i.MessageText,
 		&i.Tools,
@@ -116,7 +121,8 @@ func (q *Queries) GetChatExecutionSnapshot(ctx context.Context, arg GetChatExecu
 
 const getInvestigationExecutionSnapshot = `-- name: GetInvestigationExecutionSnapshot :one
 SELECT e.execution_id, coalesce(CASE WHEN c.source = 'web' AND c.deleted_at IS NULL THEN c.conversation_id END, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS conversation_id,
-           i.investigation_id,
+           i.investigation_id, coalesce(e.terminal_reason, '')::text AS terminal_reason,
+           coalesce(i.spend_input_tokens, 0)::bigint AS input_tokens, coalesce(i.spend_output_tokens, 0)::bigint AS output_tokens,
            (CASE WHEN e.execution_id IS NOT NULL THEN CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
                                      THEN 'queued' ELSE e.status END
                 ELSE CASE i.status WHEN 2 THEN 'completed' WHEN 3 THEN 'failed' WHEN 4 THEN 'cancelled'
@@ -181,6 +187,9 @@ type GetInvestigationExecutionSnapshotRow struct {
 	ExecutionID     pgtype.UUID
 	ConversationID  uuid.UUID
 	InvestigationID uuid.UUID
+	TerminalReason  string
+	InputTokens     int64
+	OutputTokens    int64
 	Status          string
 	Tools           []byte
 }
@@ -192,6 +201,9 @@ func (q *Queries) GetInvestigationExecutionSnapshot(ctx context.Context, arg Get
 		&i.ExecutionID,
 		&i.ConversationID,
 		&i.InvestigationID,
+		&i.TerminalReason,
+		&i.InputTokens,
+		&i.OutputTokens,
 		&i.Status,
 		&i.Tools,
 	)
@@ -199,7 +211,7 @@ func (q *Queries) GetInvestigationExecutionSnapshot(ctx context.Context, arg Get
 }
 
 const getSlackReplyExecutionSnapshot = `-- name: GetSlackReplyExecutionSnapshot :one
-SELECT e.execution_id, delivery.conversation_id, e.investigation_id,
+SELECT e.execution_id, delivery.conversation_id, e.investigation_id, e.terminal_reason,
            (CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
                                      THEN 'queued' ELSE e.status END)::text AS status,
            coalesce(CASE WHEN (e.status = 'running' AND e.lease_expires_at > statement_timestamp()) THEN e.lease_token END, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS live_lease_token,
@@ -254,6 +266,7 @@ type GetSlackReplyExecutionSnapshotRow struct {
 	ExecutionID     uuid.UUID
 	ConversationID  uuid.UUID
 	InvestigationID pgtype.UUID
+	TerminalReason  string
 	Status          string
 	LiveLeaseToken  uuid.UUID
 	MessageSequence pgtype.Int8
@@ -278,6 +291,7 @@ func (q *Queries) GetSlackReplyExecutionSnapshot(ctx context.Context, arg GetSla
 		&i.ExecutionID,
 		&i.ConversationID,
 		&i.InvestigationID,
+		&i.TerminalReason,
 		&i.Status,
 		&i.LiveLeaseToken,
 		&i.MessageSequence,

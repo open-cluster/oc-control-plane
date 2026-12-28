@@ -41,6 +41,7 @@ type AgentExecution struct {
 	StartedAt            *time.Time
 	AttachmentFailures   int32
 	TerminalReason       string
+	usage                investigation.Usage
 	acceptedMessage      conversation.Message
 	pendingInput         *agentInput
 }
@@ -395,6 +396,8 @@ func endAgentLease(
 		Status:         string(status),
 		ReplySequence:  replySequence,
 		TerminalReason: execution.TerminalReason,
+		InputTokens:    execution.usage.InputTokens,
+		OutputTokens:   execution.usage.OutputTokens,
 	}); err != nil {
 		return err
 	}
@@ -494,6 +497,8 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 	status executionstate.Status, reply string, conclusion *investigation.Conclusion, usage investigation.Usage,
 	checkpoint ...*agent.AgentState,
 ) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	if status != executionstate.Failed && status != executionstate.Completed {
 		return errors.New("invalid agent terminal outcome")
 	}
@@ -564,6 +569,7 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 					return err
 				}
 			}
+			execution.usage = usage
 			return endAgentLease(ctx, queries, org, execution, status, sequence)
 		})
 	})
@@ -591,7 +597,7 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 	status executionstate.Status, conclusion *investigation.Conclusion, usage investigation.Usage,
 ) error {
 	queries := p.queries.WithTx(tx)
-	reason := "agent reply failed"
+	reason := executionstate.FailureMessage(execution.TerminalReason)
 	result := []byte("{}")
 	if status == executionstate.Completed {
 		if conclusion == nil {

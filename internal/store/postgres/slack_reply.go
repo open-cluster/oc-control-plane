@@ -120,6 +120,7 @@ func (p *Database) SlackReplySnapshot(ctx context.Context, org uuid.UUID, reply 
 		ExecutionID:     row.ExecutionID,
 		ConversationID:  row.ConversationID,
 		InvestigationID: uuid.UUID(row.InvestigationID.Bytes),
+		Reason:          row.TerminalReason,
 		Status:          execution.Status(row.Status),
 		LeaseToken:      row.LiveLeaseToken,
 	}

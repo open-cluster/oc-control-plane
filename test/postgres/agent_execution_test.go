@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/google/uuid"
+	ocagent "github.com/open-cluster/oc-control-plane/internal/agent"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
@@ -17,6 +19,72 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
+
+func TestChatReclaimAfterIterationLimitReduction(t *testing.T) {
+	database, org, _ := twoOrganizationsInOneDatabase(t)
+	principal := executionOwner(t, database, org)
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []bool{true, false} {
+		t.Run(fmt.Sprintf("active=%t", active), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			chat := openConversation(t, database, org, "Older deployment")
+			queued, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, uuid.New(), conversation.NewMessage{Text: "Check checkout"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim, err := database.ClaimAgentExecution(ctx, org, queued.ID, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := message.AssistantMsg("chat", []message.ContentBlock{message.TextBlock{Type: "text", Text: "Saved answer"}})
+			reply.ID = "saved-reply"
+			reply.Usage = &message.Usage{InputTokens: 17, OutputTokens: 3}
+			state := &agent.AgentState{
+				SchemaVersion: agent.StateSchemaVersion,
+				SessionID:     claim.SessionID(),
+				ReplyID:       reply.ID,
+				Context:       []*message.Msg{reply},
+				ReplyRecovery: &agent.ReplyRecoveryState{Version: 1, ReplyID: reply.ID, Active: active, NextIteration: 21},
+			}
+			if !active {
+				state.MiddlewareState = map[string]any{"opencluster.completed_reply": reply.ID}
+			}
+			if err := database.AgentStateSaver(org, claim).SaveState(ctx, claim.SessionID(), state); err != nil {
+				t.Fatal(err)
+			}
+			expireAgentClaim(t, pool, org, claim.ID)
+			startFixtureAgentWorker(t, ctx, database, nil, func(context.Context, uuid.UUID, storage.AgentExecution) (ocagent.ExecutionProfile, error) {
+				t.Error("reclaim attempted new inference")
+				return ocagent.ExecutionProfile{}, errors.New("unexpected inference")
+			})
+			for {
+				got, err := database.ChatExecutionSnapshot(ctx, principal, org, chat.ID, claim.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !got.Terminal() {
+					time.Sleep(10 * time.Millisecond)
+					continue
+				}
+				if active {
+					if got.Status != execution.Failed || got.Reason != "iteration_limit" || got.Message != nil {
+						t.Fatalf("active checkpoint settled as %s (%s)", got.Status, got.Reason)
+					}
+				} else if got.Status != execution.Completed || got.Message == nil || got.Message.Text != "Saved answer" {
+					t.Fatalf("completed checkpoint settled as %s (%s)", got.Status, got.Reason)
+				}
+				if got.Usage != (execution.Usage{InputTokens: 17, OutputTokens: 3}) {
+					t.Fatalf("lost checkpoint usage: %+v", got.Usage)
+				}
+				return
+			}
+		})
+	}
+}
 
 func TestAgentReplayAndClaimAllowInfiniteStoredCreationTime(t *testing.T) {
 	database, org := migratedDatabase(t)

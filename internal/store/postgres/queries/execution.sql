@@ -5,6 +5,8 @@ SELECT conversation_id, investigation_id FROM agent_execution
 -- name: EndAgentLease :exec
 UPDATE agent_execution SET status = sqlc.arg(status)::text, lease_token = NULL, lease_expires_at = NULL,
        terminal_reason = sqlc.arg(terminal_reason)::text,
+       chat_input_tokens = CASE WHEN conversation_id IS NOT NULL THEN sqlc.arg(input_tokens)::bigint END,
+       chat_output_tokens = CASE WHEN conversation_id IS NOT NULL THEN sqlc.arg(output_tokens)::bigint END,
        reply_message_sequence = nullif(sqlc.arg(reply_sequence)::bigint, 0),
        pending_input = CASE
            WHEN sqlc.arg(status)::text = 'cancelled' OR (sqlc.arg(status)::text = 'failed' AND NOT coalesce(pending_input ? 'answerDigest', false)) THEN NULL

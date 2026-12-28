@@ -206,17 +206,21 @@ func (q *Queries) CountQueuedConversationExecutions(ctx context.Context, orgID u
 const endAgentLease = `-- name: EndAgentLease :exec
 UPDATE agent_execution SET status = $1::text, lease_token = NULL, lease_expires_at = NULL,
        terminal_reason = $2::text,
-       reply_message_sequence = nullif($3::bigint, 0),
+       chat_input_tokens = CASE WHEN conversation_id IS NOT NULL THEN $3::bigint END,
+       chat_output_tokens = CASE WHEN conversation_id IS NOT NULL THEN $4::bigint END,
+       reply_message_sequence = nullif($5::bigint, 0),
        pending_input = CASE
            WHEN $1::text = 'cancelled' OR ($1::text = 'failed' AND NOT coalesce(pending_input ? 'answerDigest', false)) THEN NULL
            WHEN $1::text IN ('failed', 'completed') THEN pending_input - ARRAY['answer', 'questions', 'replyId', 'toolCallId', 'iteration', 'parkedMicros']
            ELSE pending_input END
- WHERE org_id = $4 AND execution_id = $5
+ WHERE org_id = $6 AND execution_id = $7
 `
 
 type EndAgentLeaseParams struct {
 	Status         string
 	TerminalReason string
+	InputTokens    int64
+	OutputTokens   int64
 	ReplySequence  int64
 	OrgID          uuid.UUID
 	ExecutionID    uuid.UUID
@@ -226,6 +230,8 @@ func (q *Queries) EndAgentLease(ctx context.Context, arg EndAgentLeaseParams) er
 	_, err := q.db.Exec(ctx, endAgentLease,
 		arg.Status,
 		arg.TerminalReason,
+		arg.InputTokens,
+		arg.OutputTokens,
 		arg.ReplySequence,
 		arg.OrgID,
 		arg.ExecutionID,

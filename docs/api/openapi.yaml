@@ -4284,6 +4284,21 @@ components:
         reason:
           type: string
           description: Safe reason for a failed or limited result.
+        usage:
+          type: object
+          additionalProperties: false
+          required:
+            - inputTokens
+            - outputTokens
+          properties:
+            inputTokens:
+              type: integer
+              format: int64
+              minimum: 0
+            outputTokens:
+              type: integer
+              format: int64
+              minimum: 0
         draftText:
           type: string
           description: Text generated so far. Replace the displayed provisional text on each snapshot.
