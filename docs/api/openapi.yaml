@@ -1369,6 +1369,33 @@ paths:
       description: Check the reply's status, current text, Tool activity, and any pending question.
       tags:
         - Conversations
+  /api/v1/conversations/{conversation}/executions/{execution}/tool-runs:
+    parameters:
+      - $ref: '#/components/parameters/ConversationID'
+      - $ref: '#/components/parameters/ExecutionID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          description: A bounded page of Chat activity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionToolRunPage'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: listExecutionToolRuns
+      summary: List Tool Runs for one Chat execution
+      description: Page through authorized Tool Run metadata in Tool Run ID order.
+      tags:
+        - Conversations
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
   /api/v1/conversations/{conversation}/executions/{execution}/events:
     parameters:
       - $ref: '#/components/parameters/ConversationID'
@@ -4019,6 +4046,9 @@ components:
           enum:
             - succeeded
             - failed
+        interrupted:
+          type: boolean
+          description: Execution ended before the Tool Run finished.
         truncated:
           type: boolean
         modelClipped:
@@ -4095,6 +4125,9 @@ components:
           enum:
             - succeeded
             - failed
+        interrupted:
+          type: boolean
+          description: Execution ended before the Tool Run finished.
         truncated:
           type: boolean
         modelClipped:
@@ -4435,6 +4468,8 @@ components:
           $ref: '#/components/schemas/Timestamp'
         truncated:
           type: boolean
+        modelClipped:
+          type: boolean
     MergeIncidentRequest:
       type: object
       additionalProperties: false
@@ -4630,7 +4665,18 @@ components:
           maxLength: 1024
         executionId:
           $ref: '#/components/schemas/UUID'
-          description: Execution for a user Message in native Chat.
+          description: Execution that accepted the user Message or produced the assistant reply in Chat.
+        executionStatus:
+          type: string
+          enum:
+            - queued
+            - running
+            - needs_input
+            - failed
+            - cancelled
+            - completed
+        executionReason:
+          type: string
         steeringStatus:
           type: string
           enum:
@@ -4662,6 +4708,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Conversation'
+    ExecutionToolRunPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - next
+        - total
+      properties:
+        next:
+          oneOf:
+            - type: string
+              maxLength: 512
+            - type: 'null'
+        total:
+          oneOf:
+            - type: integer
+              minimum: 0
+            - type: 'null'
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ExecutionToolActivity'
     ConversationMessagePage:
       type: object
       additionalProperties: false

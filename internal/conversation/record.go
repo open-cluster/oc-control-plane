@@ -88,6 +88,8 @@ type Message struct {
 	SourceReference         string
 	ExecutionID             uuid.UUID
 	SteeringStatus          string
+	ExecutionStatus         string
+	ExecutionReason         string
 	CreatedAt               time.Time
 }
 
@@ -142,6 +144,7 @@ type MessagePage struct {
 }
 
 type Store interface {
+	ExecutionToolRuns(ctx context.Context, org, chat, id uuid.UUID, limit int, cursor string) ([]execution.ToolActivity, string, error)
 	OpenConversation(ctx context.Context, who authz.Principal, org uuid.UUID,
 		wanted NewConversation) (Conversation, error)
 	QueryConversations(ctx context.Context, who authz.Principal,

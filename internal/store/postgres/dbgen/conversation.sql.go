@@ -497,6 +497,9 @@ SELECT m.sequence, m.role, m.author_id, m.author_name, m.text, m.source_referenc
                    AND a.message_sequence = m.sequence AND a.expires_at IS NULL), '[]'::jsonb)::jsonb AS attachments,
        m.created_at, m.window_from, m.window_until,
        coalesce(m.steering_execution_id, e.execution_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS execution_id,
+       (CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
+             THEN 'queued' ELSE coalesce(e.status, '') END)::text AS execution_status,
+       coalesce(e.terminal_reason, '')::text AS execution_reason,
        (CASE WHEN m.steering_execution_id IS NULL THEN ''
              WHEN m.steering_applied THEN 'applied'
              WHEN e.status IN ('queued', 'running', 'needs_input') THEN 'accepted'
@@ -506,6 +509,7 @@ JOIN conversation c USING (org_id, conversation_id)
 LEFT JOIN investigation i ON i.org_id = m.org_id AND i.investigation_id = m.investigation_id
 LEFT JOIN agent_execution e ON e.org_id = m.org_id AND e.conversation_id = m.conversation_id
   AND ((m.steering_execution_id IS NULL AND e.message_sequence = m.sequence AND m.role = 1)
+       OR (m.role = 2 AND e.reply_message_sequence = m.sequence)
        OR e.execution_id = m.steering_execution_id)
 WHERE m.org_id = $1 AND m.conversation_id = $2
   AND c.source = 'web' AND c.deleted_at IS NULL AND m.sequence > $3::bigint
@@ -559,6 +563,8 @@ type ListWebConversationMessagesRow struct {
 	WindowFrom      time.Time
 	WindowUntil     time.Time
 	ExecutionID     uuid.UUID
+	ExecutionStatus string
+	ExecutionReason string
 	SteeringStatus  string
 }
 
@@ -588,6 +594,8 @@ func (q *Queries) ListWebConversationMessages(ctx context.Context, arg ListWebCo
 			&i.WindowFrom,
 			&i.WindowUntil,
 			&i.ExecutionID,
+			&i.ExecutionStatus,
+			&i.ExecutionReason,
 			&i.SteeringStatus,
 		); err != nil {
 			return nil, err

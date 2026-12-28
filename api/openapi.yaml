@@ -898,6 +898,20 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ExecutionSnapshot" }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/conversations/{conversation}/executions/{execution}/tool-runs:
+    parameters: *chat-execution-path
+    get:
+      <<: *privileged-read
+      operationId: listExecutionToolRuns
+      summary: List Tool Runs for one Chat execution
+      description: Page through authorized Tool Run metadata in Tool Run ID order.
+      tags: [Conversations]
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+      responses:
+        "200": { description: A bounded page of Chat activity., content: { application/json: { schema: { $ref: "#/components/schemas/ExecutionToolRunPage" } } } }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations/{conversation}/executions/{execution}/events:
     parameters: *chat-execution-path
     get:
@@ -2009,6 +2023,7 @@ components:
         windowFrom: { $ref: "#/components/schemas/Timestamp" }
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
         outcome: { type: string, enum: [succeeded, failed] }
+        interrupted: { type: boolean, description: Execution ended before the Tool Run finished. }
         truncated: { type: boolean }
         modelClipped: { type: boolean, description: Whether the model received a smaller projection of the retained observation. Older Tool Runs can also flag retention loss here. }
         windowApplied: { oneOf: [{ type: boolean }, { type: "null" }], description: "True for adapter-supplied effective bounds, false for known fallback bounds, null for legacy unknown bounds." }
@@ -2141,6 +2156,7 @@ components:
         startedAt: { $ref: "#/components/schemas/Timestamp" }
         finishedAt: { $ref: "#/components/schemas/Timestamp" }
         truncated: { type: boolean }
+        modelClipped: { type: boolean }
     MergeIncidentRequest:
       type: object
       additionalProperties: false
@@ -2230,7 +2246,9 @@ components:
         text: { type: string }
         attachments: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
         sourceReference: { type: string, maxLength: 1024 }
-        executionId: { $ref: "#/components/schemas/UUID", description: Execution for a user Message in native Chat. }
+        executionId: { $ref: "#/components/schemas/UUID", description: Execution that accepted the user Message or produced the assistant reply in Chat. }
+        executionStatus: { type: string, enum: [queued, running, needs_input, failed, cancelled, completed] }
+        executionReason: { type: string }
         steeringStatus: { type: string, enum: [accepted, applied, unapplied], description: The current outcome of an instruction for an existing execution. }
         createdAt: { $ref: "#/components/schemas/Timestamp" }
     ConversationList:
@@ -2240,6 +2258,13 @@ components:
       properties:
         <<: *page-metadata
         items: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
+    ExecutionToolRunPage:
+      type: object
+      additionalProperties: false
+      required: [items, next, total]
+      properties:
+        <<: *page-metadata
+        items: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/ExecutionToolActivity" } }
     ConversationMessagePage:
       type: object
       additionalProperties: false

@@ -61,12 +61,13 @@ type CommittedMessage struct {
 }
 
 type ToolActivity struct {
-	ToolRunID  uuid.UUID  `json:"toolRunId"`
-	Tool       string     `json:"tool"`
-	Status     string     `json:"status"`
-	StartedAt  time.Time  `json:"startedAt"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
-	Truncated  bool       `json:"truncated"`
+	ToolRunID    uuid.UUID  `json:"toolRunId"`
+	Tool         string     `json:"tool"`
+	Status       string     `json:"status"`
+	StartedAt    time.Time  `json:"startedAt"`
+	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
+	ModelClipped bool       `json:"modelClipped,omitempty"`
+	Truncated    bool       `json:"truncated"`
 }
 
 func (snapshot Snapshot) Terminal() bool {
