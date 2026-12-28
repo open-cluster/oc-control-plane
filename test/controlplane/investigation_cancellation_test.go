@@ -40,7 +40,6 @@ func (b *blockingModel) Chat(ctx context.Context, prompt []*message.Msg, _ ...mo
 }
 
 func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t *testing.T) {
-	t.Parallel()
 
 	model := &blockingModel{started: make(chan uuid.UUID, 1)}
 	plane, _ := agentPlane(t, model)
@@ -98,15 +97,29 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	if cancelled.Status != "cancelled" {
 		t.Fatalf("terminal investigation status = %q, want cancelled", cancelled.Status)
 	}
-	if status, body = plane.call(t, http.MethodPost, path, nil); status != http.StatusConflict {
-		t.Fatalf("cancelling a terminal investigation = %d, want 409: %s", status, body)
-	}
-	_, metrics := plane.get(t, "/metrics")
-	for _, name := range []string{"oc_execution_cancellations_total", "oc_tool_interruptions_total"} {
-		if !strings.Contains(metrics, name) {
-			t.Errorf("missing %s after cancellation", name)
+	assertCounters := func() {
+		t.Helper()
+		_, metrics := plane.get(t, "/metrics")
+		for _, name := range []string{"oc_execution_cancellations_total", "oc_tool_interruptions_total"} {
+			found := false
+			for line := range strings.SplitSeq(metrics, "\n") {
+				if strings.HasPrefix(line, name+"{") || strings.HasPrefix(line, name+" ") {
+					found = true
+					if !strings.HasSuffix(line, " 1") {
+						t.Errorf("unexpected counter sample: %s", line)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("missing %s", name)
+			}
 		}
 	}
+	assertCounters()
+	if status, body = plane.call(t, http.MethodPost, path, nil); status != http.StatusConflict {
+		t.Fatalf("repeated cancellation = %d: %s", status, body)
+	}
+	assertCounters()
 	foreign := plane.base(neighbourOrg) + "/investigations/" + runningID + "/cancel"
 	defer plane.switchOrganization(t, neighbourOrg)()
 	if status, body = plane.call(t, http.MethodPost, foreign, nil); status != http.StatusNotFound {
