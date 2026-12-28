@@ -38,10 +38,15 @@ func TestChatActivityPagesPastSnapshotOnFailedTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runsPath := path + "/executions/" + accepted.ExecutionID + "/tool-runs"
+	status, history := plane.call(t, http.MethodGet, path+"/messages", nil)
+	if status != http.StatusOK || !strings.Contains(history, `"executionStatus":"failed"`) || !strings.Contains(history, `"executionReason":"model_error"`) {
+		t.Fatalf("missing execution outcome: %s", history)
+	}
 	seen := map[string]bool{}
 	after := ""
 	for range 3 {
-		pageURL := path + "/activity?limit=16"
+		pageURL := runsPath + "?limit=16"
 		if after != "" {
 			pageURL += "&cursor=" + url.QueryEscape(after)
 		}
@@ -51,28 +56,24 @@ func TestChatActivityPagesPastSnapshotOnFailedTurn(t *testing.T) {
 		}
 		var page struct {
 			Items []struct {
-				ExecutionID, Status, Reason string
-				Tool                        struct {
-					ToolRunID, Tool, Status string
-					ModelClipped            bool
-					StartedAt, FinishedAt   string
-				}
+				ToolRunID, Tool, Status string
+				ModelClipped            bool
+				StartedAt, FinishedAt   string
 			}
 			Next string
 		}
 		decodeInto(t, raw, &page)
 		var serialized map[string]any
 		decodeInto(t, raw, &serialized)
-		if err := serializedSchema(t, "ConversationActivityPage").Validate(serialized); err != nil {
+		if err := serializedSchema(t, "ExecutionToolRunPage").Validate(serialized); err != nil {
 			t.Fatal(err)
 		}
 		if len(page.Items) > 16 {
 			t.Fatal("unbounded activity")
 		}
-		for _, item := range page.Items {
-			run := item.Tool
-			if item.ExecutionID != accepted.ExecutionID || item.Status != "failed" || item.Reason != "model_error" || run.ToolRunID == "" || seen[run.ToolRunID] || !run.ModelClipped || run.Status != "failed" || run.Tool != "inspect_logs" || run.StartedAt == "" || run.FinishedAt == "" {
-				t.Fatalf("incorrect history: %+v", item)
+		for _, run := range page.Items {
+			if run.ToolRunID == "" || seen[run.ToolRunID] || !run.ModelClipped || run.Status != "failed" || run.Tool != "inspect_logs" || run.StartedAt == "" || run.FinishedAt == "" {
+				t.Fatalf("incorrect history: %+v", run)
 			}
 			seen[run.ToolRunID] = true
 		}
@@ -84,9 +85,12 @@ func TestChatActivityPagesPastSnapshotOnFailedTurn(t *testing.T) {
 	if after != "" || len(seen) != 35 {
 		t.Fatalf("received %d unique Tool Runs", len(seen))
 	}
+	if code, _ := plane.call(t, http.MethodGet, path+"/executions/"+uuid.NewString()+"/tool-runs", nil); code != http.StatusNotFound {
+		t.Fatalf("unknown execution = %d", code)
+	}
 	restore := plane.switchOrganization(t, neighbourOrg)
 	defer restore()
-	if code, _ := plane.call(t, http.MethodGet, path+"/activity", nil); code != http.StatusNotFound {
+	if code, _ := plane.call(t, http.MethodGet, runsPath, nil); code != http.StatusNotFound {
 		t.Fatalf("foreign activity = %d", code)
 	}
 }

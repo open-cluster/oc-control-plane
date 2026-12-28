@@ -240,6 +240,9 @@ SELECT m.sequence, m.role, m.author_id, m.author_name, m.text, m.source_referenc
                    AND a.message_sequence = m.sequence AND a.expires_at IS NULL), '[]'::jsonb)::jsonb AS attachments,
        m.created_at, m.window_from, m.window_until,
        coalesce(m.steering_execution_id, e.execution_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS execution_id,
+       (CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
+             THEN 'queued' ELSE coalesce(e.status, '') END)::text AS execution_status,
+       coalesce(e.terminal_reason, '')::text AS execution_reason,
        (CASE WHEN m.steering_execution_id IS NULL THEN ''
              WHEN m.steering_applied THEN 'applied'
              WHEN e.status IN ('queued', 'running', 'needs_input') THEN 'accepted'

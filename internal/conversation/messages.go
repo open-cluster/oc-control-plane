@@ -8,40 +8,50 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/api/listing"
 )
 
-func (h Handlers) activity(writer http.ResponseWriter, request *http.Request) {
-	h.listConversation(writer, request, true)
-}
-func (h Handlers) messages(writer http.ResponseWriter, request *http.Request) {
-	h.listConversation(writer, request, false)
-}
-
-func (h Handlers) listConversation(writer http.ResponseWriter, request *http.Request, activity bool) {
-	_, org, id, ok := h.addressed(writer, request)
-	if !ok {
-		return
-	}
+func pageQuery(writer http.ResponseWriter, request *http.Request) (listing.Query, bool) {
 	values, err := url.ParseQuery(request.URL.RawQuery)
 	if err != nil {
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: "query parameters are malformed"})
-		return
+		return listing.Query{}, false
 	}
 	query, err := listing.Parse(values, listing.Spec{})
 	if err != nil {
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
+		return listing.Query{}, false
+	}
+	return query, true
+}
+
+func (h Handlers) executionToolRuns(writer http.ResponseWriter, request *http.Request) {
+	_, org, chat, id, ok := h.executionAddress(writer, request)
+	if !ok {
+		return
+	}
+	query, ok := pageQuery(writer, request)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
-
-	if activity {
-		items, next, err := h.Store.ConversationActivity(ctx, org, id, query.Limit, query.Cursor)
-		if err != nil {
-			h.fail(writer, request, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, listing.NewPage(items, next, nil))
+	items, next, err := h.Store.ExecutionToolRuns(ctx, org, chat, id, query.Limit, query.Cursor)
+	if err != nil {
+		h.fail(writer, request, err)
 		return
 	}
+	writeJSON(writer, http.StatusOK, listing.NewPage(items, next, nil))
+}
+
+func (h Handlers) messages(writer http.ResponseWriter, request *http.Request) {
+	_, org, id, ok := h.addressed(writer, request)
+	if !ok {
+		return
+	}
+	query, ok := pageQuery(writer, request)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
+	defer cancel()
 	page, err := h.Store.ConversationMessages(ctx, org, id, query.Limit, query.Cursor)
 	if err != nil {
 		h.fail(writer, request, err)
