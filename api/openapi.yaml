@@ -2004,17 +2004,17 @@ components:
         ordinal: { type: integer, minimum: 1 }
         integrationId: { $ref: "#/components/schemas/UUID" }
         tool: { type: string, minLength: 1, maxLength: 128 }
-        purpose: { type: string, maxLength: 2048 }
+        purpose: { type: string }
         arguments: { type: object, additionalProperties: true }
         windowFrom: { $ref: "#/components/schemas/Timestamp" }
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
         outcome: { type: string, enum: [succeeded, failed] }
         truncated: { type: boolean }
-        modelClipped: { type: boolean, description: True if OpenCluster shortened the result or arguments before sending them to the model. }
+        modelClipped: { type: boolean, description: Whether the model received a smaller projection of the retained observation. Older Tool Runs can also flag retention loss here. }
         windowApplied: { oneOf: [{ type: boolean }, { type: "null" }], description: "True for adapter-supplied effective bounds, false for known fallback bounds, null for legacy unknown bounds." }
-        summary: { type: string, maxLength: 32768 }
+        summary: { type: string }
         sources: { type: array, items: { type: string, maxLength: 2048 } }
-        error: { type: string, maxLength: 4096 }
+        error: { type: string }
         startedAt: { $ref: "#/components/schemas/Timestamp" }
         finishedAt: { $ref: "#/components/schemas/Timestamp" }
         durationMs:
@@ -2039,8 +2039,8 @@ components:
         integrationType: { type: string }
         observationText:
           oneOf: [{ type: string }, { type: "null" }]
-          maxLength: 65536
-          description: Retained Tool result after redaction and size limiting, up to 64 KiB. Null means unavailable; an empty string means retained empty text.
+          maxLength: 262144
+          description: Retained redacted Tool result up to 256 KiB. Within the result, truncated signals a partial source and retentionClipped signals omitted records. The model may receive a smaller selection. Null means unavailable; an empty string means retained empty text.
     InvestigationDetail:
       type: object
       additionalProperties: false

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
@@ -74,6 +75,12 @@ func (profile *ExecutionProfile) UseIntegrationTools(
 		slices.Contains(scope.VerificationGrants, "chat:write"))) {
 		tools = append(tools, tool.AskUserTool())
 	}
+	// Match the pinned AgentScope ContextConfig default. Project oversized
+	// structured results before its plain-text elision can split a JSON record.
+	if profile.Context.ToolResultLimit <= 0 {
+		profile.Context.ToolResultLimit = 50_000
+	}
+	limit := profile.Context.ToolResultLimit
 	for _, name := range slices.Sorted(maps.Keys(operations)) {
 		operation := operations[name]
 		definition := operation.definition.Definition().WithInputEnvelope(operation.sources)
@@ -86,7 +93,7 @@ func (profile *ExecutionProfile) UseIntegrationTools(
 			if id == uuid.Nil {
 				return nil, errors.New("select an Integration offered for this Tool")
 			}
-			return runIntegrationTool(ctx, database, catalog, sealer, logger, org, execution, id, name, input)
+			return runIntegrationTool(ctx, database, catalog, sealer, logger, org, execution, id, name, input, limit)
 		})
 		registered.ReadOnly = true
 		registered.ConcurrencySafe = operation.definition.ConcurrencySafe
@@ -134,7 +141,7 @@ func loadToolOrigin(
 
 func runIntegrationTool(
 	ctx context.Context, database *storage.Database, catalog integrations.Catalog, sealer seal.Sealer,
-	logger *slog.Logger, org uuid.UUID, execution storage.AgentExecution, integrationID uuid.UUID, name string, input map[string]any,
+	logger *slog.Logger, org uuid.UUID, execution storage.AgentExecution, integrationID uuid.UUID, name string, input map[string]any, tokenLimit int,
 ) (any, error) {
 	arguments, ok := input["input"].(map[string]any)
 	if !ok || arguments == nil {
@@ -233,6 +240,10 @@ func runIntegrationTool(
 		outcome = "failed"
 		run.Outcome = investigation.RunFailed
 		run.Error = "The Integration Tool did not complete"
+		if errors.Is(providerErr, integrations.ErrResultTooLarge) {
+			run.Error = integrations.ErrResultTooLarge.Error()
+			run.Truncated = true
+		}
 	} else {
 		run.Outcome = investigation.RunSucceeded
 		run.Summary, run.Sources, run.Content = result.Summary, result.Sources, result.Content
@@ -244,11 +255,21 @@ func runIntegrationTool(
 		}
 	}
 	investigation.PrepareToolObservation(&run, credential)
+	text := *run.ObservationText
+	if sample, clipped := agent.TruncateToolResult(text, tokenLimit); clipped {
+		run.ModelClipped = true
+		text = investigation.ProjectToolObservation(text, len(sample))
+		// A different mix of Unicode records can cost more than the native
+		// sample. One byte per estimated token fits even all-Unicode output.
+		if _, over := agent.TruncateToolResult(text, tokenLimit); over {
+			text = investigation.ProjectToolObservation(*run.ObservationText, tokenLimit)
+		}
+	}
 	if err := database.CompleteAgentToolRun(ctx, org, execution, run, access); err != nil {
 		return nil, errors.New("the Tool observation could not be recorded")
 	}
 	logger.DebugContext(ctx, "Tool execution finished", slog.String("outcome", outcome))
-	response := tool.NewTextResponse(*run.ObservationText)
+	response := tool.NewTextResponse(text)
 	if providerFailed {
 		response.State = message.ToolResultError
 	}

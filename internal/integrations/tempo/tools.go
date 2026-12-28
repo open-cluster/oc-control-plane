@@ -226,7 +226,7 @@ func getTraceTool() integrations.Tool {
 func checkOutput(content any, credential, authorization string) error {
 	encoded, err := json.Marshal(content)
 	if err != nil || len(encoded) > maxResultBytes {
-		return errors.New("tempo result exceeds safe output bounds; narrow the request")
+		return integrations.ErrResultTooLarge
 	}
 	if credential != "" {
 		secrets := []string{credential}

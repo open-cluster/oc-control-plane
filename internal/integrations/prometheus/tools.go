@@ -140,7 +140,14 @@ func queryTool() integrations.Tool {
 				Infos:       annotations(infos, request.Credential),
 			}
 			if err := checkOutput(content, request.Credential); err != nil {
-				return integrations.ToolResult{}, err
+				if !errors.Is(err, integrations.ErrResultTooLarge) || len(content.Warnings)+len(content.Infos) == 0 {
+					return integrations.ToolResult{}, err
+				}
+				content.Warnings, content.Infos = nil, nil
+				limited, content.Incomplete = true, true
+				if err := checkOutput(content, request.Credential); err != nil {
+					return integrations.ToolResult{}, err
+				}
 			}
 			count := 0
 			for _, one := range normalized {
@@ -309,7 +316,14 @@ func discoverMetricsTool() integrations.Tool {
 				content.Names = append(content.Names, string(name))
 			}
 			if err := checkOutput(content, request.Credential); err != nil {
-				return integrations.ToolResult{}, err
+				if !errors.Is(err, integrations.ErrResultTooLarge) || len(content.Warnings)+len(content.Infos) == 0 {
+					return integrations.ToolResult{}, err
+				}
+				content.Warnings, content.Infos = nil, nil
+				limited, content.Incomplete = true, true
+				if err := checkOutput(content, request.Credential); err != nil {
+					return integrations.ToolResult{}, err
+				}
 			}
 			return integrations.ToolResult{
 				Content: content, Truncated: limited, WindowFrom: from, WindowUntil: until,
@@ -354,17 +368,14 @@ func queryWindow(request integrations.ToolRequest, arguments integrations.Argume
 }
 
 func annotations(values []string, credential string) []string {
-	if len(values) > 8 {
-		values = values[:8]
-	}
-	bounded := make([]string, 0, len(values))
+	safe := make([]string, 0, len(values))
 	for _, value := range values {
 		if credential != "" {
 			value = strings.ReplaceAll(value, credential, "[redacted]")
 		}
-		bounded = append(bounded, truncateDisplayText(value, 256))
+		safe = append(safe, value)
 	}
-	return bounded
+	return safe
 }
 
 func truncateDisplayText(value string, limit int) string {
@@ -378,7 +389,7 @@ func truncateDisplayText(value string, limit int) string {
 func checkOutput(content any, credential string) error {
 	encoded, err := json.Marshal(content)
 	if err != nil || len(encoded) > maxResultBytes {
-		return errors.New("prometheus result exceeds safe output bounds; narrow the query")
+		return integrations.ErrResultTooLarge
 	}
 	if credential != "" {
 		encodedCredential, _ := json.Marshal(credential)

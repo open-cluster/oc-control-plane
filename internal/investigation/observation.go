@@ -13,14 +13,6 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 )
 
-func truncateText(text string, limit int) string {
-	runes := []rune(text)
-	if len(runes) <= limit {
-		return text
-	}
-	return string(runes[:limit])
-}
-
 func toolRedactor(credentials []string) *strings.Replacer {
 	var secrets []string
 	for _, credential := range credentials {
@@ -45,8 +37,8 @@ func RedactToolInput(run *ToolRun, credentials ...string) {
 	if run.Arguments != nil {
 		run.Arguments = redactToolValue(run.Arguments, replace).(map[string]any)
 	}
-	run.Tool = truncateText(replace.Replace(run.Tool), 128)
-	run.Purpose = truncateText(replace.Replace(run.Purpose), 512)
+	run.Tool = replace.Replace(run.Tool)
+	run.Purpose = replace.Replace(run.Purpose)
 }
 
 func redactToolValue(value any, replace *strings.Replacer) any {
@@ -77,8 +69,8 @@ func redactToolValue(value any, replace *strings.Replacer) any {
 	}
 }
 
-// MaxToolObservationBytes matches the PostgreSQL bound on retained observations.
-const MaxToolObservationBytes = 64 << 10
+// MaxToolObservationBytes aligns retention with Prometheus, Loki and Tempo result bounds.
+const MaxToolObservationBytes = 256 << 10
 
 type observationWindow struct {
 	From  string `json:"from"`
@@ -86,21 +78,22 @@ type observationWindow struct {
 }
 
 type toolObservation struct {
-	ToolRunID    uuid.UUID          `json:"toolRunId"`
-	Summary      string             `json:"summary,omitempty"`
-	Error        string             `json:"error,omitempty"`
-	Sources      []string           `json:"sources,omitempty"`
-	Window       *observationWindow `json:"window,omitempty"`
-	Truncated    bool               `json:"truncated,omitempty"`
-	ModelClipped bool               `json:"modelClipped,omitempty"`
-	Content      json.RawMessage    `json:"content,omitempty"`
+	ToolRunID        uuid.UUID          `json:"toolRunId"`
+	Summary          string             `json:"summary,omitempty"`
+	Error            string             `json:"error,omitempty"`
+	Sources          []string           `json:"sources,omitempty"`
+	Window           *observationWindow `json:"window,omitempty"`
+	Truncated        bool               `json:"truncated,omitempty"`
+	RetentionClipped bool               `json:"retentionClipped,omitempty"`
+	ModelClipped     bool               `json:"modelClipped,omitempty"`
+	Content          json.RawMessage    `json:"content,omitempty"`
 }
 
-// PrepareToolObservation encodes the same sanitized result for retention and model input.
-func PrepareToolObservation(run *ToolRun, credentials ...string) {
+// PrepareToolObservation retains the sanitized result and reports loss during retention.
+func PrepareToolObservation(run *ToolRun, credentials ...string) bool {
 	replace := toolRedactor(credentials)
-	run.Summary = truncateText(replace.Replace(run.Summary), 512)
-	run.Error = truncateText(replace.Replace(run.Error), 1024)
+	run.Summary = replace.Replace(run.Summary)
+	run.Error = replace.Replace(run.Error)
 	if len(credentials) > 0 {
 		run.Sources = append([]string(nil), run.Sources...)
 		for index, source := range run.Sources {
@@ -126,12 +119,12 @@ func PrepareToolObservation(run *ToolRun, credentials ...string) {
 	if run.Outcome != RunFailed && run.Content != nil {
 		content, err := sanitizeObservationContent(run.Content, replace)
 		observation.Content = content
-		observation.ModelClipped = err != nil
+		observation.RetentionClipped = err != nil
 	}
-	text, clipped := encodeObservation(observation)
+	text := observation.encode(MaxToolObservationBytes, &observation.RetentionClipped)
 	run.ObservationText = &text
-	run.ModelClipped = clipped
 	run.Content = nil
+	return observation.RetentionClipped
 }
 
 func sanitizeObservationContent(content any, replace *strings.Replacer) (json.RawMessage, error) {
@@ -150,26 +143,41 @@ func sanitizeObservationContent(content any, replace *strings.Replacer) (json.Ra
 	return json.Marshal(redactToolValue(value, replace))
 }
 
-func encodeObservation(observation toolObservation) (string, bool) {
+// ProjectToolObservation keeps the retained observation intact when a model
+// needs fewer records. The input is always the redacted PrepareToolObservation result.
+func ProjectToolObservation(retained string, byteBudget int) string {
+	var observation toolObservation
+	if err := json.Unmarshal([]byte(retained), &observation); err != nil {
+		return `{"modelClipped":true}`
+	}
+	return observation.encode(byteBudget, &observation.ModelClipped)
+}
+
+func (observation *toolObservation) encode(limit int, clipped *bool) string {
 	// Content contains only JSON encoded by this package.
 	encoded, _ := json.Marshal(observation)
-	if len(encoded) <= MaxToolObservationBytes {
-		return string(encoded), observation.ModelClipped
+	if len(encoded) <= limit {
+		return string(encoded)
 	}
 
 	content := observation.Content
 	observation.Content = nil
-	observation.ModelClipped = true
+	*clipped = true
 	encoded, _ = json.Marshal(observation)
-	if len(encoded) > MaxToolObservationBytes {
+	if len(encoded) > limit {
 		// The complete Sources remain available in the Tool Run metadata.
 		observation.Sources = nil
 		encoded, _ = json.Marshal(observation)
+		if len(encoded) > limit {
+			// Full metadata is available separately on the Tool Run.
+			observation.Summary, observation.Error = "", ""
+			encoded, _ = json.Marshal(observation)
+		}
 	}
-	budget := MaxToolObservationBytes - len(encoded) - len(",\"content\":")
+	budget := limit - len(encoded) - len(",\"content\":")
 	observation.Content = fitObservationContent(content, budget, maxRecordWrappers)
 	encoded, _ = json.Marshal(observation)
-	return string(encoded), true
+	return string(encoded)
 }
 
 // Relay nests its record list inside a result object and a capability object.
@@ -232,39 +240,69 @@ func fitObservationObject(content json.RawMessage, budget, wrappers int) json.Ra
 }
 
 func fitObservationText(content json.RawMessage, budget int) json.RawMessage {
-	prefix := bytes.Clone(content[:budget])
-	for len(prefix) >= 2 {
-		prefix[len(prefix)-1] = '"'
-		// Move back over an unfinished JSON escape or UTF-8 rune.
-		if utf8.Valid(prefix) && json.Valid(prefix) {
-			return prefix
-		}
-		prefix = prefix[:len(prefix)-1]
+	const gap = "… [omitted] …"
+	if budget < 2+len(gap) {
+		return nil
 	}
-	return nil
+	// Walk the JSON string once, cutting only between complete escapes or runes.
+	left := 1 + (budget-2-len(gap))/2
+	right := len(content) - (budget - len(gap) - left)
+	head, tail := 1, len(content)-1
+	for i := 1; i < len(content)-1; {
+		if i <= left {
+			head = i
+		}
+		if i >= right {
+			tail = i
+			break
+		}
+		if content[i] == '\\' {
+			if content[i+1] == 'u' {
+				i += 6
+			} else {
+				i += 2
+			}
+		} else {
+			_, size := utf8.DecodeRune(content[i:])
+			i += size
+		}
+	}
+	result := make(json.RawMessage, 0, budget)
+	result = append(result, content[:head]...)
+	result = append(result, gap...)
+	return append(result, content[tail:]...)
 }
 
 func fitObservationRecords(content json.RawMessage, budget int) json.RawMessage {
 	var records []json.RawMessage
-	if err := json.Unmarshal(content, &records); err != nil {
+	if err := json.Unmarshal(content, &records); err != nil || len(records) == 0 {
 		return nil
 	}
-	kept := 0
-	used := 2
-	for _, record := range records {
+	// Reserve the latest complete record before spending the rest on the prefix.
+	last := records[len(records)-1]
+	kept := records[:0]
+	remaining := budget - 2
+	tail := len(last) <= remaining
+	if tail {
+		remaining -= len(last)
+	}
+	for _, record := range records[:len(records)-1] {
 		size := len(record)
-		if kept > 0 {
+		if len(kept) > 0 || tail {
 			size++
 		}
-		if used+size > budget {
-			break
+		if size > remaining {
+			continue
 		}
-		kept++
-		used += size
+		kept = append(kept, record)
+		remaining -= size
 	}
-	if kept == 0 {
+	if tail {
+		kept = append(kept, last)
+	}
+	if len(kept) == 0 {
 		return nil
 	}
-	encoded, _ := json.Marshal(records[:kept])
+	encoded, _ := json.Marshal(kept)
 	return encoded
 }
