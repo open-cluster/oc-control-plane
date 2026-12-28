@@ -307,7 +307,7 @@ func (q *Queries) FindChatSteering(ctx context.Context, arg FindChatSteeringPara
 const insertConversationMessage = `-- name: InsertConversationMessage :one
 INSERT INTO conversation_message (
     conversation_id, org_id, sequence, role, author_id, author_name, text,
-    window_from, window_until, client_message_id, provider_message_id
+    window_from, window_until, client_message_id, provider_message_id, openui_lang
 )
 SELECT $1::uuid, $2::uuid,
        coalesce((SELECT max(existing.sequence)
@@ -316,7 +316,7 @@ SELECT $1::uuid, $2::uuid,
              AND existing.conversation_id = $1::uuid), 0) + 1,
        $3::smallint, $4::text, $5::text, $6::text,
        $7::timestamptz, $8::timestamptz,
-       $9::uuid, $10::text
+       $9::uuid, $10::text, nullif($11::text, '')
 RETURNING sequence, role, author_id, author_name, text, source_reference,
           created_at, window_from, window_until
 `
@@ -332,6 +332,7 @@ type InsertConversationMessageParams struct {
 	WindowUntil       pgtype.Timestamptz
 	ClientMessageID   pgtype.UUID
 	ProviderMessageID string
+	OpenuiLang        string
 }
 
 type InsertConversationMessageRow struct {
@@ -358,6 +359,7 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 		arg.WindowUntil,
 		arg.ClientMessageID,
 		arg.ProviderMessageID,
+		arg.OpenuiLang,
 	)
 	var i InsertConversationMessageRow
 	err := row.Scan(
@@ -500,6 +502,7 @@ SELECT m.sequence, m.role, m.author_id, m.author_name, m.text, m.source_referenc
        (CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
              THEN 'queued' ELSE coalesce(e.status, '') END)::text AS execution_status,
        coalesce(e.terminal_reason, '')::text AS execution_reason,
+       coalesce(e.reply_format, '')::text AS reply_format, coalesce(m.openui_lang, '')::text AS openui_lang,
        (CASE WHEN m.steering_execution_id IS NULL THEN ''
              WHEN m.steering_applied THEN 'applied'
              WHEN e.status IN ('queued', 'running', 'needs_input') THEN 'accepted'
@@ -565,6 +568,8 @@ type ListWebConversationMessagesRow struct {
 	ExecutionID     uuid.UUID
 	ExecutionStatus string
 	ExecutionReason string
+	ReplyFormat     string
+	OpenuiLang      string
 	SteeringStatus  string
 }
 
@@ -596,6 +601,8 @@ func (q *Queries) ListWebConversationMessages(ctx context.Context, arg ListWebCo
 			&i.ExecutionID,
 			&i.ExecutionStatus,
 			&i.ExecutionReason,
+			&i.ReplyFormat,
+			&i.OpenuiLang,
 			&i.SteeringStatus,
 		); err != nil {
 			return nil, err
@@ -820,7 +827,7 @@ func (q *Queries) OpenConversation(ctx context.Context, arg OpenConversationPara
 
 const redactConversationMessages = `-- name: RedactConversationMessages :exec
 UPDATE conversation_message
-SET text = '', author_id = '', author_name = '', source_reference = '', client_message_id = NULL
+SET openui_lang = NULL, text = '', author_id = '', author_name = '', source_reference = '', client_message_id = NULL
 WHERE org_id = $1 AND conversation_id = $2
 `
 

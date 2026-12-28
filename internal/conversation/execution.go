@@ -27,7 +27,7 @@ func (h Handlers) readExecution(writer http.ResponseWriter, request *http.Reques
 	}
 	snapshot, _ = h.Live.Apply(org, snapshot)
 	writer.Header().Set("Cache-Control", "no-store")
-	writeJSON(writer, http.StatusOK, snapshot)
+	writeJSON(writer, http.StatusOK, snapshot.ForReader(request.Header.Get("X-OpenCluster-Presentation")))
 }
 
 func (h Handlers) streamExecution(writer http.ResponseWriter, request *http.Request) {

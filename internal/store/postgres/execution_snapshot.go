@@ -46,6 +46,7 @@ func readChatExecutionSnapshot(ctx context.Context, queries *dbgen.Queries, view
 		return execution.Snapshot{}, err
 	}
 	snapshot := execution.Snapshot{
+		ContentFormat:    row.ReplyFormat,
 		ExecutionID:      row.ExecutionID,
 		ConversationID:   row.ConversationID,
 		Status:           execution.Status(row.Status),
@@ -57,6 +58,10 @@ func readChatExecutionSnapshot(ctx context.Context, queries *dbgen.Queries, view
 	err = readExecutionSnapshotReply(&snapshot, row.MessageSequence, row.MessageText, row.PendingInput, false)
 	if err != nil {
 		return execution.Snapshot{}, err
+	}
+	if snapshot.Message != nil && row.OpenuiLang != "" {
+		snapshot.Message.Text = row.OpenuiLang
+		snapshot.Message.ContentFormat = execution.OpenUIFormat
 	}
 	err = json.Unmarshal(row.Tools, &snapshot.Tools)
 	return snapshot, err

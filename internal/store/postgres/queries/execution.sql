@@ -67,9 +67,9 @@ FROM agent_execution
 WHERE org_id = sqlc.arg(org_id) AND status = 'queued' AND conversation_id IS NOT NULL;
 
 -- name: QueueChatExecution :one
-INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence)
+INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence, reply_format)
 VALUES (sqlc.arg(org_id), sqlc.arg(execution_id), sqlc.arg(conversation_id)::uuid,
-        sqlc.arg(message_sequence)::bigint)
+        sqlc.arg(message_sequence)::bigint, sqlc.arg(reply_format)::text)
 RETURNING execution_id, status;
 
 -- name: QueueSlackReply :exec
@@ -80,7 +80,7 @@ SELECT e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
        e.pending_input,
-       m.author_id = sqlc.arg(author_id) AND m.text = sqlc.arg(message_text)
+       e.reply_format = sqlc.arg(reply_format)::text AND m.author_id = sqlc.arg(author_id) AND m.text = sqlc.arg(message_text)
        AND ARRAY(SELECT a.attachment_id FROM attachment a
                  WHERE a.org_id = m.org_id AND a.conversation_id = m.conversation_id
                    AND a.message_sequence = m.sequence ORDER BY a.position)
@@ -142,7 +142,7 @@ WHERE e.org_id = sqlc.arg(org_id) AND e.execution_id = sqlc.arg(execution_id)
 RETURNING e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
-       e.pending_input, (CASE WHEN isfinite(e.created_at) THEN e.created_at END)::timestamptz AS queued_at,
+       e.pending_input, (CASE WHEN isfinite(e.created_at) THEN e.created_at END)::timestamptz AS queued_at, e.reply_format,
        e.attachment_failures, EXISTS (
     SELECT 1 FROM conversation c
     WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'

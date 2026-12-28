@@ -6,6 +6,7 @@ import (
 	"net/url"
 
 	"github.com/open-cluster/oc-control-plane/internal/api/listing"
+	"github.com/open-cluster/oc-control-plane/internal/execution"
 )
 
 func pageQuery(writer http.ResponseWriter, request *http.Request) (listing.Query, bool) {
@@ -57,9 +58,20 @@ func (h Handlers) messages(writer http.ResponseWriter, request *http.Request) {
 		h.fail(writer, request, err)
 		return
 	}
+	writer.Header().Add("Vary", "X-OpenCluster-Presentation")
+	rich := request.Header.Get("X-OpenCluster-Presentation") == execution.OpenUIFormat
 	items := make([]messageView, 0, len(page.Messages))
 	for _, message := range page.Messages {
-		items = append(items, messageViewOf(message))
+		view := messageViewOf(message)
+		if rich {
+			if message.Role == RoleUser {
+				view.ReplyFormat = message.ReplyFormat
+			}
+			if message.OpenUILang != "" {
+				view.ContentFormat, view.Text = execution.OpenUIFormat, message.OpenUILang
+			}
+		}
+		items = append(items, view)
 	}
 	writeJSON(writer, http.StatusOK, listing.NewPage(items, page.Next, nil))
 }

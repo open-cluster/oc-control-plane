@@ -10,6 +10,7 @@ SELECT e.execution_id, c.conversation_id, e.terminal_reason, (CASE WHEN e.status
                  AND input_message.author_id = member.user_id::text AND member.role IN ('admin', 'editor')
                  AND person.disabled_at IS NULL) THEN e.lease_token END, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS live_lease_token,
            coalesce(e.chat_input_tokens, 0)::bigint AS input_tokens, coalesce(e.chat_output_tokens, 0)::bigint AS output_tokens,
+           e.reply_format, coalesce(m.openui_lang, '')::text AS openui_lang,
            m.sequence AS message_sequence, m.text AS message_text, activity.tools::jsonb AS tools,
            (SELECT jsonb_build_object('role', member.role, 'occurrenceId', e.pending_input -> 'occurrenceId',
                                       'questions', e.pending_input -> 'questions')

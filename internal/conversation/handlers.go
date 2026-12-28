@@ -210,8 +210,13 @@ func (h Handlers) say(writer http.ResponseWriter, request *http.Request) {
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
 
+	format := request.Header.Get("X-OpenCluster-Presentation")
+	if format != execution.OpenUIFormat {
+		format = ""
+	}
 	accepted, err := h.Store.AdmitConversationMessage(ctx, principal, organization, id, asked.ClientMessageID, NewMessage{
 		Text:          text,
+		ReplyFormat:   format,
 		AttachmentIDs: asked.AttachmentIDs,
 		Window:        window,
 	}, !h.AgentAvailable)

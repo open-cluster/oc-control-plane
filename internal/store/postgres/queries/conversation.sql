@@ -84,7 +84,7 @@ WHERE org_id = sqlc.arg(org_id)
 
 -- name: RedactConversationMessages :exec
 UPDATE conversation_message
-SET text = '', author_id = '', author_name = '', source_reference = '', client_message_id = NULL
+SET openui_lang = NULL, text = '', author_id = '', author_name = '', source_reference = '', client_message_id = NULL
 WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
 
 -- name: SoftDeleteConversation :exec
@@ -95,7 +95,7 @@ WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
 -- name: InsertConversationMessage :one
 INSERT INTO conversation_message (
     conversation_id, org_id, sequence, role, author_id, author_name, text,
-    window_from, window_until, client_message_id, provider_message_id
+    window_from, window_until, client_message_id, provider_message_id, openui_lang
 )
 SELECT sqlc.arg(conversation_id)::uuid, sqlc.arg(org_id)::uuid,
        coalesce((SELECT max(existing.sequence)
@@ -104,7 +104,7 @@ SELECT sqlc.arg(conversation_id)::uuid, sqlc.arg(org_id)::uuid,
              AND existing.conversation_id = sqlc.arg(conversation_id)::uuid), 0) + 1,
        sqlc.arg(role)::smallint, sqlc.arg(author_id)::text, sqlc.arg(author_name)::text, sqlc.arg(text)::text,
        sqlc.arg(window_from)::timestamptz, sqlc.arg(window_until)::timestamptz,
-       sqlc.narg(client_message_id)::uuid, sqlc.arg(provider_message_id)::text
+       sqlc.narg(client_message_id)::uuid, sqlc.arg(provider_message_id)::text, nullif(sqlc.arg(openui_lang)::text, '')
 RETURNING sequence, role, author_id, author_name, text, source_reference,
           created_at, window_from, window_until;
 
@@ -243,6 +243,7 @@ SELECT m.sequence, m.role, m.author_id, m.author_name, m.text, m.source_referenc
        (CASE WHEN e.status = 'running' AND e.lease_expires_at <= statement_timestamp()
              THEN 'queued' ELSE coalesce(e.status, '') END)::text AS execution_status,
        coalesce(e.terminal_reason, '')::text AS execution_reason,
+       coalesce(e.reply_format, '')::text AS reply_format, coalesce(m.openui_lang, '')::text AS openui_lang,
        (CASE WHEN m.steering_execution_id IS NULL THEN ''
              WHEN m.steering_applied THEN 'applied'
              WHEN e.status IN ('queued', 'running', 'needs_input') THEN 'accepted'

@@ -78,6 +78,7 @@ type Conversation struct {
 }
 
 type Message struct {
+	ReplyFormat, OpenUILang string
 	Attachments             []attachment.File
 	WindowFrom, WindowUntil time.Time
 	Sequence                int64
@@ -101,12 +102,13 @@ type NewConversation struct {
 }
 
 type NewMessage struct {
-	AttachmentIDs []uuid.UUID
-	Window        *Window
-	Role          Role
-	AuthorID      string
-	AuthorName    string
-	Text          string
+	ReplyFormat, OpenUILang string
+	AttachmentIDs           []uuid.UUID
+	Window                  *Window
+	Role                    Role
+	AuthorID                string
+	AuthorName              string
+	Text                    string
 }
 
 type AcceptedMessage struct {

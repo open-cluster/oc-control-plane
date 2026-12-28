@@ -31,6 +31,7 @@ var (
 )
 
 type AgentExecution struct {
+	ReplyFormat          string
 	ID                   uuid.UUID
 	ConversationID       uuid.UUID
 	InvestigationID      uuid.UUID
@@ -165,6 +166,7 @@ func (p *Database) admitAgentChat(
 		ClientMessageID: clientMessageID,
 		AuthorID:        authorID,
 		MessageText:     input.Text,
+		ReplyFormat:     input.ReplyFormat,
 		AttachmentIds:   input.AttachmentIDs,
 		WindowFrom:      from,
 		WindowUntil:     until,
@@ -234,7 +236,7 @@ func (p *Database) admitAgentChat(
 			return AgentExecution{}, err
 		}
 	}
-	execution, err := queueAgentChat(ctx, queries, organization, conversationID, message.Sequence)
+	execution, err := queueAgentChat(ctx, queries, organization, conversationID, message.Sequence, input.ReplyFormat)
 	if err != nil {
 		return AgentExecution{}, err
 	}
@@ -254,12 +256,12 @@ func (p *Database) admitAgentChat(
 	return execution, nil
 }
 
-func queueAgentChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64) (AgentExecution, error) {
+func queueAgentChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64, format string) (AgentExecution, error) {
 	row, err := queries.QueueChatExecution(ctx, dbgen.QueueChatExecutionParams{
 		OrgID:           org,
 		ConversationID:  conversationID,
 		ExecutionID:     uuid.New(),
-		MessageSequence: sequence,
+		MessageSequence: sequence, ReplyFormat: format,
 	})
 	if err != nil {
 		return AgentExecution{}, fmt.Errorf("creating Chat execution: %w", err)
@@ -371,6 +373,7 @@ func (p *Database) claimEligibleAgentExecution(
 		Status:               executionstate.Status(row.Status),
 		LeaseToken:           row.LeaseToken.Bytes,
 		queuedAt:             row.QueuedAt.Time,
+		ReplyFormat:          row.ReplyFormat,
 		AttachmentFailures:   row.AttachmentFailures,
 	}, row.LeaseExpiresAt, row.StartedAt, row.PendingInput)
 	if err != nil {
@@ -605,6 +608,12 @@ func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUI
 	if strings.TrimSpace(text) == "" {
 		return 0, errors.New("completed Chat execution has no reply")
 	}
+	format, text := executionstate.ModelReplyContent(execution.ReplyFormat, text)
+	input := conversation.NewMessage{Role: conversation.RoleAssistant, Text: text}
+	if format == executionstate.OpenUIFormat {
+		input.OpenUILang, input.Text = text, executionstate.PresentationNotice
+	}
+
 	queries := p.queries.WithTx(tx)
 	row, err := queries.ChatExecutionReplyWindow(ctx, dbgen.ChatExecutionReplyWindowParams{
 		OrgID:           org,
@@ -615,7 +624,7 @@ func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUI
 		return 0, err
 	}
 	written, err := insertConversationMessage(ctx, queries, org, execution.ConversationID,
-		conversation.NewMessage{Role: conversation.RoleAssistant, Text: text}, conversation.Window{From: row.WindowFrom, Until: row.WindowUntil}, nil, "")
+		input, conversation.Window{From: row.WindowFrom, Until: row.WindowUntil}, nil, "")
 	return written.Sequence, err
 }
 

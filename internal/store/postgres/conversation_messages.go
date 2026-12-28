@@ -54,6 +54,7 @@ func (p *Database) ConversationMessages(ctx context.Context, org, id uuid.UUID, 
 			SteeringStatus:  row.SteeringStatus,
 			ExecutionStatus: row.ExecutionStatus,
 			ExecutionReason: row.ExecutionReason,
+			ReplyFormat:     row.ReplyFormat, OpenUILang: row.OpenuiLang,
 		})
 		if err := json.Unmarshal(row.Attachments, &page.Messages[len(page.Messages)-1].Attachments); err != nil {
 			return conversation.MessagePage{}, err

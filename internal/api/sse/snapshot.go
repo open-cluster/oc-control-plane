@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"time"
 
@@ -29,8 +30,17 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 	resolve func(*http.Request) (authz.Principal, error), permission authz.Permission, allowDeltas bool, live *execution.Live,
 	read func(context.Context) (execution.Snapshot, error), fail func(http.ResponseWriter, *http.Request, error),
 ) {
-	incremental := allowDeltas && request.URL.RawQuery == "format=delta"
-	if request.URL.RawQuery != "" && !incremental {
+	presentation := request.Header.Get("X-OpenCluster-Presentation")
+	values, err := url.ParseQuery(request.URL.RawQuery)
+	if allowDeltas && len(values["presentation"]) == 1 && values.Get("presentation") == execution.OpenUIFormat {
+		presentation = execution.OpenUIFormat
+		values.Del("presentation")
+	}
+	incremental := allowDeltas && len(values["format"]) == 1 && values.Get("format") == "delta"
+	if incremental {
+		values.Del("format")
+	}
+	if err != nil || len(values) != 0 {
 		writer.Header().Set("Content-Type", "application/json")
 		writer.WriteHeader(http.StatusBadRequest)
 		_, _ = fmt.Fprintln(writer, `{"error":"snapshot streams do not accept query parameters"}`)
@@ -96,6 +106,7 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 			refresh = false
 		}
 		snapshot, liveChanged := live.Apply(original.Organization(), durable)
+		snapshot = snapshot.ForReader(presentation)
 		// A durable read can race publication and projection cleanup. Keep the last
 		// preview while the durable snapshot still authorizes that running lease.
 		if liveChanged == nil && last != nil && snapshot.Status == execution.Running &&

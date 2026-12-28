@@ -39,6 +39,143 @@ func (m chatReplyModel) Chat(context.Context, []*message.Msg, ...model.CallOptio
 	}, nil
 }
 
+type openUIReplyModel struct {
+	chatReplyModel
+	evidence bool
+}
+
+func (m openUIReplyModel) Chat(ctx context.Context, messages []*message.Msg, opts ...model.CallOption) (*model.ChatResponse, error) {
+	if m.evidence {
+		for _, msg := range messages {
+			for _, block := range msg.Content {
+				if result, ok := block.(message.ToolResultBlock); ok && result.ID == "evidence" {
+					var retained struct{ ToolRunID uuid.UUID }
+					if err := json.Unmarshal([]byte(result.GetOutputText()), &retained); err != nil || retained.ToolRunID == uuid.Nil {
+						return nil, errors.New("missing retained evidence")
+					}
+					m.text = strings.Replace(m.text, "TOOL_RUN", retained.ToolRunID.String(), 1)
+					return m.chatReplyModel.Chat(ctx, messages, opts...)
+				}
+			}
+		}
+	}
+	for _, msg := range messages {
+		if text := msg.GetTextContent(""); text != nil && strings.Contains(*text, "root = Answer(") {
+			if m.evidence {
+				return toolResponse("evidence", "slack_list_channels", `{"input":{}}`), nil
+			}
+			return m.chatReplyModel.Chat(ctx, messages, opts...)
+		}
+	}
+	return chatReplyModel{text: "Plain reply"}.Chat(ctx, messages, opts...)
+}
+
+func TestOpenUIReplyNegotiatesLiveAndHistoricalReads(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		generated   bool
+	}{
+		{"generated", `root = Answer("Check the checkout service.", [{kind: "evidence", toolRunId: "TOOL_RUN"}])`, true},
+		{"plain", "Plain provider response", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := tc.reply
+			rich := http.Header{"X-Opencluster-Presentation": {"openui-v1"}}
+			modelReply := reply
+			if !tc.generated {
+				modelReply = "text/plain\n\n" + reply
+			}
+			plane, vendor := agentPlane(t, openUIReplyModel{chatReplyModel: chatReplyModel{text: modelReply}, evidence: tc.generated})
+			if tc.generated {
+				vendor.channels = `{"ok":true,"channels":[{"id":"C123","name":"checkout"}]}`
+				if status, body := plane.createSlack(t, "Chat evidence", "xoxb-good-token-1234"); status != http.StatusCreated {
+					t.Fatal(body)
+				}
+			}
+			base := plane.base(surfaceOrg) + "/conversations"
+			_, body := plane.call(t, http.MethodPost, base, map[string]string{"title": "Presentation"})
+			var chat struct{ ID string }
+			decodeInto(t, body, &chat)
+			path := base + "/" + chat.ID + "/messages"
+			code, body := plane.call(t, http.MethodPost, path, map[string]string{"clientMessageId": uuid.NewString(), "text": "Summarize checkout"}, rich)
+			if code != http.StatusAccepted {
+				t.Fatal(body)
+			}
+			var accepted struct{ EventsURL, ExecutionID string }
+			decodeInto(t, body, &accepted)
+			for _, negotiated := range []bool{true, false} {
+				events := accepted.EventsURL + "?format=delta"
+				var headers http.Header
+				if negotiated {
+					events += "&presentation=openui-v1"
+					headers = rich
+				}
+				stream := openSnapshotStream(t, plane, events)
+				raw, err := io.ReadAll(stream.Body)
+				_ = stream.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.generated && negotiated {
+					runPath := base + "/" + chat.ID + "/executions/" + accepted.ExecutionID + "/tool-runs"
+					_, rows := plane.call(t, http.MethodGet, runPath, nil)
+					var page struct{ Items []struct{ ToolRunID string } }
+					decodeInto(t, rows, &page)
+					if len(page.Items) != 1 || !strings.Contains(string(raw), page.Items[0].ToolRunID) {
+						t.Fatalf("missing evidence reference: %s", raw)
+					}
+					evidencePath := plane.base(surfaceOrg) + "/tool-runs/" + page.Items[0].ToolRunID + "/observation?executionId="
+					if status, data := plane.call(t, http.MethodGet, evidencePath+accepted.ExecutionID, nil); status != http.StatusOK || !strings.Contains(data, "checkout") {
+						t.Fatalf("authorized evidence = %d: %s", status, data)
+					}
+					if status, _ := plane.call(t, http.MethodGet, evidencePath+uuid.NewString(), nil); status != http.StatusNotFound {
+						t.Fatalf("different execution returned %d", status)
+					}
+					reply = strings.Replace(reply, "TOOL_RUN", page.Items[0].ToolRunID, 1)
+					conn, err := pgx.Connect(t.Context(), plane.dsn)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = conn.Exec(t.Context(), `UPDATE organization_membership SET role='viewer' WHERE org_id=$1`, surfaceOrg)
+					_ = conn.Close(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if status, response := plane.call(t, http.MethodGet, evidencePath+accepted.ExecutionID, nil); status != http.StatusForbidden || strings.Contains(response, "C123") {
+						t.Fatalf("revoked evidence = %d: %s", status, response)
+					}
+
+				}
+				for _, endpoint := range []string{path, base + "/" + chat.ID + "/executions/" + accepted.ExecutionID, "events"} {
+					data := string(raw)
+					if endpoint != "events" {
+						code, data = plane.call(t, http.MethodGet, endpoint, nil, headers)
+						if code != http.StatusOK {
+							t.Fatal(data)
+						}
+					}
+					switch {
+					case !tc.generated:
+						if !strings.Contains(data, reply) || strings.Contains(data, "updated OpenCluster client") {
+							t.Fatalf("lost plain reply on %s: %s", endpoint, data)
+						}
+					case negotiated:
+						encoded, err := json.Marshal(reply)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !strings.Contains(data, string(encoded)) || !strings.Contains(data, `"contentFormat":"openui-v1"`) {
+							t.Fatalf("missing canonical reply on %s: %s", endpoint, data)
+						}
+					case strings.Contains(data, "root = Answer") || !strings.Contains(data, "updated OpenCluster client"):
+						t.Fatalf("unexpected legacy reply on %s: %s", endpoint, data)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestChatExecutionSnapshotUsesLongCommittedMessage(t *testing.T) {
 	reply := strings.Repeat("界", 9000)
 	plane, _ := agentPlane(t, chatReplyModel{text: reply})
