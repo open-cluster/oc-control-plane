@@ -89,8 +89,8 @@ type toolObservation struct {
 	Content          json.RawMessage    `json:"content,omitempty"`
 }
 
-// PrepareToolObservation encodes the same sanitized result for retention and model input.
-func PrepareToolObservation(run *ToolRun, credentials ...string) {
+// PrepareToolObservation retains the sanitized result and reports loss during retention.
+func PrepareToolObservation(run *ToolRun, credentials ...string) bool {
 	replace := toolRedactor(credentials)
 	run.Summary = replace.Replace(run.Summary)
 	run.Error = replace.Replace(run.Error)
@@ -119,13 +119,12 @@ func PrepareToolObservation(run *ToolRun, credentials ...string) {
 	if run.Outcome != RunFailed && run.Content != nil {
 		content, err := sanitizeObservationContent(run.Content, replace)
 		observation.Content = content
-		observation.ModelClipped = err != nil
+		observation.RetentionClipped = err != nil
 	}
-	observation.RetentionClipped = observation.ModelClipped
-	text, clipped := encodeObservation(observation, MaxToolObservationBytes, true)
+	text := observation.encode(MaxToolObservationBytes, &observation.RetentionClipped)
 	run.ObservationText = &text
-	run.ModelClipped = clipped
 	run.Content = nil
+	return observation.RetentionClipped
 }
 
 func sanitizeObservationContent(content any, replace *strings.Replacer) (json.RawMessage, error) {
@@ -151,21 +150,19 @@ func ProjectToolObservation(retained string, byteBudget int) string {
 	if err := json.Unmarshal([]byte(retained), &observation); err != nil {
 		return `{"modelClipped":true}`
 	}
-	text, _ := encodeObservation(observation, byteBudget, false)
-	return text
+	return observation.encode(byteBudget, &observation.ModelClipped)
 }
 
-func encodeObservation(observation toolObservation, limit int, retain bool) (string, bool) {
+func (observation *toolObservation) encode(limit int, clipped *bool) string {
 	// Content contains only JSON encoded by this package.
 	encoded, _ := json.Marshal(observation)
 	if len(encoded) <= limit {
-		return string(encoded), observation.ModelClipped
+		return string(encoded)
 	}
 
 	content := observation.Content
 	observation.Content = nil
-	observation.ModelClipped = true
-	observation.RetentionClipped = observation.RetentionClipped || retain
+	*clipped = true
 	encoded, _ = json.Marshal(observation)
 	if len(encoded) > limit {
 		// The complete Sources remain available in the Tool Run metadata.
@@ -180,7 +177,7 @@ func encodeObservation(observation toolObservation, limit int, retain bool) (str
 	budget := limit - len(encoded) - len(",\"content\":")
 	observation.Content = fitObservationContent(content, budget, maxRecordWrappers)
 	encoded, _ = json.Marshal(observation)
-	return string(encoded), true
+	return string(encoded)
 }
 
 // Relay nests its record list inside a result object and a capability object.

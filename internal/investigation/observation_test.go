@@ -31,11 +31,11 @@ func TestToolObservationRetainsCompleteRedactedRecords(t *testing.T) {
 		t.Fatal("missing Tool Run observation")
 	}
 	var got struct {
-		ToolRunID               uuid.UUID
-		Truncated, ModelClipped bool
-		Sources                 []string
-		Window                  struct{ From, Until string }
-		Content                 struct {
+		ToolRunID                                 uuid.UUID
+		Truncated, RetentionClipped, ModelClipped bool
+		Sources                                   []string
+		Window                                    struct{ From, Until string }
+		Content                                   struct {
 			Logs struct {
 				Returned int `json:"returned_line_count"`
 				Lines    []map[string]any
@@ -45,7 +45,7 @@ func TestToolObservationRetainsCompleteRedactedRecords(t *testing.T) {
 	if err := json.Unmarshal([]byte(*run.ObservationText), &got); err != nil {
 		t.Fatalf("observation is not valid JSON: %v", err)
 	}
-	if got.ToolRunID != run.ID || !got.Truncated || !got.ModelClipped || !run.ModelClipped {
+	if got.ToolRunID != run.ID || !got.Truncated || !got.RetentionClipped || got.ModelClipped || run.ModelClipped {
 		t.Fatalf("invalid provenance or truncation: ID=%v source=%t model=%t", got.ToolRunID, got.Truncated, got.ModelClipped)
 	}
 	if len(got.Sources) != 1 || got.Sources[0] != "checkout/[redacted]" ||
@@ -69,7 +69,7 @@ func TestToolObservationKeepsValidUTF8FromAnOversizedTextFile(t *testing.T) {
 		Content: map[string]string{"path": "deploy.yaml", "ref": "main", "content": text},
 	}
 	PrepareToolObservation(&run)
-	if run.ObservationText == nil || !run.ModelClipped {
+	if run.ObservationText == nil || !strings.Contains(*run.ObservationText, `"retentionClipped":true`) || run.ModelClipped {
 		t.Fatal("expected an explicitly clipped observation")
 	}
 	var got struct{ Content map[string]string }
