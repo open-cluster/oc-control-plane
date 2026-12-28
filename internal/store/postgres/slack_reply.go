@@ -25,7 +25,7 @@ const (
 )
 
 func queueSlackChat(ctx context.Context, queries *dbgen.Queries, org, conversationID uuid.UUID, sequence int64) error {
-	chat, err := queueAgentChat(ctx, queries, org, conversationID, sequence)
+	chat, err := queueAgentChat(ctx, queries, org, conversationID, sequence, "")
 	if err != nil {
 		return err
 	}

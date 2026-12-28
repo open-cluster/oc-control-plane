@@ -662,6 +662,8 @@ paths:
       - { $ref: "#/components/parameters/ToolRunID" }
     get:
       <<: *privileged-read
+      parameters:
+        - { name: executionId, in: query, description: Require the observation to belong to this execution., schema: { type: string, format: uuid } }
       operationId: getToolRunObservationByID
       summary: Inspect one retained Tool observation
       description: Read retained Investigation or web Chat evidence by Tool Run UUID. Requires Editor or Admin access in the same Organization. Slack Chat evidence is excluded.
@@ -847,6 +849,7 @@ paths:
       description: List visible messages in ascending sequence order. Reuse the cursor with the same conversation.
       tags: [Conversations]
       parameters:
+        - &chat-presentation { name: X-OpenCluster-Presentation, in: header, description: Opt in to native OpenUI Lang for this request., schema: { type: string, enum: [openui-v1] } }
         - { $ref: "#/components/parameters/Limit" }
         - { $ref: "#/components/parameters/Cursor" }
       responses:
@@ -859,6 +862,8 @@ paths:
       summary: Append conversation message
       description: Send text, uploaded files, or both. Files can total up to 8 MiB per message. Follow eventsUrl for the reply. Retry with the same clientMessageId and content to get the same sequence and execution ID with the current status.
       tags: [Conversations]
+      parameters:
+        - *chat-presentation
       requestBody:
         content:
           application/json:
@@ -891,6 +896,8 @@ paths:
       - { $ref: "#/components/parameters/ExecutionID" }
     get:
       <<: *privileged-read
+      parameters:
+        - *chat-presentation
       operationId: getChatExecution
       summary: Get Chat execution
       description: Check the reply's status, current text, Tool activity, and any pending question.
@@ -928,6 +935,7 @@ paths:
         unfinished text may be lost. Live streaming requires a single control-plane replica.
       tags: [Conversations]
       parameters:
+        - { name: presentation, in: query, description: Receive rich presentation content on this connection., schema: { type: string, enum: [openui-v1] } }
         - name: format
           in: query
           description: Request text deltas between full snapshots. Omit for snapshots only.
@@ -2074,6 +2082,7 @@ components:
         status: { type: string, enum: [queued, running, needs_input, completed, failed, cancelled], description: An expired execution available for another claim appears as queued. }
         reason: { type: string, description: Safe reason for a failed or limited result. }
         usage: { type: object, additionalProperties: false, required: [inputTokens, outputTokens], properties: { inputTokens: { type: integer, format: int64, minimum: 0 }, outputTokens: { type: integer, format: int64, minimum: 0 } } }
+        contentFormat: { type: string, enum: [openui-v1], description: Format of an opted-in generated reply. }
         draftText: { type: string, description: Text generated so far. Replace the displayed provisional text on each snapshot. }
         steeringRevision: { type: integer, format: int64, description: Reload Chat messages when this value changes to refresh their steering status. }
         pendingInput:
@@ -2086,6 +2095,7 @@ components:
           properties:
             sequence: { type: integer, format: int64, minimum: 1 }
             text: { type: string, minLength: 1 }
+            contentFormat: { type: string, enum: [openui-v1] }
         conclusionUrl: { type: string, description: Path to the committed Investigation detail. }
         tools:
           type: array
@@ -2247,6 +2257,8 @@ components:
         attachments: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
         sourceReference: { type: string, maxLength: 1024 }
         executionId: { $ref: "#/components/schemas/UUID", description: Execution that accepted the user Message or produced the assistant reply in Chat. }
+        replyFormat: { type: string, enum: [openui-v1], description: Requested assistant response format for this user turn. }
+        contentFormat: { type: string, enum: [openui-v1], description: Format of this committed assistant Message. }
         executionStatus: { type: string, enum: [queued, running, needs_input, failed, cancelled, completed] }
         executionReason: { type: string }
         steeringStatus: { type: string, enum: [accepted, applied, unapplied], description: The current outcome of an instruction for an existing execution. }

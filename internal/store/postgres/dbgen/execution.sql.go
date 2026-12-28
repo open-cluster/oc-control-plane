@@ -17,21 +17,22 @@ SELECT e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
        e.pending_input,
-       m.author_id = $1 AND m.text = $2
+       e.reply_format = $1::text AND m.author_id = $2 AND m.text = $3
        AND ARRAY(SELECT a.attachment_id FROM attachment a
                  WHERE a.org_id = m.org_id AND a.conversation_id = m.conversation_id
                    AND a.message_sequence = m.sequence ORDER BY a.position)
-           = coalesce($3::uuid[], '{}'::uuid[])
-       AND m.window_from = coalesce($4::timestamptz, m.created_at - $5::text::interval)
-       AND m.window_until = coalesce($6::timestamptz, m.created_at) AS identical
+           = coalesce($4::uuid[], '{}'::uuid[])
+       AND m.window_from = coalesce($5::timestamptz, m.created_at - $6::text::interval)
+       AND m.window_until = coalesce($7::timestamptz, m.created_at) AS identical
 FROM conversation_message m
 JOIN agent_execution e USING (org_id, conversation_id)
-WHERE m.org_id = $7 AND m.conversation_id = $8
-  AND m.client_message_id = $9::uuid
+WHERE m.org_id = $8 AND m.conversation_id = $9
+  AND m.client_message_id = $10::uuid
   AND e.message_sequence = m.sequence
 `
 
 type AcceptedChatExecutionParams struct {
+	ReplyFormat     string
 	AuthorID        string
 	MessageText     string
 	AttachmentIds   []uuid.UUID
@@ -59,6 +60,7 @@ type AcceptedChatExecutionRow struct {
 
 func (q *Queries) AcceptedChatExecution(ctx context.Context, arg AcceptedChatExecutionParams) (AcceptedChatExecutionRow, error) {
 	row := q.db.QueryRow(ctx, acceptedChatExecution,
+		arg.ReplyFormat,
 		arg.AuthorID,
 		arg.MessageText,
 		arg.AttachmentIds,
@@ -137,7 +139,7 @@ WHERE e.org_id = $3 AND e.execution_id = $4
 RETURNING e.execution_id, e.conversation_id, e.investigation_id,
        coalesce(e.message_sequence, 0)::bigint AS message_sequence, e.status, e.lease_token,
        e.lease_expires_at, e.started_at, coalesce(e.reply_message_sequence, 0)::bigint AS reply_message_sequence,
-       e.pending_input, (CASE WHEN isfinite(e.created_at) THEN e.created_at END)::timestamptz AS queued_at,
+       e.pending_input, (CASE WHEN isfinite(e.created_at) THEN e.created_at END)::timestamptz AS queued_at, e.reply_format,
        e.attachment_failures, EXISTS (
     SELECT 1 FROM conversation c
     WHERE c.org_id = e.org_id AND c.conversation_id = e.conversation_id AND c.source = 'slack'
@@ -163,6 +165,7 @@ type ClaimEligibleAgentExecutionRow struct {
 	ReplyMessageSequence int64
 	PendingInput         []byte
 	QueuedAt             pgtype.Timestamptz
+	ReplyFormat          string
 	AttachmentFailures   int32
 	SlackChat            bool
 }
@@ -187,6 +190,7 @@ func (q *Queries) ClaimEligibleAgentExecution(ctx context.Context, arg ClaimElig
 		&i.ReplyMessageSequence,
 		&i.PendingInput,
 		&i.QueuedAt,
+		&i.ReplyFormat,
 		&i.AttachmentFailures,
 		&i.SlackChat,
 	)
@@ -332,9 +336,9 @@ func (q *Queries) NextAgentExecutionCandidate(ctx context.Context) (NextAgentExe
 }
 
 const queueChatExecution = `-- name: QueueChatExecution :one
-INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence)
+INSERT INTO agent_execution (org_id, execution_id, conversation_id, message_sequence, reply_format)
 VALUES ($1, $2, $3::uuid,
-        $4::bigint)
+        $4::bigint, $5::text)
 RETURNING execution_id, status
 `
 
@@ -343,6 +347,7 @@ type QueueChatExecutionParams struct {
 	ExecutionID     uuid.UUID
 	ConversationID  uuid.UUID
 	MessageSequence int64
+	ReplyFormat     string
 }
 
 type QueueChatExecutionRow struct {
@@ -356,6 +361,7 @@ func (q *Queries) QueueChatExecution(ctx context.Context, arg QueueChatExecution
 		arg.ExecutionID,
 		arg.ConversationID,
 		arg.MessageSequence,
+		arg.ReplyFormat,
 	)
 	var i QueueChatExecutionRow
 	err := row.Scan(&i.ExecutionID, &i.Status)

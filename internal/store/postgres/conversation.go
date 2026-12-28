@@ -360,6 +360,7 @@ func insertConversationMessage(
 	row, err := queries.InsertConversationMessage(ctx, dbgen.InsertConversationMessageParams{
 		OrgID: organization, ConversationID: id, Role: int16(input.Role),
 		AuthorID: input.AuthorID, AuthorName: input.AuthorName, Text: input.Text,
+		OpenuiLang:      input.OpenUILang,
 		WindowFrom:      pgtype.Timestamptz{Time: window.From, Valid: true},
 		WindowUntil:     pgtype.Timestamptz{Time: window.Until, Valid: true},
 		ClientMessageID: clientID, ProviderMessageID: providerMessageID,

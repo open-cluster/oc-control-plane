@@ -304,6 +304,10 @@ func (h Handlers) readObservation(writer http.ResponseWriter, request *http.Requ
 		h.fail(writer, request, err)
 		return
 	}
+	if expected := request.URL.Query().Get("executionId"); expected != "" && expected != owner.ExecutionID.String() {
+		h.fail(writer, request, ErrUnknown)
+		return
+	}
 	writeJSON(writer, http.StatusOK, observationView{
 		runView:         runViewOf(run),
 		InvestigationID: owner.InvestigationID,

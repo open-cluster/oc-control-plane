@@ -26,6 +26,8 @@ type conversationView struct {
 }
 
 type messageView struct {
+	ContentFormat   string            `json:"contentFormat,omitempty"`
+	ReplyFormat     string            `json:"replyFormat,omitempty"`
 	Attachments     []attachment.File `json:"attachments,omitempty"`
 	WindowFrom      string            `json:"windowFrom"`
 	WindowUntil     string            `json:"windowUntil"`

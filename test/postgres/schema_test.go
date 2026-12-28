@@ -43,7 +43,7 @@ VALUES ($1,'Organization A')`, org); err != nil {
 	}
 }
 
-var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy", "0009_observation_size"}
+var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy", "0009_observation_size", "0010_chat_presentation"}
 
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
@@ -111,7 +111,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		`SELECT array_agg(column_name::text ORDER BY ordinal_position) =
 			ARRAY['conversation_id','org_id','sequence','role','author_id','author_name','text',
 			      'investigation_id','created_at','provider_message_id','source_reference','window_from','window_until',
-			      'client_message_id','steering_execution_id','steering_applied']
+			      'client_message_id','steering_execution_id','steering_applied','openui_lang']
 			FROM information_schema.columns WHERE table_schema='public' AND table_name='conversation_message'`,
 		`SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns
 			WHERE table_schema='public' AND table_name='conversation_message' AND column_name='actor_kind')`,

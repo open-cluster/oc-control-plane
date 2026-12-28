@@ -110,6 +110,53 @@ func TestLiveTextDeliveryDoesNotReadDurableStateForEveryChunk(t *testing.T) {
 	}
 }
 
+func TestOpenUIStreamNegotiatesPreviewAndDelta(t *testing.T) {
+	org, id, lease := uuid.New(), uuid.New(), uuid.New()
+	live := &execution.Live{}
+	publish, end := live.Begin(org, id, lease)
+	defer end()
+	read := func(context.Context) (execution.Snapshot, error) {
+		return execution.Snapshot{ExecutionID: id, LeaseToken: lease, Status: execution.Running, ContentFormat: execution.OpenUIFormat}, nil
+	}
+	publish("reply", "root = Answer(")
+	old := openTestChatStream(t, org, live, "?format=delta", read)
+	_, raw := readSSEEvent(t, old)
+	if strings.Contains(raw, "root =") || !strings.Contains(raw, execution.PresentationNotice) {
+		t.Fatalf("legacy preview: %s", raw)
+	}
+	rich := openTestChatStream(t, org, live, "?format=delta&presentation=openui-v1", read)
+	event, raw := readSSEEvent(t, rich)
+	if event != "snapshot" || !strings.Contains(raw, "root = Answer(") || !strings.Contains(raw, execution.OpenUIFormat) {
+		t.Fatalf("rich preview: %s", raw)
+	}
+	publish("reply", `root = Answer("Reload", [])`)
+	event, raw = readSSEEvent(t, rich)
+	var delta struct{ Text string }
+	if err := json.Unmarshal([]byte(raw), &delta); err != nil || event != "text-delta" || delta.Text != `"Reload", [])` {
+		t.Fatalf("rich delta: %s %s", event, raw)
+	}
+}
+
+func TestExplicitPlainPreviewReplacesPartialMarker(t *testing.T) {
+	for _, suffix := range []string{"?format=delta", "?format=delta&presentation=openui-v1"} {
+		org, id, lease := uuid.New(), uuid.New(), uuid.New()
+		live := &execution.Live{}
+		publish, end := live.Begin(org, id, lease)
+		publish("reply", "text/pla")
+		stream := openTestChatStream(t, org, live, suffix, func(context.Context) (execution.Snapshot, error) {
+			return execution.Snapshot{ExecutionID: id, LeaseToken: lease, Status: execution.Running, ContentFormat: execution.OpenUIFormat}, nil
+		})
+		_, _ = readSSEEvent(t, stream)
+		body := strings.Repeat("調査", 45)
+		publish("reply", "text/plain\n\n"+body)
+		event, raw := readSSEEvent(t, stream)
+		end()
+		if event != "snapshot" || !strings.Contains(raw, body) || strings.Contains(raw, execution.PresentationNotice) {
+			t.Fatalf("plain replacement = %s %s", event, raw)
+		}
+	}
+}
+
 func TestChatStreamKeepsPreviewUntilCommitIsVisible(t *testing.T) {
 	org, id, lease := uuid.New(), uuid.New(), uuid.New()
 	live := &execution.Live{}

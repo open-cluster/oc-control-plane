@@ -983,6 +983,13 @@ paths:
           $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/ErrorResponse'
+      parameters:
+        - name: executionId
+          in: query
+          description: Require the observation to belong to this execution.
+          schema:
+            type: string
+            format: uuid
       operationId: getToolRunObservationByID
       summary: Inspect one retained Tool observation
       description: Read retained Investigation or web Chat evidence by Tool Run UUID. Requires Editor or Admin access in the same Organization. Slack Chat evidence is excluded.
@@ -1300,6 +1307,13 @@ paths:
       tags:
         - Conversations
       parameters:
+        - name: X-OpenCluster-Presentation
+          in: header
+          description: Opt in to native OpenUI Lang for this request.
+          schema:
+            type: string
+            enum:
+              - openui-v1
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
     post:
@@ -1330,6 +1344,14 @@ paths:
       description: Send text, uploaded files, or both. Files can total up to 8 MiB per message. Follow eventsUrl for the reply. Retry with the same clientMessageId and content to get the same sequence and execution ID with the current status.
       tags:
         - Conversations
+      parameters:
+        - name: X-OpenCluster-Presentation
+          in: header
+          description: Opt in to native OpenUI Lang for this request.
+          schema:
+            type: string
+            enum:
+              - openui-v1
       requestBody:
         content:
           application/json:
@@ -1364,6 +1386,14 @@ paths:
           $ref: '#/components/responses/ExecutionSnapshot'
         default:
           $ref: '#/components/responses/ErrorResponse'
+      parameters:
+        - name: X-OpenCluster-Presentation
+          in: header
+          description: Opt in to native OpenUI Lang for this request.
+          schema:
+            type: string
+            enum:
+              - openui-v1
       operationId: getChatExecution
       summary: Get Chat execution
       description: Check the reply's status, current text, Tool activity, and any pending question.
@@ -1420,6 +1450,13 @@ paths:
       tags:
         - Conversations
       parameters:
+        - name: presentation
+          in: query
+          description: Receive rich presentation content on this connection.
+          schema:
+            type: string
+            enum:
+              - openui-v1
         - name: format
           in: query
           description: Request text deltas between full snapshots. Omit for snapshots only.
@@ -4326,6 +4363,11 @@ components:
               type: integer
               format: int64
               minimum: 0
+        contentFormat:
+          type: string
+          enum:
+            - openui-v1
+          description: Format of an opted-in generated reply.
         draftText:
           type: string
           description: Text generated so far. Replace the displayed provisional text on each snapshot.
@@ -4350,6 +4392,10 @@ components:
             text:
               type: string
               minLength: 1
+            contentFormat:
+              type: string
+              enum:
+                - openui-v1
         conclusionUrl:
           type: string
           description: Path to the committed Investigation detail.
@@ -4666,6 +4712,16 @@ components:
         executionId:
           $ref: '#/components/schemas/UUID'
           description: Execution that accepted the user Message or produced the assistant reply in Chat.
+        replyFormat:
+          type: string
+          enum:
+            - openui-v1
+          description: Requested assistant response format for this user turn.
+        contentFormat:
+          type: string
+          enum:
+            - openui-v1
+          description: Format of this committed assistant Message.
         executionStatus:
           type: string
           enum:

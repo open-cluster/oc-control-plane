@@ -138,6 +138,8 @@ on repeat runs. The migration command rejects unsupported schema histories and
 does not reset existing data. Do not run mixed application versions against the
 same database.
 
+For rich Chat replies, upgrade the web app first. Older clients show a notice to open a generated reply in the updated app. To stop generating rich replies, send ordinary Chat messages. Wait for active rich replies to finish before rolling back the producer. An older control-plane release that predates the migration requires its matching database backup. Restoring that backup also restores Conversation history to the backup time.
+
 For an external PostgreSQL deployment, see [Helm](/self-hosting/helm).
 
 ## Failure states
