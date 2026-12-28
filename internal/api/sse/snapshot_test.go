@@ -137,6 +137,26 @@ func TestOpenUIStreamNegotiatesPreviewAndDelta(t *testing.T) {
 	}
 }
 
+func TestExplicitPlainPreviewReplacesPartialMarker(t *testing.T) {
+	for _, suffix := range []string{"?format=delta", "?format=delta&presentation=openui-v1"} {
+		org, id, lease := uuid.New(), uuid.New(), uuid.New()
+		live := &execution.Live{}
+		publish, end := live.Begin(org, id, lease)
+		publish("reply", "text/pla")
+		stream := openTestChatStream(t, org, live, suffix, func(context.Context) (execution.Snapshot, error) {
+			return execution.Snapshot{ExecutionID: id, LeaseToken: lease, Status: execution.Running, ContentFormat: execution.OpenUIFormat}, nil
+		})
+		_, _ = readSSEEvent(t, stream)
+		body := strings.Repeat("調査", 45)
+		publish("reply", "text/plain\n\n"+body)
+		event, raw := readSSEEvent(t, stream)
+		end()
+		if event != "snapshot" || !strings.Contains(raw, body) || strings.Contains(raw, execution.PresentationNotice) {
+			t.Fatalf("plain replacement = %s %s", event, raw)
+		}
+	}
+}
+
 func TestChatStreamKeepsPreviewUntilCommitIsVisible(t *testing.T) {
 	org, id, lease := uuid.New(), uuid.New(), uuid.New()
 	live := &execution.Live{}

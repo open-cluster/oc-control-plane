@@ -77,6 +77,7 @@ func TestOpenUIReplyNegotiatesLiveAndHistoricalReads(t *testing.T) {
 	}{
 		{"generated", `root = Answer("Check the checkout service.", [{kind: "evidence", toolRunId: "TOOL_RUN"}])`, true},
 		{"plain", "Plain provider response", false},
+		{"empty", "  ", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := tc.reply
@@ -115,6 +116,12 @@ func TestOpenUIReplyNegotiatesLiveAndHistoricalReads(t *testing.T) {
 				_ = stream.Body.Close()
 				if err != nil {
 					t.Fatal(err)
+				}
+				if tc.name == "empty" {
+					if !strings.Contains(string(raw), `"status":"failed"`) || !strings.Contains(string(raw), "model_error") {
+						t.Fatalf("blank fallback did not fail: %s", raw)
+					}
+					continue
 				}
 				if tc.generated && negotiated {
 					runPath := base + "/" + chat.ID + "/executions/" + accepted.ExecutionID + "/tool-runs"

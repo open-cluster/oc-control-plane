@@ -112,6 +112,7 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 		if liveChanged == nil && last != nil && snapshot.Status == execution.Running &&
 			snapshot.LeaseToken != uuid.Nil && snapshot.LeaseToken == last.LeaseToken {
 			snapshot.DraftID, snapshot.DraftText = last.DraftID, last.DraftText
+			snapshot.ContentFormat = last.ContentFormat
 		}
 		if !stillAuthorized() {
 			return
@@ -170,7 +171,8 @@ func Stream(writer http.ResponseWriter, request *http.Request, shutdown context.
 
 func draftSuffix(previous, current execution.Snapshot) string {
 	offset := len(previous.DraftText)
-	if current.DraftID == "" || current.Terminal() || len(current.DraftText) <= offset {
+	// A legacy notice can be replaced by an explicit plain reply within the same model call.
+	if previous.DraftText == execution.PresentationNotice || current.DraftID == "" || current.Terminal() || len(current.DraftText) <= offset {
 		return ""
 	}
 	previous.DraftText = current.DraftText

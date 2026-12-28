@@ -608,9 +608,8 @@ func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUI
 	if strings.TrimSpace(text) == "" {
 		return 0, errors.New("completed Chat execution has no reply")
 	}
-	format, text := executionstate.ModelReplyContent(execution.ReplyFormat, text)
 	input := conversation.NewMessage{Role: conversation.RoleAssistant, Text: text}
-	if format == executionstate.OpenUIFormat {
+	if execution.ReplyFormat == executionstate.OpenUIFormat {
 		input.OpenUILang, input.Text = text, executionstate.PresentationNotice
 	}
 
