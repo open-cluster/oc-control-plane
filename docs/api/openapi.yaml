@@ -4053,7 +4053,7 @@ components:
           type: boolean
         modelClipped:
           type: boolean
-          description: True if OpenCluster shortened the result or arguments before sending them to the model.
+          description: Whether the model received a smaller projection of the retained observation. Older Tool Runs can also flag retention loss here.
         windowApplied:
           oneOf:
             - type: boolean
@@ -4132,7 +4132,7 @@ components:
           type: boolean
         modelClipped:
           type: boolean
-          description: True if OpenCluster shortened the result or arguments before sending them to the model.
+          description: Whether the model received a smaller projection of the retained observation. Older Tool Runs can also flag retention loss here.
         windowApplied:
           oneOf:
             - type: boolean
