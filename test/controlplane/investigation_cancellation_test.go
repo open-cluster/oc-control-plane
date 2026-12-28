@@ -11,6 +11,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type blockingModel struct {
@@ -72,6 +73,15 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	if status != http.StatusTooManyRequests {
 		t.Fatalf("work above the pending backlog was not refused: %d: %s", status, body)
 	}
+	conn, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	if _, err = conn.Exec(t.Context(), `INSERT INTO investigation_tool_run(org_id,execution_id,tool,arguments,window_from,window_until,started_at)
+ SELECT org_id,execution_id,'inspect','{}',now(),now(),now() FROM agent_execution WHERE investigation_id=$1`, runningID); err != nil {
+		t.Fatal(err)
+	}
 	path := plane.base(surfaceOrg) + "/investigations/" + runningID + "/cancel"
 	status, body = plane.call(t, http.MethodPost, path, nil)
 	if status != http.StatusNoContent || body != "" {
@@ -90,6 +100,12 @@ func TestRunningInvestigationCanBeCancelledThroughTheAuthorizedApplicationAPI(t 
 	}
 	if status, body = plane.call(t, http.MethodPost, path, nil); status != http.StatusConflict {
 		t.Fatalf("cancelling a terminal investigation = %d, want 409: %s", status, body)
+	}
+	_, metrics := plane.get(t, "/metrics")
+	for _, name := range []string{"oc_execution_cancellations_total", "oc_tool_interruptions_total"} {
+		if !strings.Contains(metrics, name) {
+			t.Errorf("missing %s after cancellation", name)
+		}
 	}
 	foreign := plane.base(neighbourOrg) + "/investigations/" + runningID + "/cancel"
 	defer plane.switchOrganization(t, neighbourOrg)()

@@ -279,6 +279,7 @@ func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Du
 		return uuid.Nil, AgentExecution{}, errors.New("agent execution lease must be positive")
 	}
 	var organization uuid.UUID
+	var changes executionTransitions
 	var execution AgentExecution
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		candidate, err := p.queries.WithTx(tx).NextAgentExecutionCandidate(ctx)
@@ -289,12 +290,13 @@ func (p *Database) ClaimNextAgentExecution(ctx context.Context, leaseFor time.Du
 			return err
 		}
 		organization = candidate.OrgID
-		execution, err = p.claimEligibleAgentExecution(ctx, tx, organization, candidate.ExecutionID, leaseFor)
+		execution, err = p.claimEligibleAgentExecution(ctx, tx, organization, candidate.ExecutionID, leaseFor, &changes)
 		return err
 	})
 	if err != nil {
 		return uuid.Nil, AgentExecution{}, fmt.Errorf("claiming the next agent execution: %w", err)
 	}
+	changes.record(ctx)
 	if execution.Status == executionstate.Failed {
 		execution.recordSettlement(ctx, executionstate.Failed, investigation.Usage{})
 		return uuid.Nil, AgentExecution{}, ErrAgentExecutionUnavailable
@@ -311,6 +313,7 @@ func (p *Database) ClaimAgentExecution(
 	if err := requireOrganizationID(organization); err != nil {
 		return AgentExecution{}, err
 	}
+	var changes executionTransitions
 	var execution AgentExecution
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		owner, err := p.queries.WithTx(tx).AgentExecutionOwner(ctx, dbgen.AgentExecutionOwnerParams{
@@ -329,12 +332,13 @@ func (p *Database) ClaimAgentExecution(
 		} else if err := lockInvestigation(ctx, p.queries.WithTx(tx), organization, uuid.UUID(owner.InvestigationID.Bytes)); err != nil {
 			return err
 		}
-		execution, err = p.claimEligibleAgentExecution(ctx, tx, organization, id, leaseFor)
+		execution, err = p.claimEligibleAgentExecution(ctx, tx, organization, id, leaseFor, &changes)
 		return err
 	})
 	if err != nil {
 		return AgentExecution{}, fmt.Errorf("claiming an agent execution: %w", err)
 	}
+	changes.record(ctx)
 	if execution.Status == executionstate.Failed {
 		execution.recordSettlement(ctx, executionstate.Failed, investigation.Usage{})
 		return AgentExecution{}, ErrAgentExecutionUnavailable
@@ -343,7 +347,7 @@ func (p *Database) ClaimAgentExecution(
 }
 
 func (p *Database) claimEligibleAgentExecution(
-	ctx context.Context, tx pgx.Tx, organization, id uuid.UUID, leaseFor time.Duration,
+	ctx context.Context, tx pgx.Tx, organization, id uuid.UUID, leaseFor time.Duration, changes *executionTransitions,
 ) (AgentExecution, error) {
 	queries := p.queries.WithTx(tx)
 	row, err := queries.ClaimEligibleAgentExecution(ctx, dbgen.ClaimEligibleAgentExecutionParams{
@@ -372,7 +376,7 @@ func (p *Database) claimEligibleAgentExecution(
 	if err != nil {
 		return AgentExecution{}, err
 	}
-	if err := interruptAgentToolRuns(ctx, queries, organization, id); err != nil {
+	if err := changes.interruptAgentToolRuns(ctx, queries, organization, id); err != nil {
 		return AgentExecution{}, err
 	}
 	if row.SlackChat {
@@ -383,7 +387,7 @@ func (p *Database) claimEligibleAgentExecution(
 		if errors.Is(err, ErrAgentToolRunUnavailable) || errors.Is(err, integrations.ErrUnknown) || errors.Is(err, integrations.ErrDisconnected) {
 			execution.Status = executionstate.Failed
 			execution.TerminalReason = "authorization_revoked"
-			return execution, endAgentLease(ctx, queries, organization, execution, execution.Status, 0)
+			return execution, changes.endAgentLease(ctx, queries, organization, execution, execution.Status, 0)
 		}
 		if err != nil {
 			return AgentExecution{}, err
@@ -392,7 +396,7 @@ func (p *Database) claimEligibleAgentExecution(
 	return execution, err
 }
 
-func endAgentLease(
+func (changes *executionTransitions) endAgentLease(
 	ctx context.Context, queries *dbgen.Queries, organization uuid.UUID,
 	execution AgentExecution, status executionstate.Status, replySequence int64,
 ) error {
@@ -407,7 +411,7 @@ func endAgentLease(
 	}); err != nil {
 		return err
 	}
-	if err := interruptAgentToolRuns(ctx, queries, organization, execution.ID); err != nil {
+	if err := changes.interruptAgentToolRuns(ctx, queries, organization, execution.ID); err != nil {
 		return err
 	}
 	return finishAgentCheckpoint(ctx, queries, organization, execution, status)
@@ -524,6 +528,7 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 	if err := requireOrganizationID(org); err != nil {
 		return err
 	}
+	var changes executionTransitions
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		conversationID := execution.ConversationID
 		var err error
@@ -576,10 +581,11 @@ func (p *Database) FinishAgentExecution(ctx context.Context, org uuid.UUID, exec
 				}
 			}
 			execution.usage = usage
-			return endAgentLease(ctx, queries, org, execution, status, sequence)
+			return changes.endAgentLease(ctx, queries, org, execution, status, sequence)
 		})
 	})
 	if err == nil {
+		changes.record(ctx)
 		execution.recordSettlement(ctx, status, usage)
 	}
 	return err
@@ -656,7 +662,7 @@ func (p *Database) finishAgentInvestigation(ctx context.Context, tx pgx.Tx, org 
 	return nil
 }
 
-func revokeAgentExecution(
+func (changes *executionTransitions) revokeAgentExecution(
 	ctx context.Context, queries *dbgen.Queries, org, conversationID, id, investigationID uuid.UUID,
 ) (found, changed bool, err error) {
 	row, err := queries.RevokeAgentExecution(ctx, dbgen.RevokeAgentExecutionParams{
@@ -666,7 +672,8 @@ func revokeAgentExecution(
 		InvestigationID: optionalUUID(investigationID),
 	})
 	if err == nil && row.Revoked {
-		err = interruptAgentToolRuns(ctx, queries, org, row.RevokedID)
+		changes.cancelled++
+		err = changes.interruptAgentToolRuns(ctx, queries, org, row.RevokedID)
 	}
 	return row.Found, row.Revoked, err
 }

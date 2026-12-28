@@ -77,3 +77,16 @@ func RelaySession(ctx context.Context) func() {
 func RelayDispatch(ctx context.Context, age time.Duration) {
 	duration(ctx, "oc.relay.job_age", age)
 }
+
+func ExecutionTransitions(ctx context.Context, cancelled, interrupted int64) {
+	if cancelled > 0 {
+		if counter, err := otel.Meter(runtimeMeter).Int64Counter("oc.execution.cancellations"); err == nil {
+			counter.Add(ctx, cancelled)
+		}
+	}
+	if interrupted > 0 {
+		if counter, err := otel.Meter(runtimeMeter).Int64Counter("oc.tool.interruptions"); err == nil {
+			counter.Add(ctx, interrupted)
+		}
+	}
+}

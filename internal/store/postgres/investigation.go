@@ -452,6 +452,7 @@ func (p *Database) CancelInvestigation(
 		return investigation.Investigation{}, err
 	}
 	var result investigation.Investigation
+	var changes executionTransitions
 	err := pgx.BeginFunc(ctx, p.pool, func(transaction pgx.Tx) error {
 		queries := p.queries.WithTx(transaction)
 		_, err := queries.LockWebInvestigation(ctx, dbgen.LockWebInvestigationParams{
@@ -471,7 +472,7 @@ func (p *Database) CancelInvestigation(
 			return investigation.ErrAlreadyEnded
 		}
 		if current.ExecutionID != uuid.Nil {
-			if _, revoked, err := revokeAgentExecution(ctx, queries, organization, uuid.Nil, uuid.Nil, id); err != nil {
+			if _, revoked, err := changes.revokeAgentExecution(ctx, queries, organization, uuid.Nil, uuid.Nil, id); err != nil {
 				return fmt.Errorf("revoking the Investigation lease: %w", err)
 			} else if !revoked {
 				return investigation.ErrAlreadyEnded
@@ -505,6 +506,7 @@ func (p *Database) CancelInvestigation(
 	if err != nil {
 		return investigation.Investigation{}, err
 	}
+	changes.record(ctx)
 	return result, nil
 }
 

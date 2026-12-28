@@ -36,19 +36,22 @@ UPDATE investigation_tool_run
        window_until = CASE WHEN sqlc.narg(window_applied)::boolean THEN sqlc.arg(window_until) ELSE window_until END
  WHERE org_id = sqlc.arg(org_id) AND execution_id = sqlc.arg(execution_id)::uuid AND tool_run_id = sqlc.arg(tool_run_id) AND outcome IS NULL;
 
--- name: InterruptAgentToolRuns :exec
+-- name: InterruptAgentToolRuns :one
 WITH interrupted AS (
     UPDATE investigation_tool_run active SET outcome = sqlc.arg(failed_outcome)::smallint, finished_at = clock_timestamp(),
            error = sqlc.arg(error)::text
      WHERE active.org_id = sqlc.arg(org_id)::uuid AND active.execution_id = sqlc.arg(execution_id)::uuid AND active.outcome IS NULL
-)
+     RETURNING 1
+), jobs AS (
 UPDATE relay_job job
    SET status = CASE WHEN job.status = sqlc.arg(pending_status)::smallint THEN sqlc.arg(cancelled_status)::smallint ELSE job.status END,
        terminal_at = CASE WHEN job.status = sqlc.arg(pending_status)::smallint THEN now() ELSE job.terminal_at END,
        cancel_requested_at = coalesce(job.cancel_requested_at, now())
   FROM investigation_tool_run run
  WHERE job.org_id = sqlc.arg(org_id)::uuid AND run.org_id = job.org_id AND run.tool_run_id = job.tool_run_id
-   AND run.execution_id = sqlc.arg(execution_id)::uuid AND job.status IN (sqlc.arg(pending_status)::smallint, sqlc.arg(leased_status)::smallint);
+   AND run.execution_id = sqlc.arg(execution_id)::uuid AND job.status IN (sqlc.arg(pending_status)::smallint, sqlc.arg(leased_status)::smallint)
+)
+SELECT count(*) FROM interrupted;
 -- name: AgentConclusionEvidenceMissing :one
 SELECT EXISTS (
     SELECT 1
