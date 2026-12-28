@@ -2010,7 +2010,7 @@ components:
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
         outcome: { type: string, enum: [succeeded, failed] }
         truncated: { type: boolean }
-        modelClipped: { type: boolean, description: True if OpenCluster shortened the result or arguments before sending them to the model. }
+        modelClipped: { type: boolean, description: Whether the model received a smaller projection of the retained observation. Older Tool Runs can also flag retention loss here. }
         windowApplied: { oneOf: [{ type: boolean }, { type: "null" }], description: "True for adapter-supplied effective bounds, false for known fallback bounds, null for legacy unknown bounds." }
         summary: { type: string }
         sources: { type: array, items: { type: string, maxLength: 2048 } }
