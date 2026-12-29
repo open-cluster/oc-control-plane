@@ -25,7 +25,7 @@ func (h Handlers) members(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if eligible && page.Search == "" {
-		badRequest(w, "enter a display name")
+		badRequest(w, "enter a display name or user ID")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)

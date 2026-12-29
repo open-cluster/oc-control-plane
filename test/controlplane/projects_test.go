@@ -61,6 +61,16 @@ func TestProjectSharingPreservesConversationAccess(t *testing.T) {
 	if !strings.Contains(candidates.body, member) || strings.Contains(candidates.body, "@example.test") {
 		t.Fatalf("candidates: %s", candidates.body)
 	}
+	var matches struct{ Next string }
+	decodeAnswer(t, call(owner, "GET", path+"/eligible-members?search=e&limit=1", nil, 200), &matches)
+	if matches.Next == "" {
+		t.Fatal("missing teammate search cursor")
+	}
+	call(owner, "GET", path+"/eligible-members?search=e&cursor="+matches.Next, nil, 200)
+	call(owner, "GET", path+"/eligible-members?search=editor&cursor="+matches.Next, nil, 400)
+	if got := call(owner, "GET", path+"/eligible-members", nil, 400); !strings.Contains(got.body, "user ID") {
+		t.Fatal(got.body)
+	}
 	share := path + "/members/"
 	conn, err := pgx.Connect(t.Context(), p.dsn)
 	if err != nil {
