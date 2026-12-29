@@ -101,6 +101,11 @@ Chat attachments use PostgreSQL by default. For S3-compatible storage and Compos
 After the investigative reply completes, AgentScope makes a separate structured report request.
 OpenCluster validates the Conclusion and commits it with the Investigation execution outcome.
 Chat commits the assistant Message and Conversation checkpoint together.
+The web app requests OpenUI by default. Slack and API clients that omit the presentation header
+request plain text. Each Chat execution retains its request format for retries and recovery.
+Verify the embedded prompt from the oc-web checkout with
+`bun scripts/openui-prompt.mjs ../oc-control-plane/internal/agent/prompts/openui-v1.txt`.
+
 Later turns retain authorized Messages from cancelled or failed replies and their outcomes.
 A crash before commit can regenerate the report from the completed checkpoint without resuming
 the investigative reply.

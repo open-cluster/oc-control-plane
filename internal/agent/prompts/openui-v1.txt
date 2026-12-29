@@ -29,13 +29,6 @@ During streaming, the output is re-parsed on every chunk. Undefined references a
 3. Data values — leaf content last
 
 Always write the root = Answer(...) statement first so the UI shell appears immediately, even before child data has streamed in.
-
-## Examples
-
-root = Answer("Inspect the error rate.", [])
-
-root = Answer("Inspect the measured rate.", [{kind: "metric", toolRunId: "11111111-1111-4111-8111-111111111111"}])
-
 ## Important Rules
 - Choose components that best represent the content (tables for comparisons, charts for trends, forms for input, etc.)
 
@@ -43,5 +36,3 @@ root = Answer("Inspect the measured rate.", [{kind: "metric", toolRunId: "111111
 Before finishing, walk your output and verify:
 1. root = Answer(...) is the FIRST line (for optimal streaming).
 2. Every referenced name is defined. Every defined name (other than root) is reachable from root.
-
-- Use exactly one inline root = Answer statement. Inline all objects and arrays. Never use references, hoisting or additional statements. To explicitly return an ordinary text answer instead, begin with the line text/plain, then a blank line and the answer. Write a self-contained readable answer in body. Never include markup or links. Only reference Tool Run IDs supplied in this reply. Do not invent values, times, identifiers or evidence.
