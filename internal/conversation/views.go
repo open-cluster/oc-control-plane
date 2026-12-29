@@ -16,6 +16,7 @@ type errorView struct {
 }
 
 type conversationView struct {
+	ProjectID      string `json:"projectId,omitempty"`
 	Pinned         bool   `json:"pinned"`
 	Archived       bool   `json:"archived"`
 	ID             string `json:"id"`
@@ -63,6 +64,9 @@ func conversationViewOf(conversation Conversation) conversationView {
 		CreatedAt:      stamp(conversation.CreatedAt),
 		LastActivityAt: stamp(conversation.LastActivityAt),
 		CreatedBy:      conversation.CreatedBy,
+	}
+	if conversation.ProjectID != uuid.Nil {
+		view.ProjectID = conversation.ProjectID.String()
 	}
 	if conversation.IncidentID != uuid.Nil {
 		view.IncidentID = conversation.IncidentID.String()

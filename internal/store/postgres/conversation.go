@@ -32,8 +32,20 @@ func (p *Database) OpenConversation(
 	var result conversation.Conversation
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
+		if wanted.ProjectID != uuid.Nil {
+			if wanted.Source != conversation.SourceWeb {
+				return conversation.ErrUnknown
+			}
+			if err := lockProjectWriter(ctx, queries, principal, organization); err != nil {
+				return err
+			}
+			if _, err := readProject(ctx, queries, principal, organization, wanted.ProjectID); err != nil {
+				return err
+			}
+		}
 		opened, err := queries.OpenConversation(ctx, dbgen.OpenConversationParams{
 			ConversationID: uuid.New(),
+			ProjectID:      pgtype.UUID{Bytes: wanted.ProjectID, Valid: wanted.ProjectID != uuid.Nil},
 			OrgID:          organization,
 			IncidentID:     pgtype.UUID{Bytes: wanted.IncidentID, Valid: wanted.IncidentID != uuid.Nil},
 			Source:         string(wanted.Source),
@@ -47,6 +59,7 @@ func (p *Database) OpenConversation(
 			return fmt.Errorf("opening a conversation: %w", err)
 		}
 		result = conversationFromRow(dbgen.WebConversationRow(opened))
+		result.ProjectID = wanted.ProjectID
 		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationOpened,
 			audit.Target{Kind: audit.TargetConversation, ID: result.ID.String()}, nil)
 	})
@@ -85,6 +98,7 @@ func (p *Database) ConversationDetail(ctx context.Context, who authz.Principal, 
 		return conversation.Conversation{}, ErrNotAMember
 	}
 	found, err := p.queries.ConversationDetail(ctx, dbgen.ConversationDetailParams{
+		Admin:          who.Role() == authz.Admin,
 		OrgID:          org,
 		UserID:         who.UserID(),
 		ConversationID: id,
@@ -108,6 +122,7 @@ func conversationDetail(row dbgen.ConversationDetailRow) conversation.Conversati
 		CreatedAt:      row.CreatedAt,
 		LastActivityAt: row.LastActivityAt,
 		Pinned:         row.Pinned,
+		ProjectID:      row.ProjectID.Bytes,
 		Archived:       row.Archived,
 	}
 }
@@ -131,7 +146,13 @@ func (p *Database) QueryConversations(
 	if sortField != "lastActivityAt" {
 		return conversation.List{}, fmt.Errorf("conversation listing cannot order by %q", sortField)
 	}
-	filters := fmt.Sprintf("%s/%s/%s/%s/%v/%t/%s", organization, principal.UserID(), sortScope(sortField, descending), page.Incident, optionalBool(page.Pinned), page.Archived, page.Search)
+	if page.ProjectID != uuid.Nil {
+		if _, err := p.Project(ctx, principal, organization, page.ProjectID); err != nil {
+			return conversation.List{}, err
+		}
+	}
+	filters := fmt.Sprintf("%s/%s/%s/%s/%s/%v/%t/%s", organization, principal.UserID(),
+		sortScope(sortField, descending), page.Incident, page.ProjectID, optionalBool(page.Pinned), page.Archived, page.Search)
 	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(filters)))
 	limit := pageLimit(page.Limit)
 	cursorAt, cursorID, err := decodeTimeSortCursor(page.After, scope)
@@ -140,6 +161,8 @@ func (p *Database) QueryConversations(
 	}
 
 	params := dbgen.ListConversationsParams{
+		Admin:      principal.Role() == authz.Admin,
+		ProjectID:  pgtype.UUID{Bytes: page.ProjectID, Valid: page.ProjectID != uuid.Nil},
 		UserID:     principal.UserID(),
 		OrgID:      organization,
 		Archived:   page.Archived,
@@ -235,18 +258,28 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 	return err
 }
 
-func (p *Database) RenameConversation(ctx context.Context, principal authz.Principal, org, id uuid.UUID, title string) (conversation.Conversation, error) {
-	if !principal.HavePermission(authz.ConversationWrite) || principal.Organization() != org {
-		return conversation.Conversation{}, ErrNotAMember
+func (p *Database) UpdateConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID, changes conversation.Changes) error {
+	if !who.HavePermission(authz.ConversationWrite) || who.Organization() != org {
+		return ErrNotAMember
 	}
-	if err := requireOrganizationID(org); err != nil {
-		return conversation.Conversation{}, err
-	}
-	var result conversation.Conversation
-	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		found, err := queries.RenameConversation(ctx, dbgen.RenameConversationParams{
-			OrgID: org, ConversationID: id, Title: title,
+		target := audit.Target{Kind: audit.TargetConversation, ID: id.String()}
+		if changes.SetProject {
+			if err := assignProject(ctx, queries, who, id, changes.ProjectID); err != nil {
+				return err
+			}
+			if err := recordMutationAudit(ctx, queries, who, audit.ActionConversationMoved, target, nil); err != nil {
+				return err
+			}
+		}
+		if changes.Title == "" {
+			return nil
+		}
+		_, err := queries.RenameConversation(ctx, dbgen.RenameConversationParams{
+			OrgID:          org,
+			ConversationID: id,
+			Title:          changes.Title,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conversation.ErrUnknown
@@ -254,14 +287,34 @@ func (p *Database) RenameConversation(ctx context.Context, principal authz.Princ
 		if err != nil {
 			return err
 		}
-		result = conversationFromRow(dbgen.WebConversationRow(found))
-		return recordMutationAudit(ctx, queries, principal, audit.ActionConversationRenamed,
-			audit.Target{Kind: audit.TargetConversation, ID: id.String()}, nil)
+		return recordMutationAudit(ctx, queries, who, audit.ActionConversationRenamed, target, nil)
 	})
-	if err != nil {
-		return conversation.Conversation{}, err
+}
+
+func assignProject(ctx context.Context, queries *dbgen.Queries, who authz.Principal, id, destination uuid.UUID) error {
+	if err := lockProjectWriter(ctx, queries, who, who.Organization()); err != nil {
+		return err
 	}
-	return result, nil
+	org := who.Organization()
+	source, err := queries.LockConversationProject(ctx, dbgen.LockConversationProjectParams{OrgID: org, ConversationID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return conversation.ErrUnknown
+	}
+	if err != nil {
+		return err
+	}
+	for _, projectID := range []uuid.UUID{source.Bytes, destination} {
+		if projectID != uuid.Nil {
+			if _, err := readProject(ctx, queries, who, org, projectID); err != nil {
+				return err
+			}
+		}
+	}
+	return queries.AssignConversationProject(ctx, dbgen.AssignConversationProjectParams{
+		OrgID:          org,
+		ConversationID: id,
+		ProjectID:      pgtype.UUID{Bytes: destination, Valid: destination != uuid.Nil},
+	})
 }
 
 func (p *Database) PrepareChatTitle(ctx context.Context, org, id uuid.UUID) (string, error) {

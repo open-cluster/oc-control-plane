@@ -26,6 +26,7 @@ tags:
   - name: Incidents
   - name: Investigations
   - name: Conversations
+  - name: Projects
   - name: Postmortems
   - name: Slack
   - name: Webhook Intake
@@ -1181,6 +1182,197 @@ paths:
       description: Remove a file you uploaded before sending it in a message.
       tags:
         - Conversations
+  /api/v1/projects:
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          description: List accessible Projects.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectList'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: listProjects
+      summary: List accessible Projects
+      tags:
+        - Projects
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+    post:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '201':
+          description: Create a Project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectCreated'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: createProject
+      summary: Create a Project
+      tags:
+        - Projects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProject'
+  /api/v1/projects/{project}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          description: Read a Project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: getProject
+      summary: Read a Project
+      tags:
+        - Projects
+    patch:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: updateProject
+      summary: Edit a Project
+      tags:
+        - Projects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProject'
+    delete:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: deleteProject
+      summary: Delete a Project and keep its Chats
+      tags:
+        - Projects
+  /api/v1/projects/{project}/members:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          description: List Project members.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectMemberList'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: listProjectMembers
+      summary: List Project members
+      tags:
+        - Projects
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+  /api/v1/projects/{project}/members/{user}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+      - $ref: '#/components/parameters/UserID'
+    put:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: addProjectMember
+      summary: Add an Organization member
+      tags:
+        - Projects
+    delete:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: removeProjectMember
+      summary: Remove a Project member
+      tags:
+        - Projects
+  /api/v1/projects/{project}/eligible-members:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    get:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: not-required
+      x-opencluster-idempotency: not-applicable
+      responses:
+        '200':
+          description: Find enabled teammates by display name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectMemberList'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: searchProjectMembers
+      summary: Find enabled teammates by display name
+      tags:
+        - Projects
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/ProjectSearch'
   /api/v1/conversations:
     get:
       security:
@@ -1203,6 +1395,7 @@ paths:
         - $ref: '#/components/parameters/ConversationSearch'
         - $ref: '#/components/parameters/ConversationSort'
         - $ref: '#/components/parameters/ConversationIncidentFilter'
+        - $ref: '#/components/parameters/ProjectFilter'
         - $ref: '#/components/parameters/Pinned'
         - $ref: '#/components/parameters/Archived'
     post:
@@ -1260,7 +1453,7 @@ paths:
         default:
           $ref: '#/components/responses/ErrorResponse'
       operationId: renameConversation
-      summary: Rename conversation
+      summary: Rename or move a Conversation
       tags:
         - Conversations
       requestBody:
@@ -2120,6 +2313,25 @@ components:
       required: false
       schema:
         $ref: '#/components/schemas/UUID'
+    ProjectFilter:
+      name: projectId
+      in: query
+      schema:
+        $ref: '#/components/schemas/UUID'
+    ProjectID:
+      name: project
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    ProjectSearch:
+      name: search
+      in: query
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 256
     Pinned:
       name: pinned
       in: query
@@ -4602,11 +4814,116 @@ components:
           $ref: '#/components/schemas/Timestamp'
         windowUntil:
           $ref: '#/components/schemas/Timestamp'
+    Project:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - description
+        - canManage
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 512
+        canManage:
+          type: boolean
+    ProjectList:
+      type: object
+      required:
+        - items
+        - next
+        - total
+      properties:
+        next:
+          oneOf:
+            - type: string
+              maxLength: 512
+            - type: 'null'
+        total:
+          oneOf:
+            - type: integer
+              minimum: 0
+            - type: 'null'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+    ProjectMemberList:
+      type: object
+      required:
+        - items
+        - next
+        - total
+      properties:
+        next:
+          oneOf:
+            - type: string
+              maxLength: 512
+            - type: 'null'
+        total:
+          oneOf:
+            - type: integer
+              minimum: 0
+            - type: 'null'
+        items:
+          type: array
+          items:
+            type: object
+            required:
+              - userId
+              - displayName
+            properties:
+              userId:
+                $ref: '#/components/schemas/UUID'
+              displayName:
+                type: string
+              owner:
+                type: boolean
+    ProjectCreated:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+    CreateProject:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 512
+    UpdateProject:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 512
     OpenConversationRequest:
       type: object
       additionalProperties: false
       properties:
         incidentId:
+          $ref: '#/components/schemas/UUID'
+        projectId:
           $ref: '#/components/schemas/UUID'
         title:
           type: string
@@ -4615,9 +4932,13 @@ components:
     RenameConversationRequest:
       type: object
       additionalProperties: false
-      required:
-        - title
+      minProperties: 1
       properties:
+        projectId:
+          description: Set to null to remove the Conversation from its Project.
+          oneOf:
+            - $ref: '#/components/schemas/UUID'
+            - type: 'null'
         title:
           type: string
           minLength: 1
@@ -4700,6 +5021,8 @@ components:
         - pinned
         - archived
       properties:
+        projectId:
+          $ref: '#/components/schemas/UUID'
         pinned:
           type: boolean
         archived:

@@ -298,7 +298,10 @@ func TestOpenAPIListOperationsDeclareTheirQueryCapabilities(t *testing.T) {
 		"listIncidents":           append(slices.Clone(paged), "IncidentSearch", "IncidentSort", "IncidentIntegrationFilter", "IncidentStatusFilter"),
 		"listIncidentAlertEvents": paged,
 		"listInvestigations":      append(slices.Clone(paged), "InvestigationIncidentFilter"),
-		"listConversations":       append(slices.Clone(paged), "ConversationSearch", "ConversationSort", "ConversationIncidentFilter", "Pinned", "Archived"),
+		"listProjects":            paged,
+		"listProjectMembers":      paged,
+		"searchProjectMembers":    append(slices.Clone(paged), "ProjectSearch"),
+		"listConversations":       append(slices.Clone(paged), "ConversationSearch", "ConversationSort", "ConversationIncidentFilter", "ProjectFilter", "Pinned", "Archived"),
 	}
 
 	for pathName, path := range document.Paths {
@@ -314,7 +317,7 @@ func TestOpenAPIListOperationsDeclareTheirQueryCapabilities(t *testing.T) {
 				switch name {
 				case "", "Organization", "OptionalOrganization", "UserID",
 					"IntegrationID", "IntegrationType", "RelayRegistrationID",
-					"IncidentID", "InvestigationID", "ConversationID", "MessageSequence":
+					"IncidentID", "InvestigationID", "ConversationID", "ProjectID", "MessageSequence":
 					continue
 				}
 				got = append(got, name)

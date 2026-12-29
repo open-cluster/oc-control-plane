@@ -68,6 +68,7 @@ var (
 )
 
 type Conversation struct {
+	ProjectID        uuid.UUID
 	Pinned, Archived bool
 	ID               uuid.UUID
 	IncidentID       uuid.UUID
@@ -96,6 +97,7 @@ type Message struct {
 }
 
 type NewConversation struct {
+	ProjectID  uuid.UUID
 	IncidentID uuid.UUID
 	Source     Source
 	Title      string
@@ -128,6 +130,7 @@ func TruncateText(text string, limit int) string {
 }
 
 type Page struct {
+	ProjectID  uuid.UUID
 	Pinned     *bool
 	Archived   bool
 	Limit      int
@@ -156,7 +159,7 @@ type Store interface {
 		org uuid.UUID, page Page) (List, error)
 	ConversationDetail(ctx context.Context, who authz.Principal, org, id uuid.UUID) (Conversation, error)
 	SetConversationPreferences(ctx context.Context, who authz.Principal, org, id uuid.UUID, changes Preferences) error
-	RenameConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID, title string) (Conversation, error)
+	UpdateConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID, changes Changes) error
 	DeleteConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID) error
 	ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (MessagePage, error)
 	AdmitConversationMessage(ctx context.Context, who authz.Principal, org, id, clientMessageID uuid.UUID, input NewMessage, replayOnly bool) (AcceptedMessage, error)

@@ -93,7 +93,7 @@ func TestChatAdmissionSavesFallbackAndPreservesChosenTitles(t *testing.T) {
 	if input, err := database.PrepareChatTitle(ctx, other, chat.ID); err != nil || input != "" {
 		t.Fatalf("another Organization read title input: %q, %v", input, err)
 	}
-	if _, err := database.RenameConversation(ctx, principal, org, chat.ID, "My checkout review"); err != nil {
+	if err := database.UpdateConversation(ctx, principal, org, chat.ID, conversation.Changes{Title: "My checkout review"}); err != nil {
 		t.Fatal(err)
 	}
 	replayed, err := database.AdmitAgentChat(ctx, principal, org, chat.ID, messageID, conversation.NewMessage{Text: question})

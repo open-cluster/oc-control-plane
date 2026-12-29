@@ -31,10 +31,10 @@ RETURNING conversation_id, incident_id, source, title, created_by, created_at, l
 
 -- name: OpenConversation :one
 INSERT INTO conversation (
-    conversation_id, org_id, incident_id, source, title, created_by, custom_title
+    conversation_id, org_id, incident_id, source, title, created_by, custom_title, project_id
 ) VALUES (
     sqlc.arg(conversation_id), sqlc.arg(org_id), sqlc.narg(incident_id),
-    sqlc.arg(source), sqlc.arg(title), sqlc.arg(created_by), sqlc.arg(title) <> ''
+    sqlc.arg(source), sqlc.arg(title), sqlc.arg(created_by), sqlc.arg(title) <> '', sqlc.narg(project_id)
 )
 RETURNING conversation_id, incident_id, source, title, created_by, created_at, last_activity_at;
 
@@ -89,7 +89,7 @@ WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
 
 -- name: SoftDeleteConversation :exec
 UPDATE conversation
-SET deleted_at = now(), title = '', created_by = ''
+SET deleted_at = now(), title = '', created_by = '', project_id = NULL
 WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id);
 
 -- name: InsertConversationMessage :one
@@ -289,8 +289,13 @@ LIMIT sqlc.arg(row_limit)::integer;
 
 -- name: ConversationDetail :one
 SELECT c.conversation_id, c.incident_id, c.source, c.title, c.created_by, c.created_at, c.last_activity_at,
-       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived
+       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived,
+       pr.project_id AS project_id
 FROM conversation c
+LEFT JOIN project pr ON pr.org_id = c.org_id AND pr.project_id = c.project_id
+    AND (sqlc.arg(admin)::boolean OR pr.owner_id = sqlc.arg(user_id)::uuid OR EXISTS (
+         SELECT 1 FROM project_member m WHERE m.org_id = c.org_id
+            AND m.project_id = c.project_id AND m.user_id = sqlc.arg(user_id)))
 LEFT JOIN conversation_preference p ON p.org_id = c.org_id AND p.conversation_id = c.conversation_id
     AND p.user_id = sqlc.arg(user_id)
 WHERE c.org_id = sqlc.arg(org_id) AND c.source = 'web' AND c.deleted_at IS NULL
@@ -298,11 +303,17 @@ WHERE c.org_id = sqlc.arg(org_id) AND c.source = 'web' AND c.deleted_at IS NULL
 
 -- name: ListConversations :many
 SELECT c.conversation_id, c.incident_id, c.source, c.title, c.created_by, c.created_at, c.last_activity_at,
-       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived
+       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived,
+       pr.project_id AS project_id
 FROM conversation c
+LEFT JOIN project pr ON pr.org_id = c.org_id AND pr.project_id = c.project_id
+    AND (sqlc.arg(admin)::boolean OR pr.owner_id = sqlc.arg(user_id)::uuid OR EXISTS (
+         SELECT 1 FROM project_member m WHERE m.org_id = c.org_id
+            AND m.project_id = c.project_id AND m.user_id = sqlc.arg(user_id)))
 LEFT JOIN conversation_preference p ON p.org_id = c.org_id AND p.conversation_id = c.conversation_id
     AND p.user_id = sqlc.arg(user_id)
 WHERE c.org_id = sqlc.arg(org_id) AND c.source = 'web' AND c.deleted_at IS NULL
+  AND (sqlc.narg(project_id)::uuid IS NULL OR pr.project_id = sqlc.narg(project_id))
   AND coalesce(p.archived, false) = sqlc.arg(archived)::boolean
   AND (sqlc.narg(pinned)::boolean IS NULL OR coalesce(p.pinned, false) = sqlc.narg(pinned))
   AND (sqlc.narg(incident_id)::uuid IS NULL OR c.incident_id = sqlc.narg(incident_id))
@@ -317,3 +328,13 @@ ORDER BY CASE WHEN sqlc.arg(descending) THEN c.last_activity_at END DESC,
          CASE WHEN sqlc.arg(descending) THEN c.conversation_id END DESC,
          c.last_activity_at, c.conversation_id
 LIMIT sqlc.arg(page_size);
+
+-- name: LockConversationProject :one
+SELECT project_id FROM conversation
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
+  AND source = 'web' AND deleted_at IS NULL FOR NO KEY UPDATE;
+
+-- name: AssignConversationProject :exec
+UPDATE conversation SET project_id = sqlc.narg(project_id)
+WHERE org_id = sqlc.arg(org_id) AND conversation_id = sqlc.arg(conversation_id)
+  AND source = 'web' AND deleted_at IS NULL;

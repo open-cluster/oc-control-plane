@@ -70,6 +70,7 @@ const (
 	TargetIntegration   TargetKind = "integration"
 	TargetUser          TargetKind = "user"
 	TargetInvestigation TargetKind = "investigation"
+	TargetProject       TargetKind = "project"
 	TargetConversation  TargetKind = "conversation"
 	TargetIncident      TargetKind = "incident"
 	TargetPostmortem    TargetKind = "postmortem"

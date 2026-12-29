@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-cluster/oc-control-plane/internal/audit"
+	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
@@ -41,10 +42,10 @@ func TestConversationRenameRollsBackWhenItsAuditEventFails(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := db.RenameConversation(ctx, principal, org, chat.ID, "changed")
+			err = db.UpdateConversation(ctx, principal, org, chat.ID, conversation.Changes{Title: "changed"})
 			wantInsertFailure := !deferred
-			if err == nil || errors.Is(err, storage.ErrAuditFailed) != wantInsertFailure || got.ID != uuid.Nil || got.Title != "" {
-				t.Fatalf("failed rename returned %+v, %v", got, err)
+			if err == nil || errors.Is(err, storage.ErrAuditFailed) != wantInsertFailure {
+				t.Fatalf("failed rename returned %v", err)
 			}
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) {

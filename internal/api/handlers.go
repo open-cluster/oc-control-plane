@@ -19,6 +19,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/integrations"
 	"github.com/open-cluster/oc-control-plane/internal/investigation"
 	"github.com/open-cluster/oc-control-plane/internal/postmortem"
+	"github.com/open-cluster/oc-control-plane/internal/project"
 	"github.com/open-cluster/oc-control-plane/internal/seal"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
@@ -127,6 +128,7 @@ func (h Handlers) Routes() []authz.Route {
 		WindowLead:     h.InvestigationWindowLead,
 		MaxPending:     h.MaxPendingInvestigations,
 	}.Routes()...)
+	routes = append(routes, project.Handlers{Store: h.Database}.Routes()...)
 	routes = append(routes, conversation.Handlers{
 		Live:           h.Live,
 		Resolve:        h.Identity.Resolve,
