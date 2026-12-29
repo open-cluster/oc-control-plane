@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -163,6 +164,9 @@ func (p *Database) ProjectMembers(ctx context.Context, who authz.Principal, org 
 		return nil, "", project.ErrUnknown
 	}
 	scope := fmt.Sprintf("members/%s/%s/%s/%t", org, who.UserID(), id, eligible)
+	if eligible {
+		scope += fmt.Sprintf("/%x", sha256.Sum256([]byte(search)))
+	}
 	at, after, err := decodeCursor(cursor, scope)
 	if err != nil {
 		return nil, "", listing.ErrBadCursor
