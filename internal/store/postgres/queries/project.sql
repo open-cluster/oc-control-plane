@@ -38,7 +38,8 @@ LEFT JOIN project_member m ON m.org_id = om.org_id AND m.project_id = p.project_
 WHERE om.org_id = sqlc.arg(org_id)
   AND CASE WHEN sqlc.arg(eligible)::boolean THEN
         p.owner_id IS DISTINCT FROM om.user_id AND m.user_id IS NULL
-        AND strpos(lower(u.display_name), lower(sqlc.arg(search)::text)) > 0
+        AND (strpos(lower(u.display_name), lower(sqlc.arg(search)::text)) > 0
+             OR u.user_id::text = lower(sqlc.arg(search)::text))
       ELSE p.owner_id = om.user_id OR m.user_id IS NOT NULL END
   AND (sqlc.narg(after_time)::timestamptz IS NULL OR (om.created_at, om.user_id) > (sqlc.narg(after_time), sqlc.narg(after_id)::uuid))
 ORDER BY om.created_at, om.user_id

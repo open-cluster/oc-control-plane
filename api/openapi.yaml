@@ -890,7 +890,7 @@ paths:
     get:
       <<: *privileged-read
       operationId: searchProjectMembers
-      summary: Find enabled teammates by display name
+      summary: Find enabled teammates by display name or user ID
       tags: [Projects]
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
@@ -898,7 +898,7 @@ paths:
         - { $ref: "#/components/parameters/ProjectSearch" }
       responses:
         "200":
-          description: Find enabled teammates by display name.
+          description: Find enabled teammates by display name or user ID.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ProjectMemberList" }

@@ -135,7 +135,13 @@ func TestChatAttachmentRecovery(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString(imageData)
 	logFile := uploadChatFile(t, plane, "events.log", []byte(strings.Repeat(text, 2000)))
 	screenshot := uploadChatFile(t, plane, "status.png", imageData)
-	_, body := plane.call(t, http.MethodPost, base+"/conversations", map[string]string{"title": "Review logs"})
+	status, body := plane.call(t, http.MethodPost, base+"/projects", map[string]string{"name": "Checkout"})
+	if status != http.StatusCreated {
+		t.Fatal(body)
+	}
+	var project struct{ ID string }
+	decodeInto(t, body, &project)
+	_, body = plane.call(t, http.MethodPost, base+"/conversations", map[string]string{"title": "Review logs", "projectId": project.ID})
 	var opened struct{ ID string }
 	decodeInto(t, body, &opened)
 	path := "/conversations/" + opened.ID + "/messages"
@@ -148,6 +154,16 @@ func TestChatAttachmentRecovery(t *testing.T) {
 			t.Fatalf("submit %d: %s", status, body)
 		}
 		awaitChatMessages(t, plane, path, 2*(i+1))
+		if i == 0 {
+			var accepted struct{ ExecutionID string }
+			decodeInto(t, body, &accepted)
+			if status, body := plane.call(t, http.MethodDelete, base+"/projects/"+project.ID, nil); status != http.StatusNoContent {
+				t.Fatalf("delete Project = %d: %s", status, body)
+			}
+			if status, body := plane.call(t, http.MethodGet, base+"/conversations/"+opened.ID+"/executions/"+accepted.ExecutionID, nil); status != http.StatusOK {
+				t.Fatalf("execution after Project deletion = %d: %s", status, body)
+			}
+		}
 		select {
 		case prompt := <-prompts:
 			data, err := json.Marshal(prompt)

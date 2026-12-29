@@ -141,7 +141,8 @@ LEFT JOIN project_member m ON m.org_id = om.org_id AND m.project_id = p.project_
 WHERE om.org_id = $2
   AND CASE WHEN $3::boolean THEN
         p.owner_id IS DISTINCT FROM om.user_id AND m.user_id IS NULL
-        AND strpos(lower(u.display_name), lower($4::text)) > 0
+        AND (strpos(lower(u.display_name), lower($4::text)) > 0
+             OR u.user_id::text = lower($4::text))
       ELSE p.owner_id = om.user_id OR m.user_id IS NOT NULL END
   AND ($5::timestamptz IS NULL OR (om.created_at, om.user_id) > ($5, $6::uuid))
 ORDER BY om.created_at, om.user_id

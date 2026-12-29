@@ -4,6 +4,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestProjectSharingPreservesConversationAccess(t *testing.T) {
@@ -31,8 +34,8 @@ func TestProjectSharingPreservesConversationAccess(t *testing.T) {
 	}
 	id := create(owner, "/projects", map[string]string{"name": "Payments"})
 	path := "/projects/" + id
-	call(owner, "PATCH", path, map[string]string{"description": "Service alerts"}, 204)
-	if got := call(owner, "GET", "/projects?limit=1", nil, 200); !strings.Contains(got.body, "Service alerts") {
+	call(owner, "PATCH", path, map[string]string{"name": "Checkout alerts", "description": "Service alerts"}, 204)
+	if got := call(owner, "GET", "/projects?limit=1", nil, 200); !strings.Contains(got.body, "Service alerts") || !strings.Contains(got.body, "Checkout alerts") {
 		t.Fatal(got.body)
 	}
 	other := create(editor, "/projects", map[string]string{"name": "Other"})
@@ -59,6 +62,38 @@ func TestProjectSharingPreservesConversationAccess(t *testing.T) {
 		t.Fatalf("candidates: %s", candidates.body)
 	}
 	share := path + "/members/"
+	conn, err := pgx.Connect(t.Context(), p.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	hidden, disabled, unnamed := uuid.New(), uuid.New(), uuid.New()
+	foreign := uuid.New()
+	if _, err := conn.Exec(t.Context(), `INSERT INTO organization(org_id,display_name) VALUES($1,'Other')`, foreign); err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []uuid.UUID{hidden, disabled, unnamed} {
+		org := uuid.MustParse(identityOrg)
+		if user == hidden {
+			org = foreign
+		}
+		if _, err := conn.Exec(t.Context(), `WITH person AS (
+ INSERT INTO app_user(user_id,issuer,subject,email,display_name,disabled_at)
+ VALUES($1,'project-test',$2,$3,'',CASE WHEN $4::boolean THEN now() END) RETURNING user_id)
+ INSERT INTO organization_membership(org_id,user_id,role) SELECT $5,user_id,'editor' FROM person`, user, user.String(), user.String()+"@example.test", user == disabled, org); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, user := range []uuid.UUID{hidden, disabled} {
+		if got := call(owner, "GET", path+"/eligible-members?search="+user.String(), nil, 200); strings.Contains(got.body, user.String()) {
+			t.Fatalf("eligible member search returned excluded user %s", user)
+		}
+		call(owner, "PUT", share+user.String(), nil, 404)
+	}
+	if got := call(owner, "GET", path+"/eligible-members?search="+unnamed.String(), nil, 200); !strings.Contains(got.body, unnamed.String()) {
+		t.Fatal("could not find teammate without a display name")
+	}
+
 	call(owner, "PUT", share+member, nil, 204)
 	call(owner, "PUT", share+readSession(t, p, viewer).User.ID, nil, 204)
 	call(viewer, "GET", path+"/members", nil, 200)
@@ -68,7 +103,13 @@ func TestProjectSharingPreservesConversationAccess(t *testing.T) {
 		t.Fatal("shared Chat missing")
 	}
 	call(editor, "PATCH", item, move, 204)
+	if got := call(editor, "GET", item, nil, 200); !strings.Contains(got.body, other) {
+		t.Fatal("Chat did not move to the destination Project")
+	}
 	call(editor, "PATCH", item, map[string]any{"projectId": nil}, 204)
+	if got := call(editor, "GET", item, nil, 200); strings.Contains(got.body, "projectId") {
+		t.Fatal("Chat still has a Project after removal")
+	}
 	call(editor, "PATCH", item, map[string]string{"projectId": id}, 204)
 	call(owner, "DELETE", share+member, nil, 204)
 	call(owner, "DELETE", share+member, nil, 204)
