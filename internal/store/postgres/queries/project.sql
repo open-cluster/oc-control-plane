@@ -4,22 +4,36 @@ VALUES (sqlc.arg(org_id), sqlc.arg(project_id), sqlc.arg(owner_id)::uuid, sqlc.a
 
 -- name: ListProjects :many
 SELECT p.project_id, p.name, p.description, p.created_at,
+       (pref.user_id IS NOT NULL)::boolean AS pinned,
        coalesce(p.owner_id = sqlc.arg(user_id)::uuid, false)::boolean AS owned
 FROM project p
+LEFT JOIN project_preference pref ON pref.org_id = p.org_id AND pref.project_id = p.project_id AND pref.user_id = sqlc.arg(user_id)
 LEFT JOIN project_member m ON m.org_id = p.org_id AND m.project_id = p.project_id AND m.user_id = sqlc.arg(user_id)
 WHERE p.org_id = sqlc.arg(org_id)
   AND (sqlc.arg(admin)::boolean OR p.owner_id = sqlc.arg(user_id) OR m.user_id IS NOT NULL)
+  AND (sqlc.narg(pinned)::boolean IS NULL OR (pref.user_id IS NOT NULL) = sqlc.narg(pinned))
   AND (sqlc.narg(after_time)::timestamptz IS NULL OR (p.created_at, p.project_id) < (sqlc.narg(after_time), sqlc.narg(after_id)::uuid))
 ORDER BY p.created_at DESC, p.project_id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: ReadProject :one
 SELECT p.project_id, p.name, p.description, p.created_at,
+       (pref.user_id IS NOT NULL)::boolean AS pinned,
        coalesce(p.owner_id = sqlc.arg(user_id)::uuid, false)::boolean AS owned
 FROM project p
+LEFT JOIN project_preference pref ON pref.org_id = p.org_id AND pref.project_id = p.project_id AND pref.user_id = sqlc.arg(user_id)
 LEFT JOIN project_member m ON m.org_id = p.org_id AND m.project_id = p.project_id AND m.user_id = sqlc.arg(user_id)
 WHERE p.org_id = sqlc.arg(org_id) AND p.project_id = sqlc.arg(project_id)
   AND (sqlc.arg(admin)::boolean OR p.owner_id = sqlc.arg(user_id) OR m.user_id IS NOT NULL);
+
+-- name: PinProject :exec
+INSERT INTO project_preference (org_id, user_id, project_id)
+VALUES (sqlc.arg(org_id), sqlc.arg(user_id), sqlc.arg(project_id))
+ON CONFLICT DO NOTHING;
+
+-- name: UnpinProject :exec
+DELETE FROM project_preference
+WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id) AND project_id = sqlc.arg(project_id);
 
 -- name: UpdateProject :exec
 UPDATE project SET name = coalesce(sqlc.narg(name), name), description = coalesce(sqlc.narg(description), description),

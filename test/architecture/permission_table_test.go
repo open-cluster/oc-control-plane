@@ -121,6 +121,7 @@ func TestThePR2RouteCutoverHasOneCanonicalShape(t *testing.T) {
 		"POST /api/v1/projects",
 		"GET /api/v1/projects/{project}",
 		"PATCH /api/v1/projects/{project}",
+		"PATCH /api/v1/projects/{project}/preferences",
 		"DELETE /api/v1/projects/{project}",
 		"GET /api/v1/projects/{project}/members",
 		"PUT /api/v1/projects/{project}/members/{user}",

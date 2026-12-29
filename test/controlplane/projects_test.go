@@ -134,3 +134,91 @@ func TestProjectSharingPreservesConversationAccess(t *testing.T) {
 		t.Fatalf("detached Chat = %s", r.body)
 	}
 }
+
+func TestProjectPinsArePersonal(t *testing.T) {
+	p := startIdentityPlane(t)
+	admin := bootstrapIdentityAdmin(t, p, "admin@example.test", "Admin", "initial administrator password")
+	viewer := workspaceMember(t, p, admin, "viewer", "viewer@example.test")
+	base := p.base(identityOrg) + "/projects"
+	call := func(token, method, path string, body any, status int) answer {
+		t.Helper()
+		got := p.call(t, method, base+path, body, asSession(token))
+		if got.status != status || status == 204 && got.body != "" {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, got.status, status, got.body)
+		}
+		return got
+	}
+	var first, second struct{ ID string }
+	decodeAnswer(t, call(admin, "POST", "", map[string]string{"name": "Payments"}, 201), &first)
+	decodeAnswer(t, call(admin, "POST", "", map[string]string{"name": "Checkout"}, 201), &second)
+	path := "/" + first.ID
+	share := path + "/members/" + readSession(t, p, viewer).User.ID
+	pin := map[string]bool{"pinned": true}
+	unpin := map[string]bool{"pinned": false}
+	call(viewer, "PATCH", path+"/preferences", pin, 404)
+	call(admin, "PUT", share, nil, 204)
+	call(viewer, "PATCH", path+"/preferences", map[string]any{}, 400)
+	call(viewer, "PATCH", path+"/preferences", map[string]any{"pinned": nil}, 400)
+	call(viewer, "PATCH", path+"/preferences", map[string]bool{"pinned": true, "archived": true}, 400)
+	for range 2 {
+		call(viewer, "PATCH", path+"/preferences", pin, 204)
+	}
+	if detail := call(viewer, "GET", path, nil, 200); !strings.Contains(detail.body, `"pinned":true`) {
+		t.Fatal(detail.body)
+	}
+	if detail := call(admin, "GET", path, nil, 200); !strings.Contains(detail.body, `"pinned":false`) {
+		t.Fatal(detail.body)
+	}
+
+	type row struct {
+		ID     string
+		Pinned bool
+	}
+	var page struct {
+		Items []row
+		Next  string
+	}
+	decodeAnswer(t, call(viewer, "GET", "?pinned=true", nil, 200), &page)
+	if len(page.Items) != 1 || page.Items[0] != (row{first.ID, true}) {
+		t.Fatalf("viewer pins = %+v", page)
+	}
+	call(admin, "DELETE", share, nil, 204)
+	decodeAnswer(t, call(viewer, "GET", "?pinned=true", nil, 200), &page)
+	if len(page.Items) != 0 {
+		t.Fatal("revoked Project stayed visible")
+	}
+	call(viewer, "GET", path, nil, 404)
+	call(viewer, "PATCH", path+"/preferences", pin, 404)
+
+	call(admin, "PATCH", path+"/preferences", pin, 204)
+	call(admin, "PATCH", "/"+second.ID+"/preferences", pin, 204)
+	call(admin, "GET", "?pinned=yes", nil, 400)
+	decodeAnswer(t, call(admin, "GET", "?pinned=true&limit=1", nil, 200), &page)
+	if len(page.Items) != 1 || page.Items[0] != (row{second.ID, true}) || page.Next == "" {
+		t.Fatalf("first page = %+v", page)
+	}
+	call(admin, "GET", "?pinned=false&cursor="+page.Next, nil, 400)
+	call(viewer, "GET", "?pinned=true&cursor="+page.Next, nil, 400)
+	decodeAnswer(t, call(admin, "GET", "?pinned=true&cursor="+page.Next, nil, 200), &page)
+	if len(page.Items) != 1 || page.Items[0] != (row{first.ID, true}) {
+		t.Fatalf("second page = %+v", page)
+	}
+	for range 2 {
+		call(admin, "PATCH", path+"/preferences", unpin, 204)
+	}
+	decodeAnswer(t, call(admin, "GET", "?pinned=false", nil, 200), &page)
+	if len(page.Items) != 1 || page.Items[0] != (row{first.ID, false}) {
+		t.Fatalf("unpinned = %+v", page)
+	}
+	call(admin, "DELETE", path, nil, 204)
+	call(admin, "DELETE", "/"+second.ID, nil, 204)
+	conn, err := pgx.Connect(t.Context(), p.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var count int
+	if err = conn.QueryRow(t.Context(), `SELECT count(*) FROM project_preference WHERE org_id=$1`, identityOrg).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("remaining preferences = %d, %v", count, err)
+	}
+}

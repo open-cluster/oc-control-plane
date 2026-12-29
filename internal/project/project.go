@@ -15,6 +15,7 @@ type Project struct {
 	ID          uuid.UUID `json:"id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
+	Pinned      bool      `json:"pinned"`
 	CanManage   bool      `json:"canManage"`
 }
 
@@ -30,8 +31,9 @@ type Member struct {
 }
 
 type Store interface {
-	Projects(context.Context, authz.Principal, uuid.UUID, int, string) ([]Project, string, error)
+	Projects(context.Context, authz.Principal, uuid.UUID, *bool, int, string) ([]Project, string, error)
 	Project(context.Context, authz.Principal, uuid.UUID, uuid.UUID) (Project, error)
+	SetProjectPinned(context.Context, authz.Principal, uuid.UUID, uuid.UUID, bool) error
 	CreateProject(context.Context, authz.Principal, uuid.UUID, Project) error
 	UpdateProject(context.Context, authz.Principal, uuid.UUID, uuid.UUID, Changes) error
 	DeleteProject(context.Context, authz.Principal, uuid.UUID, uuid.UUID) error
