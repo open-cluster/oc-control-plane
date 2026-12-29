@@ -25,6 +25,7 @@ tags:
   - name: Incidents
   - name: Investigations
   - name: Conversations
+  - name: Projects
   - name: Postmortems
   - name: Slack
   - name: Webhook Intake
@@ -776,6 +777,132 @@ paths:
         "404": { description: No accessible attachment matches the request., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: Attachment storage is temporarily unavailable., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/projects:
+    get:
+      <<: *privileged-read
+      operationId: listProjects
+      summary: List accessible Projects
+      tags: [Projects]
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: List accessible Projects.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectList" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+    post:
+      <<: *privileged-write
+      operationId: createProject
+      summary: Create a Project
+      tags: [Projects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateProject" }
+      responses:
+        "201":
+          description: Create a Project.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectCreated" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/projects/{project}:
+    parameters:
+      - { $ref: "#/components/parameters/ProjectID" }
+    get:
+      <<: *privileged-read
+      operationId: getProject
+      summary: Read a Project
+      tags: [Projects]
+      responses:
+        "200":
+          description: Read a Project.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+    patch:
+      <<: *privileged-write
+      operationId: updateProject
+      summary: Edit a Project
+      tags: [Projects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateProject" }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+    delete:
+      <<: *privileged-write
+      operationId: deleteProject
+      summary: Delete a Project and keep its Chats
+      tags: [Projects]
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/projects/{project}/members:
+    parameters:
+      - { $ref: "#/components/parameters/ProjectID" }
+    get:
+      <<: *privileged-read
+      operationId: listProjectMembers
+      summary: List Project members
+      tags: [Projects]
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: List Project members.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectMemberList" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/projects/{project}/members/{user}:
+    parameters:
+      - { $ref: "#/components/parameters/ProjectID" }
+      - { $ref: "#/components/parameters/UserID" }
+    put:
+      <<: *privileged-write
+      operationId: addProjectMember
+      summary: Add an Organization member
+      tags: [Projects]
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+    delete:
+      <<: *privileged-write
+      operationId: removeProjectMember
+      summary: Remove a Project member
+      tags: [Projects]
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/projects/{project}/eligible-members:
+    parameters:
+      - { $ref: "#/components/parameters/ProjectID" }
+    get:
+      <<: *privileged-read
+      operationId: searchProjectMembers
+      summary: Find enabled teammates by display name
+      tags: [Projects]
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/ProjectSearch" }
+      responses:
+        "200":
+          description: Find enabled teammates by display name.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectMemberList" }
+        default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations:
     get:
       <<: *privileged-read
@@ -788,6 +915,7 @@ paths:
         - { $ref: "#/components/parameters/ConversationSearch" }
         - { $ref: "#/components/parameters/ConversationSort" }
         - { $ref: "#/components/parameters/ConversationIncidentFilter" }
+        - { $ref: "#/components/parameters/ProjectFilter" }
         - { $ref: "#/components/parameters/Pinned" }
         - { $ref: "#/components/parameters/Archived" }
       responses:
@@ -823,7 +951,7 @@ paths:
     patch:
       <<: *privileged-write
       operationId: renameConversation
-      summary: Rename conversation
+      summary: Rename or move a Conversation
       tags: [Conversations]
       requestBody:
         required: true
@@ -1357,6 +1485,12 @@ components:
       in: query
       required: false
       schema: { $ref: "#/components/schemas/UUID" }
+    ProjectFilter:
+      name: projectId
+      in: query
+      schema: { $ref: "#/components/schemas/UUID" }
+    ProjectID: { name: project, in: path, required: true, schema: { $ref: "#/components/schemas/UUID" } }
+    ProjectSearch: { name: search, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 256 } }
     Pinned:
       name: pinned
       in: query
@@ -2223,17 +2357,69 @@ components:
         question: { type: string, minLength: 1, maxLength: 1024 }
         windowFrom: { $ref: "#/components/schemas/Timestamp" }
         windowUntil: { $ref: "#/components/schemas/Timestamp" }
+    Project:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, canManage]
+      properties:
+        id: { $ref: "#/components/schemas/UUID" }
+        name: { type: string, maxLength: 120 }
+        description: { type: string, maxLength: 512 }
+        canManage: { type: boolean }
+    ProjectList:
+      type: object
+      required: [items, next, total]
+      properties:
+        <<: *page-metadata
+        items: { type: array, items: { $ref: "#/components/schemas/Project" } }
+    ProjectMemberList:
+      type: object
+      required: [items, next, total]
+      properties:
+        <<: *page-metadata
+        items:
+          type: array
+          items:
+            type: object
+            required: [userId, displayName]
+            properties:
+              userId: { $ref: "#/components/schemas/UUID" }
+              displayName: { type: string }
+              owner: { type: boolean }
+    ProjectCreated:
+      type: object
+      required: [id]
+      properties:
+        id: { $ref: "#/components/schemas/UUID" }
+    CreateProject:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties: &project-fields
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 512 }
+    UpdateProject:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: *project-fields
     OpenConversationRequest:
       type: object
       additionalProperties: false
       properties:
         incidentId: { $ref: "#/components/schemas/UUID" }
+        projectId: { $ref: "#/components/schemas/UUID" }
         title: { type: string, maxLength: 512, description: Omit for automatic naming. }
     RenameConversationRequest:
       type: object
       additionalProperties: false
-      required: [title]
+      minProperties: 1
       properties:
+        projectId:
+          description: Set to null to remove the Conversation from its Project.
+          oneOf:
+            - { $ref: "#/components/schemas/UUID" }
+            - { type: "null" }
         title: { type: string, minLength: 1, maxLength: 512 }
     Attachment:
       type: object
@@ -2269,6 +2455,7 @@ components:
       additionalProperties: false
       required: [id, title, source, createdAt, lastActivityAt, pinned, archived]
       properties:
+        projectId: { $ref: "#/components/schemas/UUID" }
         pinned: { type: boolean }
         archived: { type: boolean }
         id: { $ref: "#/components/schemas/UUID" }

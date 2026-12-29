@@ -37,7 +37,7 @@ SELECT membership.user_id, person.email,
 DELETE FROM organization_membership WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id);
 
 -- name: LockOrganizationForMembershipChange :one
-SELECT 1 FROM organization WHERE org_id = sqlc.arg(org_id) FOR UPDATE;
+SELECT 1 FROM organization WHERE org_id = sqlc.arg(org_id) FOR NO KEY UPDATE;
 
 -- name: OtherAdminExists :one
 SELECT EXISTS (

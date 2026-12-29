@@ -43,7 +43,7 @@ VALUES ($1,'Organization A')`, org); err != nil {
 	}
 }
 
-var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy", "0009_observation_size", "0010_chat_presentation", "0011_conversation_preferences"}
+var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy", "0009_observation_size", "0010_chat_presentation", "0011_conversation_preferences", "0012_projects"}
 
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
@@ -77,7 +77,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		"conversation", "conversation_message", "conversation_preference", "incident", "integration",
 		"integration_connect_flow", "integration_installation", "investigation",
 		"investigation_tool_run", "local_password", "oidc_sign_in_flow", "organization",
-		"organization_membership", "postmortem", "postmortem_generation", "relay_bootstrap_token", "relay_job", "relay_registration",
+		"organization_membership", "postmortem", "postmortem_generation", "project", "project_member", "relay_bootstrap_token", "relay_job", "relay_registration",
 		"river_job", "river_leader", "river_migration", "river_notification", "river_queue",
 		"schema_migration", "session", "slack_conversation",
 		"slack_reply", "webhook_delivery",
@@ -104,7 +104,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 		`SELECT NOT EXISTS (SELECT 1 FROM pg_indexes WHERE tablename='investigation_tool_run' AND indexdef LIKE '%observation_text%')`,
 		`SELECT array_agg(column_name::text ORDER BY ordinal_position) =
 			ARRAY['conversation_id','org_id','incident_id','source','title',
-			      'created_by','created_at','last_activity_at','custom_title','deleted_at']
+			      'created_by','created_at','last_activity_at','custom_title','deleted_at','project_id']
 			FROM information_schema.columns WHERE table_schema='public' AND table_name='conversation'`,
 		`SELECT data_type = 'text' AND column_default IS NULL
 			FROM information_schema.columns WHERE table_schema='public' AND table_name='conversation' AND column_name='source'`,

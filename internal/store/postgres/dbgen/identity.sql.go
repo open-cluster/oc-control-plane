@@ -270,7 +270,7 @@ func (q *Queries) LockMembershipRole(ctx context.Context, arg LockMembershipRole
 }
 
 const lockOrganizationForMembershipChange = `-- name: LockOrganizationForMembershipChange :one
-SELECT 1 FROM organization WHERE org_id = $1 FOR UPDATE
+SELECT 1 FROM organization WHERE org_id = $1 FOR NO KEY UPDATE
 `
 
 func (q *Queries) LockOrganizationForMembershipChange(ctx context.Context, orgID uuid.UUID) (int32, error) {

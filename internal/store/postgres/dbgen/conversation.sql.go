@@ -56,6 +56,23 @@ func (q *Queries) AcceptedConversationMessage(ctx context.Context, arg AcceptedC
 	return i, err
 }
 
+const assignConversationProject = `-- name: AssignConversationProject :exec
+UPDATE conversation SET project_id = $1
+WHERE org_id = $2 AND conversation_id = $3
+  AND source = 'web' AND deleted_at IS NULL
+`
+
+type AssignConversationProjectParams struct {
+	ProjectID      pgtype.UUID
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) AssignConversationProject(ctx context.Context, arg AssignConversationProjectParams) error {
+	_, err := q.db.Exec(ctx, assignConversationProject, arg.ProjectID, arg.OrgID, arg.ConversationID)
+	return err
+}
+
 const attachChatSteering = `-- name: AttachChatSteering :exec
 UPDATE conversation_message SET steering_execution_id = $1::uuid
 WHERE org_id = $2 AND conversation_id = $3
@@ -210,15 +227,21 @@ func (q *Queries) ConversationAgentInput(ctx context.Context, arg ConversationAg
 
 const conversationDetail = `-- name: ConversationDetail :one
 SELECT c.conversation_id, c.incident_id, c.source, c.title, c.created_by, c.created_at, c.last_activity_at,
-       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived
+       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived,
+       pr.project_id AS project_id
 FROM conversation c
+LEFT JOIN project pr ON pr.org_id = c.org_id AND pr.project_id = c.project_id
+    AND ($1::boolean OR pr.owner_id = $2::uuid OR EXISTS (
+         SELECT 1 FROM project_member m WHERE m.org_id = c.org_id
+            AND m.project_id = c.project_id AND m.user_id = $2))
 LEFT JOIN conversation_preference p ON p.org_id = c.org_id AND p.conversation_id = c.conversation_id
-    AND p.user_id = $1
-WHERE c.org_id = $2 AND c.source = 'web' AND c.deleted_at IS NULL
-  AND c.conversation_id = $3
+    AND p.user_id = $2
+WHERE c.org_id = $3 AND c.source = 'web' AND c.deleted_at IS NULL
+  AND c.conversation_id = $4
 `
 
 type ConversationDetailParams struct {
+	Admin          bool
 	UserID         uuid.UUID
 	OrgID          uuid.UUID
 	ConversationID uuid.UUID
@@ -234,10 +257,16 @@ type ConversationDetailRow struct {
 	LastActivityAt time.Time
 	Pinned         bool
 	Archived       bool
+	ProjectID      pgtype.UUID
 }
 
 func (q *Queries) ConversationDetail(ctx context.Context, arg ConversationDetailParams) (ConversationDetailRow, error) {
-	row := q.db.QueryRow(ctx, conversationDetail, arg.UserID, arg.OrgID, arg.ConversationID)
+	row := q.db.QueryRow(ctx, conversationDetail,
+		arg.Admin,
+		arg.UserID,
+		arg.OrgID,
+		arg.ConversationID,
+	)
 	var i ConversationDetailRow
 	err := row.Scan(
 		&i.ConversationID,
@@ -249,6 +278,7 @@ func (q *Queries) ConversationDetail(ctx context.Context, arg ConversationDetail
 		&i.LastActivityAt,
 		&i.Pinned,
 		&i.Archived,
+		&i.ProjectID,
 	)
 	return i, err
 }
@@ -504,30 +534,38 @@ func (q *Queries) InterruptedConversationInputs(ctx context.Context, arg Interru
 
 const listConversations = `-- name: ListConversations :many
 SELECT c.conversation_id, c.incident_id, c.source, c.title, c.created_by, c.created_at, c.last_activity_at,
-       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived
+       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived,
+       pr.project_id AS project_id
 FROM conversation c
+LEFT JOIN project pr ON pr.org_id = c.org_id AND pr.project_id = c.project_id
+    AND ($1::boolean OR pr.owner_id = $2::uuid OR EXISTS (
+         SELECT 1 FROM project_member m WHERE m.org_id = c.org_id
+            AND m.project_id = c.project_id AND m.user_id = $2))
 LEFT JOIN conversation_preference p ON p.org_id = c.org_id AND p.conversation_id = c.conversation_id
-    AND p.user_id = $1
-WHERE c.org_id = $2 AND c.source = 'web' AND c.deleted_at IS NULL
-  AND coalesce(p.archived, false) = $3::boolean
-  AND ($4::boolean IS NULL OR coalesce(p.pinned, false) = $4)
-  AND ($5::uuid IS NULL OR c.incident_id = $5)
-  AND ($6::text = '' OR strpos(lower(c.title), lower($6)) > 0)
-  AND ($7::timestamptz IS NULL OR
-       CASE WHEN $8::boolean THEN
-           (c.last_activity_at, c.conversation_id) < ($7, $9::uuid)
+    AND p.user_id = $2
+WHERE c.org_id = $3 AND c.source = 'web' AND c.deleted_at IS NULL
+  AND ($4::uuid IS NULL OR pr.project_id = $4)
+  AND coalesce(p.archived, false) = $5::boolean
+  AND ($6::boolean IS NULL OR coalesce(p.pinned, false) = $6)
+  AND ($7::uuid IS NULL OR c.incident_id = $7)
+  AND ($8::text = '' OR strpos(lower(c.title), lower($8)) > 0)
+  AND ($9::timestamptz IS NULL OR
+       CASE WHEN $10::boolean THEN
+           (c.last_activity_at, c.conversation_id) < ($9, $11::uuid)
        ELSE
-           (c.last_activity_at, c.conversation_id) > ($7, $9::uuid)
+           (c.last_activity_at, c.conversation_id) > ($9, $11::uuid)
        END)
-ORDER BY CASE WHEN $8 THEN c.last_activity_at END DESC,
-         CASE WHEN $8 THEN c.conversation_id END DESC,
+ORDER BY CASE WHEN $10 THEN c.last_activity_at END DESC,
+         CASE WHEN $10 THEN c.conversation_id END DESC,
          c.last_activity_at, c.conversation_id
-LIMIT $10
+LIMIT $12
 `
 
 type ListConversationsParams struct {
+	Admin      bool
 	UserID     uuid.UUID
 	OrgID      uuid.UUID
+	ProjectID  pgtype.UUID
 	Archived   bool
 	Pinned     pgtype.Bool
 	IncidentID pgtype.UUID
@@ -548,12 +586,15 @@ type ListConversationsRow struct {
 	LastActivityAt time.Time
 	Pinned         bool
 	Archived       bool
+	ProjectID      pgtype.UUID
 }
 
 func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsParams) ([]ListConversationsRow, error) {
 	rows, err := q.db.Query(ctx, listConversations,
+		arg.Admin,
 		arg.UserID,
 		arg.OrgID,
+		arg.ProjectID,
 		arg.Archived,
 		arg.Pinned,
 		arg.IncidentID,
@@ -580,6 +621,7 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 			&i.LastActivityAt,
 			&i.Pinned,
 			&i.Archived,
+			&i.ProjectID,
 		); err != nil {
 			return nil, err
 		}
@@ -842,6 +884,24 @@ func (q *Queries) LockConversation(ctx context.Context, arg LockConversationPara
 	return column_1, err
 }
 
+const lockConversationProject = `-- name: LockConversationProject :one
+SELECT project_id FROM conversation
+WHERE org_id = $1 AND conversation_id = $2
+  AND source = 'web' AND deleted_at IS NULL FOR NO KEY UPDATE
+`
+
+type LockConversationProjectParams struct {
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+func (q *Queries) LockConversationProject(ctx context.Context, arg LockConversationProjectParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockConversationProject, arg.OrgID, arg.ConversationID)
+	var project_id pgtype.UUID
+	err := row.Scan(&project_id)
+	return project_id, err
+}
+
 const lockWebChatAdmission = `-- name: LockWebChatAdmission :one
 SELECT now()::timestamptz AS admitted_at
 FROM conversation
@@ -910,10 +970,10 @@ func (q *Queries) MarkChatSteeringApplied(ctx context.Context, arg MarkChatSteer
 
 const openConversation = `-- name: OpenConversation :one
 INSERT INTO conversation (
-    conversation_id, org_id, incident_id, source, title, created_by, custom_title
+    conversation_id, org_id, incident_id, source, title, created_by, custom_title, project_id
 ) VALUES (
     $1, $2, $3,
-    $4, $5, $6, $5 <> ''
+    $4, $5, $6, $5 <> '', $7
 )
 RETURNING conversation_id, incident_id, source, title, created_by, created_at, last_activity_at
 `
@@ -925,6 +985,7 @@ type OpenConversationParams struct {
 	Source         string
 	Title          string
 	CreatedBy      string
+	ProjectID      pgtype.UUID
 }
 
 type OpenConversationRow struct {
@@ -945,6 +1006,7 @@ func (q *Queries) OpenConversation(ctx context.Context, arg OpenConversationPara
 		arg.Source,
 		arg.Title,
 		arg.CreatedBy,
+		arg.ProjectID,
 	)
 	var i OpenConversationRow
 	err := row.Scan(
@@ -1046,7 +1108,7 @@ func (q *Queries) SetAutomaticChatTitle(ctx context.Context, arg SetAutomaticCha
 
 const softDeleteConversation = `-- name: SoftDeleteConversation :exec
 UPDATE conversation
-SET deleted_at = now(), title = '', created_by = ''
+SET deleted_at = now(), title = '', created_by = '', project_id = NULL
 WHERE org_id = $1 AND conversation_id = $2
 `
 

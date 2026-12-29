@@ -35,6 +35,12 @@ const (
 	ActionInvestigationOpened    Action = "investigation.opened"
 	ActionInvestigationCancelled Action = "investigation.cancelled"
 
+	ActionProjectCreated         Action = "project.created"
+	ActionProjectUpdated         Action = "project.updated"
+	ActionProjectDeleted         Action = "project.deleted"
+	ActionProjectMemberAdded     Action = "project.member-added"
+	ActionProjectMemberRemoved   Action = "project.member-removed"
+	ActionConversationMoved      Action = "conversation.moved"
 	ActionConversationOpened     Action = "conversation.opened"
 	ActionConversationMessage    Action = "conversation.message-sent"
 	ActionConversationRenamed    Action = "conversation.renamed"

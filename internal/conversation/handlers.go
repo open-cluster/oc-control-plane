@@ -19,6 +19,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/correlation"
 	"github.com/open-cluster/oc-control-plane/internal/execution"
+	"github.com/open-cluster/oc-control-plane/internal/project"
 	observability "github.com/open-cluster/oc-control-plane/internal/telemetry"
 )
 
@@ -63,7 +64,7 @@ func (h Handlers) Routes() []authz.Route {
 			Method:     http.MethodPatch,
 			Pattern:    base + "/{conversation}",
 			Permission: authz.ConversationWrite,
-			Handler:    http.HandlerFunc(h.rename),
+			Handler:    http.HandlerFunc(h.update),
 		},
 		{
 			Method:     http.MethodDelete,
@@ -123,8 +124,9 @@ func (h Handlers) Routes() []authz.Route {
 }
 
 type openRequest struct {
-	IncidentID string `json:"incidentId"`
-	Title      string `json:"title"`
+	ProjectID  uuid.UUID `json:"projectId"`
+	IncidentID string    `json:"incidentId"`
+	Title      string    `json:"title"`
 }
 
 func (h Handlers) open(writer http.ResponseWriter, request *http.Request) {
@@ -157,6 +159,7 @@ func (h Handlers) open(writer http.ResponseWriter, request *http.Request) {
 	openedConversation, err := h.Store.OpenConversation(ctx, principal, organization, NewConversation{
 		IncidentID: incidentID,
 		Source:     SourceWeb,
+		ProjectID:  asked.ProjectID,
 		Title:      title,
 		CreatedBy:  principal.UserID().String(),
 	})
@@ -239,7 +242,7 @@ var listSpec = listing.Spec{
 	Searchable:  true,
 	Sortable:    []string{"lastActivityAt"},
 	DefaultSort: listing.Sort{Field: "lastActivityAt", Descending: true},
-	Filters:     []string{"incidentId", "pinned", "archived"},
+	Filters:     []string{"incidentId", "projectId", "pinned", "archived"},
 }
 
 func (h Handlers) list(writer http.ResponseWriter, request *http.Request) {
@@ -279,6 +282,14 @@ func (h Handlers) list(writer http.ResponseWriter, request *http.Request) {
 		} else {
 			page.Archived = enabled
 		}
+	}
+	if value := parsed.Filter("projectId"); value != "" {
+		id, err := uuid.Parse(value)
+		if err != nil || id == uuid.Nil {
+			writeJSON(writer, http.StatusBadRequest, errorView{Error: "invalid projectId"})
+			return
+		}
+		page.ProjectID = id
 	}
 	if incident := parsed.Filter("incidentId"); incident != "" {
 		id, parseErr := uuid.Parse(incident)
@@ -390,6 +401,8 @@ func (h Handlers) fail(writer http.ResponseWriter, request *http.Request, err er
 		writeJSON(writer, http.StatusBadRequest, errorView{Error: err.Error()})
 	case errors.Is(err, authz.ErrNotAMember):
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "organization not found"})
+	case errors.Is(err, project.ErrUnknown):
+		writeJSON(writer, http.StatusNotFound, errorView{Error: "project not found"})
 	case errors.Is(err, ErrUnknown):
 		writeJSON(writer, http.StatusNotFound, errorView{Error: "conversation not found"})
 	case errors.Is(err, ErrIncidentUnknown):
