@@ -40,6 +40,7 @@ func (h Handlers) Routes() []authz.Route {
 	const base = "/api/v1/conversations"
 	const execution = base + "/{conversation}/executions/{execution}"
 	return []authz.Route{
+		{Method: http.MethodPatch, Pattern: base + "/{conversation}/preferences", Permission: authz.ConversationRead, Handler: http.HandlerFunc(h.preferences)},
 		{
 			Method:     http.MethodGet,
 			Pattern:    base,
@@ -238,7 +239,7 @@ var listSpec = listing.Spec{
 	Searchable:  true,
 	Sortable:    []string{"lastActivityAt"},
 	DefaultSort: listing.Sort{Field: "lastActivityAt", Descending: true},
-	Filters:     []string{"incidentId"},
+	Filters:     []string{"incidentId", "pinned", "archived"},
 }
 
 func (h Handlers) list(writer http.ResponseWriter, request *http.Request) {
@@ -262,6 +263,22 @@ func (h Handlers) list(writer http.ResponseWriter, request *http.Request) {
 		Search:     parsed.Search,
 		Sort:       parsed.Sort.Field,
 		Descending: parsed.Sort.Descending,
+	}
+	for _, key := range []string{"pinned", "archived"} {
+		value := parsed.Filter(key)
+		if value == "" {
+			continue
+		}
+		if value != "true" && value != "false" {
+			writeJSON(writer, http.StatusBadRequest, errorView{Error: key + " must be true or false"})
+			return
+		}
+		enabled := value == "true"
+		if key == "pinned" {
+			page.Pinned = &enabled
+		} else {
+			page.Archived = enabled
+		}
 	}
 	if incident := parsed.Filter("incidentId"); incident != "" {
 		id, parseErr := uuid.Parse(incident)
@@ -288,14 +305,14 @@ func (h Handlers) list(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (h Handlers) read(writer http.ResponseWriter, request *http.Request) {
-	_, organization, id, ok := h.addressed(writer, request)
+	principal, organization, id, ok := h.addressed(writer, request)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
 
-	found, err := h.Store.WebConversation(ctx, organization, id)
+	found, err := h.Store.ConversationDetail(ctx, principal, organization, id)
 	if err != nil {
 		h.fail(writer, request, err)
 		return

@@ -208,6 +208,51 @@ func (q *Queries) ConversationAgentInput(ctx context.Context, arg ConversationAg
 	return i, err
 }
 
+const conversationDetail = `-- name: ConversationDetail :one
+SELECT c.conversation_id, c.incident_id, c.source, c.title, c.created_by, c.created_at, c.last_activity_at,
+       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived
+FROM conversation c
+LEFT JOIN conversation_preference p ON p.org_id = c.org_id AND p.conversation_id = c.conversation_id
+    AND p.user_id = $1
+WHERE c.org_id = $2 AND c.source = 'web' AND c.deleted_at IS NULL
+  AND c.conversation_id = $3
+`
+
+type ConversationDetailParams struct {
+	UserID         uuid.UUID
+	OrgID          uuid.UUID
+	ConversationID uuid.UUID
+}
+
+type ConversationDetailRow struct {
+	ConversationID uuid.UUID
+	IncidentID     pgtype.UUID
+	Source         string
+	Title          string
+	CreatedBy      string
+	CreatedAt      time.Time
+	LastActivityAt time.Time
+	Pinned         bool
+	Archived       bool
+}
+
+func (q *Queries) ConversationDetail(ctx context.Context, arg ConversationDetailParams) (ConversationDetailRow, error) {
+	row := q.db.QueryRow(ctx, conversationDetail, arg.UserID, arg.OrgID, arg.ConversationID)
+	var i ConversationDetailRow
+	err := row.Scan(
+		&i.ConversationID,
+		&i.IncidentID,
+		&i.Source,
+		&i.Title,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.LastActivityAt,
+		&i.Pinned,
+		&i.Archived,
+	)
+	return i, err
+}
+
 const conversationOrigin = `-- name: ConversationOrigin :one
 SELECT c.source, i.integration_id,
 coalesce(s.channel_id, '')::text AS channel, coalesce(s.thread_ts, '')::text AS thread
@@ -446,6 +491,95 @@ func (q *Queries) InterruptedConversationInputs(ctx context.Context, arg Interru
 			&i.ProviderMessageID,
 			&i.UnappliedSteering,
 			&i.AuthorRole,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listConversations = `-- name: ListConversations :many
+SELECT c.conversation_id, c.incident_id, c.source, c.title, c.created_by, c.created_at, c.last_activity_at,
+       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived
+FROM conversation c
+LEFT JOIN conversation_preference p ON p.org_id = c.org_id AND p.conversation_id = c.conversation_id
+    AND p.user_id = $1
+WHERE c.org_id = $2 AND c.source = 'web' AND c.deleted_at IS NULL
+  AND coalesce(p.archived, false) = $3::boolean
+  AND ($4::boolean IS NULL OR coalesce(p.pinned, false) = $4)
+  AND ($5::uuid IS NULL OR c.incident_id = $5)
+  AND ($6::text = '' OR strpos(lower(c.title), lower($6)) > 0)
+  AND ($7::timestamptz IS NULL OR
+       CASE WHEN $8::boolean THEN
+           (c.last_activity_at, c.conversation_id) < ($7, $9::uuid)
+       ELSE
+           (c.last_activity_at, c.conversation_id) > ($7, $9::uuid)
+       END)
+ORDER BY CASE WHEN $8 THEN c.last_activity_at END DESC,
+         CASE WHEN $8 THEN c.conversation_id END DESC,
+         c.last_activity_at, c.conversation_id
+LIMIT $10
+`
+
+type ListConversationsParams struct {
+	UserID     uuid.UUID
+	OrgID      uuid.UUID
+	Archived   bool
+	Pinned     pgtype.Bool
+	IncidentID pgtype.UUID
+	Search     string
+	AfterTime  pgtype.Timestamptz
+	Descending bool
+	AfterID    pgtype.UUID
+	PageSize   int32
+}
+
+type ListConversationsRow struct {
+	ConversationID uuid.UUID
+	IncidentID     pgtype.UUID
+	Source         string
+	Title          string
+	CreatedBy      string
+	CreatedAt      time.Time
+	LastActivityAt time.Time
+	Pinned         bool
+	Archived       bool
+}
+
+func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsParams) ([]ListConversationsRow, error) {
+	rows, err := q.db.Query(ctx, listConversations,
+		arg.UserID,
+		arg.OrgID,
+		arg.Archived,
+		arg.Pinned,
+		arg.IncidentID,
+		arg.Search,
+		arg.AfterTime,
+		arg.Descending,
+		arg.AfterID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConversationsRow
+	for rows.Next() {
+		var i ListConversationsRow
+		if err := rows.Scan(
+			&i.ConversationID,
+			&i.IncidentID,
+			&i.Source,
+			&i.Title,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.LastActivityAt,
+			&i.Pinned,
+			&i.Archived,
 		); err != nil {
 			return nil, err
 		}

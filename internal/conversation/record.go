@@ -68,13 +68,14 @@ var (
 )
 
 type Conversation struct {
-	ID             uuid.UUID
-	IncidentID     uuid.UUID
-	Source         Source
-	Title          string
-	CreatedBy      string
-	CreatedAt      time.Time
-	LastActivityAt time.Time
+	Pinned, Archived bool
+	ID               uuid.UUID
+	IncidentID       uuid.UUID
+	Source           Source
+	Title            string
+	CreatedBy        string
+	CreatedAt        time.Time
+	LastActivityAt   time.Time
 }
 
 type Message struct {
@@ -127,6 +128,8 @@ func TruncateText(text string, limit int) string {
 }
 
 type Page struct {
+	Pinned     *bool
+	Archived   bool
 	Limit      int
 	After      string
 	Sort       string
@@ -151,7 +154,8 @@ type Store interface {
 		wanted NewConversation) (Conversation, error)
 	QueryConversations(ctx context.Context, who authz.Principal,
 		org uuid.UUID, page Page) (List, error)
-	WebConversation(ctx context.Context, org, id uuid.UUID) (Conversation, error)
+	ConversationDetail(ctx context.Context, who authz.Principal, org, id uuid.UUID) (Conversation, error)
+	SetConversationPreferences(ctx context.Context, who authz.Principal, org, id uuid.UUID, changes Preferences) error
 	RenameConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID, title string) (Conversation, error)
 	DeleteConversation(ctx context.Context, who authz.Principal, org, id uuid.UUID) error
 	ConversationMessages(ctx context.Context, org, id uuid.UUID, limit int, cursor string) (MessagePage, error)

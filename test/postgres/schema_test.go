@@ -43,7 +43,7 @@ VALUES ($1,'Organization A')`, org); err != nil {
 	}
 }
 
-var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy", "0009_observation_size", "0010_chat_presentation"}
+var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy", "0009_observation_size", "0010_chat_presentation", "0011_conversation_preferences"}
 
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()
@@ -74,7 +74,7 @@ func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	wantTables := []string{
 		"agent_checkpoint", "agent_execution",
 		"alert_event", "app_user", "attachment", "audit_event", "change_event", "change_scope",
-		"conversation", "conversation_message", "incident", "integration",
+		"conversation", "conversation_message", "conversation_preference", "incident", "integration",
 		"integration_connect_flow", "integration_installation", "investigation",
 		"investigation_tool_run", "local_password", "oidc_sign_in_flow", "organization",
 		"organization_membership", "postmortem", "postmortem_generation", "relay_bootstrap_token", "relay_job", "relay_registration",

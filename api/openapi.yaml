@@ -788,6 +788,8 @@ paths:
         - { $ref: "#/components/parameters/ConversationSearch" }
         - { $ref: "#/components/parameters/ConversationSort" }
         - { $ref: "#/components/parameters/ConversationIncidentFilter" }
+        - { $ref: "#/components/parameters/Pinned" }
+        - { $ref: "#/components/parameters/Archived" }
       responses:
         "200": { $ref: "#/components/responses/ConversationList" }
         default: { $ref: "#/components/responses/ErrorResponse" }
@@ -839,6 +841,28 @@ paths:
       tags: [Conversations]
       responses:
         "204": { description: Conversation deleted. }
+        default: { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/conversations/{conversation}/preferences:
+    parameters: *conversation-path
+    patch:
+      <<: *privileged-write
+      operationId: updateConversationPreferences
+      summary: Pin or archive a Conversation
+      description: Update your own view. Omitted preferences keep their values. Viewers can use this endpoint.
+      tags: [Conversations]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                pinned: { type: boolean }
+                archived: { type: boolean }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
         default: { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/conversations/{conversation}/messages:
     parameters: *conversation-path
@@ -1333,6 +1357,16 @@ components:
       in: query
       required: false
       schema: { $ref: "#/components/schemas/UUID" }
+    Pinned:
+      name: pinned
+      in: query
+      description: Show only pinned or unpinned Conversations for the current user.
+      schema: { type: boolean }
+    Archived:
+      name: archived
+      in: query
+      description: Show the current user's archive instead of active Conversations.
+      schema: { type: boolean, default: false }
     ConversationIncidentFilter:
       name: incidentId
       in: query
@@ -2233,8 +2267,10 @@ components:
     Conversation:
       type: object
       additionalProperties: false
-      required: [id, title, source, createdAt, lastActivityAt]
+      required: [id, title, source, createdAt, lastActivityAt, pinned, archived]
       properties:
+        pinned: { type: boolean }
+        archived: { type: boolean }
         id: { $ref: "#/components/schemas/UUID" }
         title: { type: string, maxLength: 512 }
         source: { type: string, enum: [web, slack] }
