@@ -12,9 +12,38 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
 	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
+	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
 const turnWindowLead = time.Hour
+
+func TestProjectMembershipLockAllowsConversationRename(t *testing.T) {
+	database, org, _ := twoOrganizationsInOneDatabase(t)
+	principal := executionOwner(t, database, org)
+	chat := openConversation(t, database, org, "")
+	ctx := t.Context()
+
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	if _, err := dbgen.New(tx).LockOrganizationForMembershipChange(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+
+	// A conversation mutation must be able to write its audit event while Project access is locked.
+	renameCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := database.UpdateConversation(renameCtx, principal, org, chat.ID, conversation.Changes{Title: "Checkout review"}); err != nil {
+		t.Fatalf("rename while membership is locked: %v", err)
+	}
+}
 
 func TestChatTitlesRequireTheAuthorsCurrentPermission(t *testing.T) {
 	for _, scenario := range []struct {
