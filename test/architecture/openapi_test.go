@@ -298,7 +298,7 @@ func TestOpenAPIListOperationsDeclareTheirQueryCapabilities(t *testing.T) {
 		"listIncidents":           append(slices.Clone(paged), "IncidentSearch", "IncidentSort", "IncidentIntegrationFilter", "IncidentStatusFilter"),
 		"listIncidentAlertEvents": paged,
 		"listInvestigations":      append(slices.Clone(paged), "InvestigationIncidentFilter"),
-		"listConversations":       append(slices.Clone(paged), "ConversationSearch", "ConversationSort", "ConversationIncidentFilter"),
+		"listConversations":       append(slices.Clone(paged), "ConversationSearch", "ConversationSort", "ConversationIncidentFilter", "Pinned", "Archived"),
 	}
 
 	for pathName, path := range document.Paths {

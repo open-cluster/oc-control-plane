@@ -187,12 +187,13 @@ func TestTheConversationListingNarrowsServerSide(t *testing.T) {
 	t.Parallel()
 
 	database, organization := migratedDatabase(t)
+	viewer := ownerOf(t, organization)
 	checkout := openConversation(t, database, organization, "checkout is slow")
 	openConversation(t, database, organization, "payments are failing")
 	openConversation(t, database, organization, "checkout returns 500")
 
 	listed, err := database.QueryConversations(context.Background(),
-		ownerOf(t, organization), organization, conversation.Page{Search: "CHECKOUT"})
+		viewer, organization, conversation.Page{Search: "CHECKOUT"})
 	if err != nil {
 		t.Fatalf("searching: %v", err)
 	}
@@ -202,7 +203,7 @@ func TestTheConversationListingNarrowsServerSide(t *testing.T) {
 	}
 
 	listed, err = database.QueryConversations(context.Background(),
-		ownerOf(t, organization), organization,
+		viewer, organization,
 		conversation.Page{Search: "checkout", Limit: 1})
 	if err != nil {
 		t.Fatalf("searching one page: %v", err)
@@ -212,8 +213,12 @@ func TestTheConversationListingNarrowsServerSide(t *testing.T) {
 			listed.Next)
 	}
 	first := listed.Conversations[0].ID
+	if _, err := database.QueryConversations(t.Context(), ownerOf(t, organization), organization,
+		conversation.Page{Search: "checkout", After: listed.Next}); !errors.Is(err, conversation.ErrBadCursor) {
+		t.Fatalf("cursor from another member = %v", err)
+	}
 	listed, err = database.QueryConversations(context.Background(),
-		ownerOf(t, organization), organization,
+		viewer, organization,
 		conversation.Page{Search: "checkout", Limit: 1, After: listed.Next})
 	if err != nil {
 		t.Fatalf("resuming: %v", err)
@@ -231,10 +236,11 @@ func TestConversationListingAppliesAscendingSortAcrossPages(t *testing.T) {
 	t.Parallel()
 
 	database, organization := migratedDatabase(t)
+	viewer := ownerOf(t, organization)
 	first := openConversation(t, database, organization, "first")
 	second := openConversation(t, database, organization, "second")
 
-	page, err := database.QueryConversations(context.Background(), ownerOf(t, organization),
+	page, err := database.QueryConversations(context.Background(), viewer,
 		organization, conversation.Page{Limit: 1, Sort: "lastActivityAt"})
 	if err != nil {
 		t.Fatal(err)
@@ -242,13 +248,13 @@ func TestConversationListingAppliesAscendingSortAcrossPages(t *testing.T) {
 	if len(page.Conversations) != 1 || page.Conversations[0].ID != first.ID || page.Next == "" {
 		t.Fatalf("first page = %+v", page)
 	}
-	if _, err = database.QueryConversations(context.Background(), ownerOf(t, organization),
+	if _, err = database.QueryConversations(context.Background(), viewer,
 		organization, conversation.Page{
 			Limit: 1, Sort: "lastActivityAt", Descending: true, After: page.Next,
 		}); !errors.Is(err, conversation.ErrBadCursor) {
 		t.Fatalf("cursor reused with another order = %v, want ErrBadCursor", err)
 	}
-	page, err = database.QueryConversations(context.Background(), ownerOf(t, organization),
+	page, err = database.QueryConversations(context.Background(), viewer,
 		organization, conversation.Page{Limit: 1, Sort: "lastActivityAt", After: page.Next})
 	if err != nil {
 		t.Fatal(err)

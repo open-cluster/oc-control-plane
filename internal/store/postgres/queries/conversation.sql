@@ -286,3 +286,34 @@ WHERE m.org_id = sqlc.arg(org_id) AND m.conversation_id = sqlc.arg(conversation_
   ))
 ORDER BY m.sequence
 LIMIT sqlc.arg(row_limit)::integer;
+
+-- name: ConversationDetail :one
+SELECT c.conversation_id, c.incident_id, c.source, c.title, c.created_by, c.created_at, c.last_activity_at,
+       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived
+FROM conversation c
+LEFT JOIN conversation_preference p ON p.org_id = c.org_id AND p.conversation_id = c.conversation_id
+    AND p.user_id = sqlc.arg(user_id)
+WHERE c.org_id = sqlc.arg(org_id) AND c.source = 'web' AND c.deleted_at IS NULL
+  AND c.conversation_id = sqlc.arg(conversation_id);
+
+-- name: ListConversations :many
+SELECT c.conversation_id, c.incident_id, c.source, c.title, c.created_by, c.created_at, c.last_activity_at,
+       coalesce(p.pinned, false)::boolean AS pinned, coalesce(p.archived, false)::boolean AS archived
+FROM conversation c
+LEFT JOIN conversation_preference p ON p.org_id = c.org_id AND p.conversation_id = c.conversation_id
+    AND p.user_id = sqlc.arg(user_id)
+WHERE c.org_id = sqlc.arg(org_id) AND c.source = 'web' AND c.deleted_at IS NULL
+  AND coalesce(p.archived, false) = sqlc.arg(archived)::boolean
+  AND (sqlc.narg(pinned)::boolean IS NULL OR coalesce(p.pinned, false) = sqlc.narg(pinned))
+  AND (sqlc.narg(incident_id)::uuid IS NULL OR c.incident_id = sqlc.narg(incident_id))
+  AND (sqlc.arg(search)::text = '' OR strpos(lower(c.title), lower(sqlc.arg(search))) > 0)
+  AND (sqlc.narg(after_time)::timestamptz IS NULL OR
+       CASE WHEN sqlc.arg(descending)::boolean THEN
+           (c.last_activity_at, c.conversation_id) < (sqlc.narg(after_time), sqlc.narg(after_id)::uuid)
+       ELSE
+           (c.last_activity_at, c.conversation_id) > (sqlc.narg(after_time), sqlc.narg(after_id)::uuid)
+       END)
+ORDER BY CASE WHEN sqlc.arg(descending) THEN c.last_activity_at END DESC,
+         CASE WHEN sqlc.arg(descending) THEN c.conversation_id END DESC,
+         c.last_activity_at, c.conversation_id
+LIMIT sqlc.arg(page_size);

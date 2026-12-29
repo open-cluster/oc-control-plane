@@ -16,6 +16,8 @@ type errorView struct {
 }
 
 type conversationView struct {
+	Pinned         bool   `json:"pinned"`
+	Archived       bool   `json:"archived"`
 	ID             string `json:"id"`
 	Title          string `json:"title"`
 	Source         string `json:"source"`
@@ -53,6 +55,8 @@ type messageAcceptedView struct {
 
 func conversationViewOf(conversation Conversation) conversationView {
 	view := conversationView{
+		Pinned:         conversation.Pinned,
+		Archived:       conversation.Archived,
 		ID:             conversation.ID.String(),
 		Title:          conversation.Title,
 		Source:         conversation.Source.String(),

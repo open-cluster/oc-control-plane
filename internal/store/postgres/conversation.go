@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -79,6 +80,38 @@ func conversationFromRow(row dbgen.WebConversationRow) conversation.Conversation
 	}
 }
 
+func (p *Database) ConversationDetail(ctx context.Context, who authz.Principal, org, id uuid.UUID) (conversation.Conversation, error) {
+	if who.Organization() != org || !who.HavePermission(authz.ConversationRead) {
+		return conversation.Conversation{}, ErrNotAMember
+	}
+	found, err := p.queries.ConversationDetail(ctx, dbgen.ConversationDetailParams{
+		OrgID:          org,
+		UserID:         who.UserID(),
+		ConversationID: id,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return conversation.Conversation{}, conversation.ErrUnknown
+	}
+	if err != nil {
+		return conversation.Conversation{}, err
+	}
+	return conversationDetail(found), nil
+}
+
+func conversationDetail(row dbgen.ConversationDetailRow) conversation.Conversation {
+	return conversation.Conversation{
+		ID:             row.ConversationID,
+		IncidentID:     row.IncidentID.Bytes,
+		Source:         conversation.Source(row.Source),
+		Title:          row.Title,
+		CreatedBy:      row.CreatedBy,
+		CreatedAt:      row.CreatedAt,
+		LastActivityAt: row.LastActivityAt,
+		Pinned:         row.Pinned,
+		Archived:       row.Archived,
+	}
+}
+
 func (p *Database) QueryConversations(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	page conversation.Page,
@@ -98,66 +131,40 @@ func (p *Database) QueryConversations(
 	if sortField != "lastActivityAt" {
 		return conversation.List{}, fmt.Errorf("conversation listing cannot order by %q", sortField)
 	}
-	scope := sortScope(sortField, descending)
+	filters := fmt.Sprintf("%s/%s/%s/%s/%v/%t/%s", organization, principal.UserID(), sortScope(sortField, descending), page.Incident, optionalBool(page.Pinned), page.Archived, page.Search)
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(filters)))
 	limit := pageLimit(page.Limit)
 	cursorAt, cursorID, err := decodeTimeSortCursor(page.After, scope)
 	if err != nil {
 		return conversation.List{}, conversation.ErrBadCursor
 	}
 
-	arguments := []any{organization, limit + 1}
-	narrowing := ""
+	params := dbgen.ListConversationsParams{
+		UserID:     principal.UserID(),
+		OrgID:      organization,
+		Archived:   page.Archived,
+		Pinned:     optionalBool(page.Pinned),
+		Search:     page.Search,
+		IncidentID: pgtype.UUID{Bytes: page.Incident, Valid: page.Incident != uuid.Nil},
+		Descending: descending,
+		PageSize:   int32(limit + 1),
+	}
 	if cursorID != nil {
-		arguments = append(arguments, *cursorAt, *cursorID)
-		comparison := ">"
-		if descending {
-			comparison = "<"
-		}
-		narrowing = fmt.Sprintf(
-			" AND (last_activity_at, conversation_id) %s ($%d, $%d)",
-			comparison, len(arguments)-1, len(arguments))
+		params.AfterTime = pgtype.Timestamptz{Time: *cursorAt, Valid: true}
+		params.AfterID = pgtype.UUID{Bytes: *cursorID, Valid: true}
 	}
-	if page.Search != "" {
-		arguments = append(arguments, "%"+page.Search+"%")
-		narrowing += fmt.Sprintf(" AND title ILIKE $%d", len(arguments))
-	}
-	if page.Incident != uuid.Nil {
-		arguments = append(arguments, page.Incident)
-		narrowing += fmt.Sprintf(" AND incident_id = $%d", len(arguments))
-	}
-	direction := "ASC"
-	if descending {
-		direction = "DESC"
-	}
-	rows, err := p.pool.Query(ctx, fmt.Sprintf(`
-		SELECT conversation_id, incident_id, source, title,
-		       created_by, created_at, last_activity_at
-		  FROM conversation
-		 WHERE org_id = $1 AND source = 'web' AND deleted_at IS NULL`+narrowing+`
-		 ORDER BY last_activity_at %s, conversation_id %s
-		 LIMIT $2`, direction, direction), arguments...)
+	rows, err := p.queries.ListConversations(ctx, params)
 	if err != nil {
 		return conversation.List{}, fmt.Errorf("listing conversations: %w", err)
 	}
-	defer rows.Close()
-
-	list := conversation.List{
-		Conversations: make([]conversation.Conversation, 0, limit),
+	list := conversation.List{Conversations: make([]conversation.Conversation, 0, len(rows))}
+	if len(rows) > limit {
+		last := rows[limit-1]
+		list.Next = encodeTimeSortCursor(scope, last.LastActivityAt, last.ConversationID)
+		rows = rows[:limit]
 	}
-	for rows.Next() {
-		found, scanErr := scanConversation(rows)
-		if scanErr != nil {
-			return conversation.List{}, scanErr
-		}
-		if len(list.Conversations) == limit {
-			last := list.Conversations[limit-1]
-			list.Next = encodeTimeSortCursor(scope, last.LastActivityAt, last.ID)
-			break
-		}
-		list.Conversations = append(list.Conversations, found)
-	}
-	if err := rows.Err(); err != nil {
-		return conversation.List{}, fmt.Errorf("listing conversations: %w", err)
+	for _, row := range rows {
+		list.Conversations = append(list.Conversations, conversationDetail(dbgen.ConversationDetailRow(row)))
 	}
 	return list, nil
 }
@@ -209,6 +216,9 @@ func (p *Database) DeleteConversation(ctx context.Context, principal authz.Princ
 			return err
 		}
 		if err := queries.ExpireConversationAttachments(ctx, dbgen.ExpireConversationAttachmentsParams{OrgID: org, Chat: id}); err != nil {
+			return err
+		}
+		if err := queries.DeleteConversationPreferences(ctx, dbgen.DeleteConversationPreferencesParams{OrgID: org, ConversationID: id}); err != nil {
 			return err
 		}
 		if err := queries.SoftDeleteConversation(ctx, dbgen.SoftDeleteConversationParams{
@@ -401,15 +411,6 @@ func (p *Database) lockConversation(
 		return fmt.Errorf("locking a conversation: %w", err)
 	}
 	return nil
-}
-
-func scanConversation(row pgx.Row) (conversation.Conversation, error) {
-	var found dbgen.WebConversationRow
-	if err := row.Scan(&found.ConversationID, &found.IncidentID, &found.Source, &found.Title,
-		&found.CreatedBy, &found.CreatedAt, &found.LastActivityAt); err != nil {
-		return conversation.Conversation{}, err
-	}
-	return conversationFromRow(found), nil
 }
 
 const maxQueuedMessages = 100
