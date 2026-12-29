@@ -36,7 +36,7 @@ func (p *Database) OpenConversation(
 			if wanted.Source != conversation.SourceWeb {
 				return conversation.ErrUnknown
 			}
-			if err := lockProjectWriter(ctx, queries, principal, organization); err != nil {
+			if err := lockProjectMember(ctx, queries, principal, organization, authz.ConversationWrite); err != nil {
 				return err
 			}
 			if _, err := readProject(ctx, queries, principal, organization, wanted.ProjectID); err != nil {
@@ -292,7 +292,7 @@ func (p *Database) UpdateConversation(ctx context.Context, who authz.Principal, 
 }
 
 func assignProject(ctx context.Context, queries *dbgen.Queries, who authz.Principal, id, destination uuid.UUID) error {
-	if err := lockProjectWriter(ctx, queries, who, who.Organization()); err != nil {
+	if err := lockProjectMember(ctx, queries, who, who.Organization(), authz.ConversationWrite); err != nil {
 		return err
 	}
 	org := who.Organization()

@@ -100,7 +100,7 @@ Chat attachments use PostgreSQL by default. For S3-compatible storage and Compos
 
 After the investigative reply completes, AgentScope makes a separate structured report request.
 OpenCluster validates the Conclusion and commits it with the Investigation execution outcome.
-Web Chat supports title search, personal pins, an archive and shared Projects. [Organize Conversations](docs/concepts/investigations-and-conversations.mdx).
+Web Chat supports title search, an archive, shared Projects and personal pins for Conversations and Projects. [Organize Conversations](docs/concepts/investigations-and-conversations.mdx).
 
 Chat commits the assistant Message and Conversation checkpoint together.
 The web app requests OpenUI by default. Slack and API clients that omit the presentation header

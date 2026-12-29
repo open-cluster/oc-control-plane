@@ -1191,7 +1191,7 @@ paths:
       x-opencluster-idempotency: not-applicable
       responses:
         '200':
-          description: List accessible Projects.
+          description: Accessible Projects with your pin status.
           content:
             application/json:
               schema:
@@ -1200,11 +1200,13 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listProjects
       summary: List accessible Projects
+      description: Returns your Projects newest first. Use pinned to filter by your own pins. Keep the same filter when following a cursor.
       tags:
         - Projects
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Pinned'
     post:
       security:
         - SessionCookie: []
@@ -1288,6 +1290,37 @@ paths:
       summary: Delete a Project and keep its Chats
       tags:
         - Projects
+  /api/v1/projects/{project}/preferences:
+    parameters:
+      - $ref: '#/components/parameters/ProjectID'
+    patch:
+      security:
+        - SessionCookie: []
+      x-opencluster-access: privileged
+      x-opencluster-cookie-csrf: required-for-unsafe-cookie-request
+      x-opencluster-idempotency: not-supported
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+      operationId: updateProjectPreferences
+      summary: Pin or unpin a Project
+      description: Anyone who can open the Project can pin it for themselves. Pinning does not change access or affect teammates.
+      tags:
+        - Projects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - pinned
+              properties:
+                pinned:
+                  type: boolean
   /api/v1/projects/{project}/members:
     parameters:
       - $ref: '#/components/parameters/ProjectID'
@@ -2335,7 +2368,7 @@ components:
     Pinned:
       name: pinned
       in: query
-      description: Show only pinned or unpinned Conversations for the current user.
+      description: Set to true for your pins or false for unpinned items. Omit to include both.
       schema:
         type: boolean
     Archived:
@@ -4822,6 +4855,7 @@ components:
         - name
         - description
         - canManage
+        - pinned
       properties:
         id:
           $ref: '#/components/schemas/UUID'
@@ -4833,6 +4867,9 @@ components:
           maxLength: 512
         canManage:
           type: boolean
+        pinned:
+          type: boolean
+          description: Whether you pinned this Project.
     ProjectList:
       type: object
       required:

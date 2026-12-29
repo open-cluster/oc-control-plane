@@ -17,17 +17,21 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
 
-func (p *Database) Projects(ctx context.Context, who authz.Principal, org uuid.UUID, limit int, cursor string) ([]project.Project, string, error) {
+func (p *Database) Projects(ctx context.Context, who authz.Principal, org uuid.UUID, pinned *bool, limit int, cursor string) ([]project.Project, string, error) {
 	if who.Organization() != org || !who.HavePermission(authz.ConversationRead) {
 		return nil, "", ErrNotAMember
 	}
 	scope := "projects/" + org.String() + "/" + who.UserID().String()
+	if pinned != nil {
+		scope += fmt.Sprintf("/pinned=%t", *pinned)
+	}
 	at, id, err := decodeCursor(cursor, scope)
 	if err != nil {
 		return nil, "", listing.ErrBadCursor
 	}
 	limit = pageLimit(limit)
 	params := dbgen.ListProjectsParams{
+		Pinned:   optionalBool(pinned),
 		OrgID:    org,
 		UserID:   who.UserID(),
 		Admin:    who.Role() == authz.Admin,
@@ -59,6 +63,7 @@ func projectFromRow(who authz.Principal, row dbgen.ReadProjectRow) project.Proje
 		ID:          row.ProjectID,
 		Name:        row.Name,
 		Description: row.Description,
+		Pinned:      row.Pinned,
 		CanManage:   who.HavePermission(authz.ConversationWrite) && (row.Owned || who.Role() == authz.Admin),
 	}
 }
@@ -87,8 +92,8 @@ func readProject(ctx context.Context, queries *dbgen.Queries, who authz.Principa
 }
 
 // Serialize Project access changes with Organization member removal and role changes.
-func lockProjectWriter(ctx context.Context, queries *dbgen.Queries, who authz.Principal, org uuid.UUID) error {
-	if who.Organization() != org || !who.HavePermission(authz.ConversationWrite) {
+func lockProjectMember(ctx context.Context, queries *dbgen.Queries, who authz.Principal, org uuid.UUID, permission authz.Permission) error {
+	if who.Organization() != org || !who.HavePermission(permission) {
 		return authz.ErrNotAMember
 	}
 	if _, err := queries.LockOrganizationForMembershipChange(ctx, org); err != nil {
@@ -101,10 +106,26 @@ func lockProjectWriter(ctx context.Context, queries *dbgen.Queries, who authz.Pr
 	return err
 }
 
+func (p *Database) SetProjectPinned(ctx context.Context, who authz.Principal, org, id uuid.UUID, isPinned bool) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		queries := p.queries.WithTx(tx)
+		if err := lockProjectMember(ctx, queries, who, org, authz.ConversationRead); err != nil {
+			return err
+		}
+		if _, err := readProject(ctx, queries, who, org, id); err != nil {
+			return err
+		}
+		if isPinned {
+			return queries.PinProject(ctx, dbgen.PinProjectParams{OrgID: org, UserID: who.UserID(), ProjectID: id})
+		}
+		return queries.UnpinProject(ctx, dbgen.UnpinProjectParams{OrgID: org, UserID: who.UserID(), ProjectID: id})
+	})
+}
+
 func (p *Database) changeProject(ctx context.Context, who authz.Principal, org uuid.UUID, id uuid.UUID, action audit.Action, change func(*dbgen.Queries) error) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		if err := lockProjectWriter(ctx, queries, who, org); err != nil {
+		if err := lockProjectMember(ctx, queries, who, org, authz.ConversationWrite); err != nil {
 			return err
 		}
 		if action != audit.ActionProjectCreated {

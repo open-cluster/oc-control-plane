@@ -72,20 +72,24 @@ func (q *Queries) DeleteProject(ctx context.Context, arg DeleteProjectParams) er
 
 const listProjects = `-- name: ListProjects :many
 SELECT p.project_id, p.name, p.description, p.created_at,
+       (pref.user_id IS NOT NULL)::boolean AS pinned,
        coalesce(p.owner_id = $1::uuid, false)::boolean AS owned
 FROM project p
+LEFT JOIN project_preference pref ON pref.org_id = p.org_id AND pref.project_id = p.project_id AND pref.user_id = $1
 LEFT JOIN project_member m ON m.org_id = p.org_id AND m.project_id = p.project_id AND m.user_id = $1
 WHERE p.org_id = $2
   AND ($3::boolean OR p.owner_id = $1 OR m.user_id IS NOT NULL)
-  AND ($4::timestamptz IS NULL OR (p.created_at, p.project_id) < ($4, $5::uuid))
+  AND ($4::boolean IS NULL OR (pref.user_id IS NOT NULL) = $4)
+  AND ($5::timestamptz IS NULL OR (p.created_at, p.project_id) < ($5, $6::uuid))
 ORDER BY p.created_at DESC, p.project_id DESC
-LIMIT $6
+LIMIT $7
 `
 
 type ListProjectsParams struct {
 	UserID    uuid.UUID
 	OrgID     uuid.UUID
 	Admin     bool
+	Pinned    pgtype.Bool
 	AfterTime pgtype.Timestamptz
 	AfterID   pgtype.UUID
 	PageSize  int32
@@ -96,6 +100,7 @@ type ListProjectsRow struct {
 	Name        string
 	Description string
 	CreatedAt   pgtype.Timestamptz
+	Pinned      bool
 	Owned       bool
 }
 
@@ -104,6 +109,7 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]L
 		arg.UserID,
 		arg.OrgID,
 		arg.Admin,
+		arg.Pinned,
 		arg.AfterTime,
 		arg.AfterID,
 		arg.PageSize,
@@ -120,6 +126,7 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]L
 			&i.Name,
 			&i.Description,
 			&i.CreatedAt,
+			&i.Pinned,
 			&i.Owned,
 		); err != nil {
 			return nil, err
@@ -130,6 +137,23 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]L
 		return nil, err
 	}
 	return items, nil
+}
+
+const pinProject = `-- name: PinProject :exec
+INSERT INTO project_preference (org_id, user_id, project_id)
+VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING
+`
+
+type PinProjectParams struct {
+	OrgID     uuid.UUID
+	UserID    uuid.UUID
+	ProjectID uuid.UUID
+}
+
+func (q *Queries) PinProject(ctx context.Context, arg PinProjectParams) error {
+	_, err := q.db.Exec(ctx, pinProject, arg.OrgID, arg.UserID, arg.ProjectID)
+	return err
 }
 
 const projectMembers = `-- name: ProjectMembers :many
@@ -201,8 +225,10 @@ func (q *Queries) ProjectMembers(ctx context.Context, arg ProjectMembersParams) 
 
 const readProject = `-- name: ReadProject :one
 SELECT p.project_id, p.name, p.description, p.created_at,
+       (pref.user_id IS NOT NULL)::boolean AS pinned,
        coalesce(p.owner_id = $1::uuid, false)::boolean AS owned
 FROM project p
+LEFT JOIN project_preference pref ON pref.org_id = p.org_id AND pref.project_id = p.project_id AND pref.user_id = $1
 LEFT JOIN project_member m ON m.org_id = p.org_id AND m.project_id = p.project_id AND m.user_id = $1
 WHERE p.org_id = $2 AND p.project_id = $3
   AND ($4::boolean OR p.owner_id = $1 OR m.user_id IS NOT NULL)
@@ -220,6 +246,7 @@ type ReadProjectRow struct {
 	Name        string
 	Description string
 	CreatedAt   pgtype.Timestamptz
+	Pinned      bool
 	Owned       bool
 }
 
@@ -236,6 +263,7 @@ func (q *Queries) ReadProject(ctx context.Context, arg ReadProjectParams) (ReadP
 		&i.Name,
 		&i.Description,
 		&i.CreatedAt,
+		&i.Pinned,
 		&i.Owned,
 	)
 	return i, err
@@ -254,6 +282,22 @@ type RemoveProjectMemberParams struct {
 
 func (q *Queries) RemoveProjectMember(ctx context.Context, arg RemoveProjectMemberParams) error {
 	_, err := q.db.Exec(ctx, removeProjectMember, arg.OrgID, arg.ProjectID, arg.UserID)
+	return err
+}
+
+const unpinProject = `-- name: UnpinProject :exec
+DELETE FROM project_preference
+WHERE org_id = $1 AND user_id = $2 AND project_id = $3
+`
+
+type UnpinProjectParams struct {
+	OrgID     uuid.UUID
+	UserID    uuid.UUID
+	ProjectID uuid.UUID
+}
+
+func (q *Queries) UnpinProject(ctx context.Context, arg UnpinProjectParams) error {
+	_, err := q.db.Exec(ctx, unpinProject, arg.OrgID, arg.UserID, arg.ProjectID)
 	return err
 }
 

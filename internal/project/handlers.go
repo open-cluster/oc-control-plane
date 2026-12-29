@@ -28,6 +28,7 @@ func (h Handlers) Routes() []authz.Route {
 		{Method: http.MethodGet, Pattern: item, Permission: authz.ConversationRead, Handler: http.HandlerFunc(h.detail)},
 		{Method: http.MethodPatch, Pattern: item, Permission: authz.ConversationWrite, Handler: http.HandlerFunc(h.detail)},
 		{Method: http.MethodDelete, Pattern: item, Permission: authz.ConversationWrite, Handler: http.HandlerFunc(h.detail)},
+		{Method: http.MethodPatch, Pattern: item + "/preferences", Permission: authz.ConversationRead, Handler: http.HandlerFunc(h.preferences)},
 		{Method: http.MethodGet, Pattern: item + "/members", Permission: authz.ConversationRead, Handler: http.HandlerFunc(h.members)},
 		{Method: http.MethodGet, Pattern: item + "/eligible-members", Permission: authz.ConversationWrite, Handler: http.HandlerFunc(h.members)},
 		{Method: http.MethodPut, Pattern: item + "/members/{user}", Permission: authz.ConversationWrite, Handler: http.HandlerFunc(h.member)},
@@ -36,15 +37,24 @@ func (h Handlers) Routes() []authz.Route {
 }
 
 func (h Handlers) list(w http.ResponseWriter, r *http.Request) {
-	page, err := listing.Parse(r.URL.Query(), listing.Spec{})
+	page, err := listing.Parse(r.URL.Query(), listing.Spec{Filters: []string{"pinned"}})
 	if err != nil {
 		badRequest(w, err.Error())
 		return
 	}
+	var pinned *bool
+	if value := page.Filter("pinned"); value != "" {
+		if value != "true" && value != "false" {
+			badRequest(w, "pinned must be true or false")
+			return
+		}
+		isPinned := value == "true"
+		pinned = &isPinned
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	who := authz.MustPrincipal(ctx)
-	items, next, err := h.Store.Projects(ctx, who, who.Organization(), page.Limit, page.Cursor)
+	items, next, err := h.Store.Projects(ctx, who, who.Organization(), pinned, page.Limit, page.Cursor)
 	if err != nil {
 		fail(w, err)
 		return
@@ -52,12 +62,45 @@ func (h Handlers) list(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, listing.NewPage(items, next, nil))
 }
 
-func decodeChanges(w http.ResponseWriter, r *http.Request) (Changes, bool) {
-	var in Changes
+func (h Handlers) preferences(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("project"))
+	if err != nil {
+		fail(w, ErrUnknown)
+		return
+	}
+	var in struct {
+		Pinned *bool `json:"pinned"`
+	}
+	if !decodeRequest(w, r, &in) {
+		return
+	}
+	if in.Pinned == nil {
+		badRequest(w, "provide pinned as true or false")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	who := authz.MustPrincipal(ctx)
+	if err := h.Store.SetProjectPinned(ctx, who, who.Organization(), id, *in.Pinned); err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func decodeRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || !errors.Is(dec.Decode(new(json.RawMessage)), io.EOF) {
+	if dec.Decode(dst) != nil || !errors.Is(dec.Decode(new(json.RawMessage)), io.EOF) {
 		badRequest(w, "invalid project request")
+		return false
+	}
+	return true
+}
+
+func decodeChanges(w http.ResponseWriter, r *http.Request) (Changes, bool) {
+	var in Changes
+	if !decodeRequest(w, r, &in) {
 		return in, false
 	}
 	if in.Name != nil {
