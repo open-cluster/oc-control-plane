@@ -61,6 +61,9 @@ func (m openUIReplyModel) Chat(ctx context.Context, messages []*message.Msg, opt
 	}
 	for _, msg := range messages {
 		if text := msg.GetTextContent(""); text != nil && strings.Contains(*text, "root = Answer(") {
+			if !strings.Contains(*text, "## Hoisting & Streaming") || strings.Contains(*text, "Never use references") {
+				return nil, errors.New("Chat instructions do not match the OpenUI streaming grammar")
+			}
 			if m.evidence {
 				return toolResponse("evidence", "slack_list_channels", `{"input":{}}`), nil
 			}
@@ -98,7 +101,8 @@ func TestOpenUIReplyNegotiatesLiveAndHistoricalReads(t *testing.T) {
 			var chat struct{ ID string }
 			decodeInto(t, body, &chat)
 			path := base + "/" + chat.ID + "/messages"
-			code, body := plane.call(t, http.MethodPost, path, map[string]string{"clientMessageId": uuid.NewString(), "text": "Summarize checkout"}, rich)
+			input := map[string]string{"clientMessageId": uuid.NewString(), "text": "Summarize checkout"}
+			code, body := plane.call(t, http.MethodPost, path, input, rich)
 			if code != http.StatusAccepted {
 				t.Fatal(body)
 			}
@@ -151,7 +155,6 @@ func TestOpenUIReplyNegotiatesLiveAndHistoricalReads(t *testing.T) {
 					if status, response := plane.call(t, http.MethodGet, evidencePath+accepted.ExecutionID, nil); status != http.StatusForbidden || strings.Contains(response, "C123") {
 						t.Fatalf("revoked evidence = %d: %s", status, response)
 					}
-
 				}
 				for _, endpoint := range []string{path, base + "/" + chat.ID + "/executions/" + accepted.ExecutionID, "events"} {
 					data := string(raw)
@@ -177,6 +180,17 @@ func TestOpenUIReplyNegotiatesLiveAndHistoricalReads(t *testing.T) {
 					case strings.Contains(data, "root = Answer") || !strings.Contains(data, "updated OpenCluster client"):
 						t.Fatalf("unexpected legacy reply on %s: %s", endpoint, data)
 					}
+				}
+			}
+			if tc.name == "plain" {
+				status, replay := plane.call(t, http.MethodPost, path, input, rich)
+				var repeated struct{ ExecutionID string }
+				decodeInto(t, replay, &repeated)
+				if status != http.StatusAccepted || repeated.ExecutionID != accepted.ExecutionID {
+					t.Fatalf("retry of original OpenUI request = %d: %s", status, replay)
+				}
+				if status, _ := plane.call(t, http.MethodPost, path, input); status != http.StatusConflict {
+					t.Fatalf("same message ID with changed format = %d", status)
 				}
 			}
 		})

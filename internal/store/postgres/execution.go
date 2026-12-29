@@ -31,7 +31,8 @@ var (
 )
 
 type AgentExecution struct {
-	ReplyFormat          string
+	RequestedReplyFormat string
+	ReplyContentFormat   string
 	ID                   uuid.UUID
 	ConversationID       uuid.UUID
 	InvestigationID      uuid.UUID
@@ -261,7 +262,8 @@ func queueAgentChat(ctx context.Context, queries *dbgen.Queries, org, conversati
 		OrgID:           org,
 		ConversationID:  conversationID,
 		ExecutionID:     uuid.New(),
-		MessageSequence: sequence, ReplyFormat: format,
+		MessageSequence: sequence,
+		ReplyFormat:     format,
 	})
 	if err != nil {
 		return AgentExecution{}, fmt.Errorf("creating Chat execution: %w", err)
@@ -373,7 +375,7 @@ func (p *Database) claimEligibleAgentExecution(
 		Status:               executionstate.Status(row.Status),
 		LeaseToken:           row.LeaseToken.Bytes,
 		queuedAt:             row.QueuedAt.Time,
-		ReplyFormat:          row.ReplyFormat,
+		RequestedReplyFormat: row.ReplyFormat,
 		AttachmentFailures:   row.AttachmentFailures,
 	}, row.LeaseExpiresAt, row.StartedAt, row.PendingInput)
 	if err != nil {
@@ -609,7 +611,7 @@ func (p *Database) insertAgentReply(ctx context.Context, tx pgx.Tx, org uuid.UUI
 		return 0, errors.New("completed Chat execution has no reply")
 	}
 	input := conversation.NewMessage{Role: conversation.RoleAssistant, Text: text}
-	if execution.ReplyFormat == executionstate.OpenUIFormat {
+	if execution.ReplyContentFormat == executionstate.OpenUIFormat {
 		input.OpenUILang, input.Text = text, executionstate.PresentationNotice
 	}
 
