@@ -12,15 +12,17 @@ import (
 var ErrUnknown = errors.New("project not found")
 
 type Project struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	CanManage   bool      `json:"canManage"`
+	Instructions string    `json:"instructions,omitempty"`
+	ID           uuid.UUID `json:"id"`
+	Name         string    `json:"name"`
+	Description  string    `json:"description"`
+	CanManage    bool      `json:"canManage"`
 }
 
 type Changes struct {
-	Name        *string `json:"name"`
-	Description *string `json:"description"`
+	Instructions *string `json:"instructions"`
+	Name         *string `json:"name"`
+	Description  *string `json:"description"`
 }
 
 type Member struct {

@@ -637,6 +637,9 @@ func TestOpenRouterNativeCompaction(t *testing.T) {
 			return
 		}
 		if request.Stream {
+			if bytes.Count(request.Messages, []byte("project-only-context")) != 1 {
+				t.Error("missing or repeated Project instructions")
+			}
 			if rounds.Add(1) == 1 {
 				w.Header().Set("Content-Type", "text/event-stream")
 				writeOpenRouterFrame(w, `[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"read","type":"function","function":{"name":"read_logs","arguments":"{}"}}]}}]`)
@@ -652,6 +655,9 @@ func TestOpenRouterNativeCompaction(t *testing.T) {
 			writeOpenRouterFrame(w, `[{"index":0,"finish_reason":"stop","delta":{}}]`)
 			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 			return
+		}
+		if bytes.Contains(request.Messages, []byte("project-only-context")) {
+			t.Error("Project instructions reached compaction")
 		}
 		if !bytes.Contains(request.Messages, []byte("checkout-latency")) || !bytes.Contains(request.Tools, []byte("generate_structured_output")) {
 			t.Error("native summary request lost the incident or structured output schema")
@@ -671,12 +677,13 @@ func TestOpenRouterNativeCompaction(t *testing.T) {
 	})
 	logs.ReadOnly = true
 	runtime, err := ocagent.NewAgent(ocagent.Config{
-		Toolkit:         tool.NewToolkit(logs),
-		Name:            "chat",
-		SessionID:       "test",
-		Model:           fixtureModel(t, "openrouter", provider.URL),
-		ToolConcurrency: 1,
-		Context:         agent.ContextConfig{ContextSize: 16_000},
+		Toolkit:             tool.NewToolkit(logs),
+		ProjectInstructions: func(context.Context) (string, error) { return "project-only-context", nil },
+		Name:                "chat",
+		SessionID:           "test",
+		Model:               fixtureModel(t, "openrouter", provider.URL),
+		ToolConcurrency:     1,
+		Context:             agent.ContextConfig{ContextSize: 16_000},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

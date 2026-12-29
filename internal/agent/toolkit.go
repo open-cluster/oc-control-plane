@@ -41,6 +41,11 @@ func (profile *ExecutionProfile) UseIntegrationTools(
 	if err != nil {
 		return errToolScope
 	}
+	if execution.ConversationID != uuid.Nil && origin == nil {
+		profile.ProjectInstructions = func(ctx context.Context) (string, error) {
+			return database.ChatProjectInstructions(ctx, org, execution)
+		}
+	}
 	scope, err := loadToolOrigin(ctx, database, org, origin)
 	if err != nil {
 		return err

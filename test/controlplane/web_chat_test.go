@@ -948,6 +948,16 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	chat, _ := plane.openConversation(t, "Clarify rollout scope", "")
+	projects := plane.base(surfaceOrg) + "/projects"
+	code, created := plane.call(t, http.MethodPost, projects, map[string]string{"name": "Rollouts", "instructions": "initial-project-hint"})
+	if code != 201 {
+		t.Fatal(created)
+	}
+	var project struct{ ID string }
+	decodeInto(t, created, &project)
+	if code, body := plane.call(t, http.MethodPatch, plane.base(surfaceOrg)+"/conversations/"+chat, map[string]string{"projectId": project.ID}); code != 204 {
+		t.Fatal(body)
+	}
 	path := plane.base(surfaceOrg) + "/conversations/" + chat
 	status, body := plane.call(t, http.MethodPost, path+"/messages",
 		map[string]string{"clientMessageId": uuid.NewString(), "text": "Check the rollout."})
@@ -981,6 +991,9 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 		t.Fatalf("parked snapshot = %s", body)
 	}
 	occurrence := pending.PendingInput.OccurrenceID
+	if code, body := plane.call(t, http.MethodPatch, projects+"/"+project.ID, map[string]string{"instructions": "updated-project-hint"}); code != 204 {
+		t.Fatal(body)
+	}
 	if code, body := plane.call(t, http.MethodPost, path+"/messages",
 		map[string]string{"clientMessageId": uuid.NewString(), "text": "Check the next rollout too."}); code != http.StatusAccepted ||
 		!strings.Contains(body, `"status":"queued"`) {
@@ -1101,6 +1114,10 @@ func TestChatAskUserParksAndResumesTheAcceptedExecution(t *testing.T) {
 	if providerCalls.Load() != 0 {
 		t.Fatal("the answer restored the revoked Integration grant")
 	}
+	var leaked bool
+	if err := conn.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM agent_checkpoint WHERE org_id=$1 AND conversation_id=$2 AND state::text LIKE '%-project-hint%')`, org, chat).Scan(&leaked); err != nil || leaked {
+		t.Fatalf("Project instructions persisted in the Conversation checkpoint: %v, %v", leaked, err)
+	}
 	var acceptedEvents int
 	err = conn.QueryRow(t.Context(), `SELECT count(*) FROM audit_event
 		WHERE org_id = $1 AND action = $2 AND target_id = $3
@@ -1128,6 +1145,14 @@ func serveWebAskUser(t *testing.T, calls *atomic.Int32, note string) http.Handle
 			return
 		}
 		call := calls.Add(1)
+		encoded, err := json.Marshal(request.Messages)
+		expected := "initial-project-hint"
+		if call > 1 {
+			expected = "updated-project-hint"
+		}
+		if err != nil || strings.Count(string(encoded), "-project-hint") != 1 || !strings.Contains(string(encoded), expected) {
+			t.Errorf("wrong Project guidance on AskUser call %d", call)
+		}
 		if call == 1 && request.offers("AskUser") && request.offers("prometheus_query") {
 			writeRecoveryTool(w, true, "ask-region", "AskUser", `{"questions":[{"question":"Which region?","header":"Region","options":[{"label":"West","description":"Western region"},{"label":"East","description":"Eastern region"}]}]}`)
 			return

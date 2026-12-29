@@ -43,7 +43,7 @@ VALUES ($1,'Organization A')`, org); err != nil {
 	}
 }
 
-var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy", "0009_observation_size", "0010_chat_presentation", "0011_conversation_preferences", "0012_projects"}
+var currentMigrations = []string{"0001_initial", "0002_investigation_lifecycle", "0003_chat_steering", "0004_postmortem_generation", "0005_chat_streaming", "0006_attachments", "0007_attachment_recovery", "0008_execution_policy", "0009_observation_size", "0010_chat_presentation", "0011_conversation_preferences", "0012_projects", "0013_project_instructions"}
 
 func TestFreshSchemaUsesCurrentContract(t *testing.T) {
 	ctx := context.Background()

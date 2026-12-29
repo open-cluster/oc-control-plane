@@ -12,6 +12,7 @@ import (
 	"github.com/open-cluster/oc-control-plane/internal/api/listing"
 	"github.com/open-cluster/oc-control-plane/internal/audit"
 	"github.com/open-cluster/oc-control-plane/internal/auth/authz"
+	"github.com/open-cluster/oc-control-plane/internal/conversation"
 	"github.com/open-cluster/oc-control-plane/internal/project"
 	"github.com/open-cluster/oc-control-plane/internal/store/postgres/dbgen"
 )
@@ -48,12 +49,12 @@ func (p *Database) Projects(ctx context.Context, who authz.Principal, org uuid.U
 	}
 	items := make([]project.Project, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, projectFromRow(who, dbgen.ReadProjectRow(row)))
+		items = append(items, projectFromRow(who, row))
 	}
 	return items, next, nil
 }
 
-func projectFromRow(who authz.Principal, row dbgen.ReadProjectRow) project.Project {
+func projectFromRow(who authz.Principal, row dbgen.ListProjectsRow) project.Project {
 	return project.Project{
 		ID:          row.ProjectID,
 		Name:        row.Name,
@@ -82,7 +83,14 @@ func readProject(ctx context.Context, queries *dbgen.Queries, who authz.Principa
 	if err != nil {
 		return project.Project{}, err
 	}
-	return projectFromRow(who, row), nil
+	result := projectFromRow(who, dbgen.ListProjectsRow{
+		ProjectID:   row.ProjectID,
+		Name:        row.Name,
+		Description: row.Description,
+		Owned:       row.Owned,
+	})
+	result.Instructions = row.Instructions
+	return result, nil
 }
 
 // Serialize Project access changes with Organization member removal and role changes.
@@ -126,11 +134,12 @@ func (p *Database) changeProject(ctx context.Context, who authz.Principal, org u
 func (p *Database) CreateProject(ctx context.Context, who authz.Principal, org uuid.UUID, value project.Project) error {
 	return p.changeProject(ctx, who, org, value.ID, audit.ActionProjectCreated, func(q *dbgen.Queries) error {
 		return q.CreateProject(ctx, dbgen.CreateProjectParams{
-			OrgID:       org,
-			ProjectID:   value.ID,
-			OwnerID:     who.UserID(),
-			Name:        value.Name,
-			Description: value.Description,
+			OrgID:        org,
+			ProjectID:    value.ID,
+			OwnerID:      who.UserID(),
+			Name:         value.Name,
+			Description:  value.Description,
+			Instructions: value.Instructions,
 		})
 	})
 }
@@ -140,6 +149,9 @@ func (p *Database) UpdateProject(ctx context.Context, who authz.Principal, org u
 		params := dbgen.UpdateProjectParams{OrgID: org, ProjectID: id}
 		if changes.Name != nil {
 			params.Name = pgtype.Text{String: *changes.Name, Valid: true}
+		}
+		if changes.Instructions != nil {
+			params.Instructions = pgtype.Text{String: *changes.Instructions, Valid: true}
 		}
 		if changes.Description != nil {
 			params.Description = pgtype.Text{String: *changes.Description, Valid: true}
@@ -214,4 +226,29 @@ func (p *Database) SetProjectMember(ctx context.Context, who authz.Principal, or
 		}
 		return q.AddProjectMember(ctx, dbgen.AddProjectMemberParams{OrgID: org, ProjectID: id, UserID: user})
 	})
+}
+
+func (p *Database) ChatProjectInstructions(ctx context.Context, org uuid.UUID, execution AgentExecution) (string, error) {
+	var instructions string
+	err := p.withAgentLease(ctx, org, execution, func(tx pgx.Tx) error {
+		row, err := p.queries.WithTx(tx).ChatProjectInstructions(ctx, dbgen.ChatProjectInstructionsParams{
+			OrgID:           org,
+			ConversationID:  execution.ConversationID,
+			MessageSequence: execution.MessageSequence,
+			UserRole:        int16(conversation.RoleUser),
+			AdminRole:       string(authz.Admin),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		role, known := authz.ParseRole(row.Role)
+		if known && role.Grants(authz.ConversationWrite) {
+			instructions = row.Instructions
+		}
+		return nil
+	})
+	return instructions, err
 }

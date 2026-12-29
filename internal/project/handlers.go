@@ -54,11 +54,14 @@ func (h Handlers) list(w http.ResponseWriter, r *http.Request) {
 
 func decodeChanges(w http.ResponseWriter, r *http.Request) (Changes, bool) {
 	var in Changes
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&in) != nil || !errors.Is(dec.Decode(new(json.RawMessage)), io.EOF) {
 		badRequest(w, "invalid project request")
 		return in, false
+	}
+	if in.Instructions != nil {
+		*in.Instructions = strings.TrimSpace(*in.Instructions)
 	}
 	if in.Name != nil {
 		*in.Name = strings.TrimSpace(*in.Name)
@@ -67,10 +70,12 @@ func decodeChanges(w http.ResponseWriter, r *http.Request) (Changes, bool) {
 		*in.Description = strings.TrimSpace(*in.Description)
 	}
 	switch {
-	case in.Name == nil && (r.Method == http.MethodPost || in.Description == nil):
+	case in.Name == nil && (r.Method == http.MethodPost || in.Description == nil && in.Instructions == nil):
 		badRequest(w, "provide a project name")
 	case in.Name != nil && (*in.Name == "" || utf8.RuneCountInString(*in.Name) > 120 || strings.ContainsRune(*in.Name, 0)):
 		badRequest(w, "give a name of 1 to 120 characters")
+	case in.Instructions != nil && (utf8.RuneCountInString(*in.Instructions) > 1024 || strings.ContainsRune(*in.Instructions, 0)):
+		badRequest(w, "give instructions of at most 1024 characters")
 	case in.Description != nil && (utf8.RuneCountInString(*in.Description) > 512 || strings.ContainsRune(*in.Description, 0)):
 		badRequest(w, "give a description of at most 512 characters")
 	default:
@@ -85,6 +90,9 @@ func (h Handlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := Project{ID: uuid.New(), Name: *in.Name, CanManage: true}
+	if in.Instructions != nil {
+		p.Instructions = *in.Instructions
+	}
 	if in.Description != nil {
 		p.Description = *in.Description
 	}

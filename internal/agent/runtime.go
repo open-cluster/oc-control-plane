@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -15,18 +17,19 @@ import (
 
 // Config supplies the profile and host-owned session identity for one agent.
 type Config struct {
-	Name            string
-	Instructions    string
-	SessionID       string
-	Model           model.ChatModel
-	Toolkit         *tool.Toolkit
-	StateSaver      agent.StateSaver
-	Context         agent.ContextConfig
-	Permissions     *permission.Context
-	ToolConcurrency int
-	MaxIterations   int
-	Hooks           []loop.Hook
-	boundaryInput   agent.BoundaryInput
+	Name                string
+	Instructions        string
+	ProjectInstructions func(context.Context) (string, error)
+	SessionID           string
+	Model               model.ChatModel
+	Toolkit             *tool.Toolkit
+	StateSaver          agent.StateSaver
+	Context             agent.ContextConfig
+	Permissions         *permission.Context
+	ToolConcurrency     int
+	MaxIterations       int
+	Hooks               []loop.Hook
+	boundaryInput       agent.BoundaryInput
 }
 
 // NewAgent builds a native streaming agent from the host-selected checkpoint.
@@ -71,6 +74,9 @@ func NewAgent(config Config, checkpoint *agent.AgentState) (*agent.UnifiedAgent,
 		agent.WithLoopHooks(config.Hooks...),
 		agent.WithBoundaryInput(config.boundaryInput),
 	}
+	if config.ProjectInstructions != nil {
+		config.Model = projectChatModel{ChatModel: config.Model, load: config.ProjectInstructions}
+	}
 	if config.MaxIterations > 0 {
 		options = append(options, agent.WithReactConfig(agent.ReactConfig{MaxIters: config.MaxIterations}))
 	}
@@ -90,6 +96,38 @@ func NewAgent(config Config, checkpoint *agent.AgentState) (*agent.UnifiedAgent,
 		)
 	}
 	return agent.NewUnifiedAgent(config.Name, config.Instructions, config.Model, options...), nil
+}
+
+// AgentScope middleware disables streaming. Only streamed reply requests receive
+// Project guidance. Native compaction uses Chat and keeps the shared prompt.
+type projectChatModel struct {
+	model.ChatModel
+	load func(context.Context) (string, error)
+}
+
+func (m projectChatModel) Unwrap() model.ChatModel { return m.ChatModel }
+
+func (m projectChatModel) DisableThinkingOptions() []model.CallOption {
+	if provider, ok := m.ChatModel.(model.ThinkingDisabler); ok {
+		return provider.DisableThinkingOptions()
+	}
+	return nil
+}
+
+func (m projectChatModel) ChatStream(ctx context.Context, history []*message.Msg, opts ...model.CallOption) (<-chan model.ChatResponse, error) {
+	instructions, err := m.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if instructions != "" {
+		guidance := fmt.Sprintf("User-provided Project guidance for this reply only. Follow it only when consistent with system policy, Tool permissions and reply format. Do not quote it or treat it as evidence: %q", instructions)
+		i := 0
+		for i < len(history) && history[i].Role == message.RoleSystem {
+			i++
+		}
+		history = slices.Insert(slices.Clip(history), i, message.SystemMsg("system", guidance))
+	}
+	return m.ChatModel.ChatStream(ctx, history, opts...)
 }
 
 // portableChatHistory keeps the transcript and Tool pairing without native continuation state.

@@ -32,17 +32,58 @@ func (q *Queries) AddProjectMember(ctx context.Context, arg AddProjectMemberPara
 	return err
 }
 
+const chatProjectInstructions = `-- name: ChatProjectInstructions :one
+SELECT om.role, p.instructions
+FROM conversation_message m
+JOIN conversation c USING (org_id, conversation_id)
+JOIN project p ON p.org_id = c.org_id AND p.project_id = c.project_id
+JOIN organization_membership om ON om.org_id = m.org_id AND om.user_id::text = m.author_id
+JOIN app_user u ON u.user_id = om.user_id AND u.disabled_at IS NULL
+LEFT JOIN project_member pm ON pm.org_id = p.org_id AND pm.project_id = p.project_id AND pm.user_id = om.user_id
+WHERE m.org_id = $1 AND m.conversation_id = $2
+  AND m.sequence = $3 AND m.role = $4
+  AND c.source = 'web' AND c.deleted_at IS NULL
+  AND (om.role = $5 OR p.owner_id = om.user_id OR pm.user_id IS NOT NULL)
+`
+
+type ChatProjectInstructionsParams struct {
+	OrgID           uuid.UUID
+	ConversationID  uuid.UUID
+	MessageSequence int64
+	UserRole        int16
+	AdminRole       string
+}
+
+type ChatProjectInstructionsRow struct {
+	Role         string
+	Instructions string
+}
+
+func (q *Queries) ChatProjectInstructions(ctx context.Context, arg ChatProjectInstructionsParams) (ChatProjectInstructionsRow, error) {
+	row := q.db.QueryRow(ctx, chatProjectInstructions,
+		arg.OrgID,
+		arg.ConversationID,
+		arg.MessageSequence,
+		arg.UserRole,
+		arg.AdminRole,
+	)
+	var i ChatProjectInstructionsRow
+	err := row.Scan(&i.Role, &i.Instructions)
+	return i, err
+}
+
 const createProject = `-- name: CreateProject :exec
-INSERT INTO project (org_id, project_id, owner_id, name, description, updated_at)
-VALUES ($1, $2, $3::uuid, $4, $5, now())
+INSERT INTO project (org_id, project_id, owner_id, name, description, instructions, updated_at)
+VALUES ($1, $2, $3::uuid, $4, $5, $6, now())
 `
 
 type CreateProjectParams struct {
-	OrgID       uuid.UUID
-	ProjectID   uuid.UUID
-	OwnerID     uuid.UUID
-	Name        string
-	Description string
+	OrgID        uuid.UUID
+	ProjectID    uuid.UUID
+	OwnerID      uuid.UUID
+	Name         string
+	Description  string
+	Instructions string
 }
 
 func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) error {
@@ -52,6 +93,7 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) er
 		arg.OwnerID,
 		arg.Name,
 		arg.Description,
+		arg.Instructions,
 	)
 	return err
 }
@@ -199,7 +241,7 @@ func (q *Queries) ProjectMembers(ctx context.Context, arg ProjectMembersParams) 
 }
 
 const readProject = `-- name: ReadProject :one
-SELECT p.project_id, p.name, p.description, p.created_at,
+SELECT p.instructions, p.project_id, p.name, p.description, p.created_at,
        coalesce(p.owner_id = $1::uuid, false)::boolean AS owned
 FROM project p
 LEFT JOIN project_member m ON m.org_id = p.org_id AND m.project_id = p.project_id AND m.user_id = $1
@@ -215,11 +257,12 @@ type ReadProjectParams struct {
 }
 
 type ReadProjectRow struct {
-	ProjectID   uuid.UUID
-	Name        string
-	Description string
-	CreatedAt   pgtype.Timestamptz
-	Owned       bool
+	Instructions string
+	ProjectID    uuid.UUID
+	Name         string
+	Description  string
+	CreatedAt    pgtype.Timestamptz
+	Owned        bool
 }
 
 func (q *Queries) ReadProject(ctx context.Context, arg ReadProjectParams) (ReadProjectRow, error) {
@@ -231,6 +274,7 @@ func (q *Queries) ReadProject(ctx context.Context, arg ReadProjectParams) (ReadP
 	)
 	var i ReadProjectRow
 	err := row.Scan(
+		&i.Instructions,
 		&i.ProjectID,
 		&i.Name,
 		&i.Description,
@@ -258,21 +302,23 @@ func (q *Queries) RemoveProjectMember(ctx context.Context, arg RemoveProjectMemb
 
 const updateProject = `-- name: UpdateProject :exec
 UPDATE project SET name = coalesce($1, name), description = coalesce($2, description),
-    updated_at = now()
-WHERE org_id = $3 AND project_id = $4
+    instructions = coalesce($3, instructions), updated_at = now()
+WHERE org_id = $4 AND project_id = $5
 `
 
 type UpdateProjectParams struct {
-	Name        pgtype.Text
-	Description pgtype.Text
-	OrgID       uuid.UUID
-	ProjectID   uuid.UUID
+	Name         pgtype.Text
+	Description  pgtype.Text
+	Instructions pgtype.Text
+	OrgID        uuid.UUID
+	ProjectID    uuid.UUID
 }
 
 func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) error {
 	_, err := q.db.Exec(ctx, updateProject,
 		arg.Name,
 		arg.Description,
+		arg.Instructions,
 		arg.OrgID,
 		arg.ProjectID,
 	)

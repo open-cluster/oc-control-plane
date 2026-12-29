@@ -4833,6 +4833,10 @@ components:
           maxLength: 512
         canManage:
           type: boolean
+        instructions:
+          type: string
+          maxLength: 1024
+          description: Returned on Project detail when set.
     ProjectList:
       type: object
       required:
@@ -4905,6 +4909,10 @@ components:
         description:
           type: string
           maxLength: 512
+        instructions:
+          type: string
+          maxLength: 1024
+          description: Guidance for authorized web Chat replies. Send an empty string to clear.
     UpdateProject:
       type: object
       additionalProperties: false
@@ -4917,6 +4925,10 @@ components:
         description:
           type: string
           maxLength: 512
+        instructions:
+          type: string
+          maxLength: 1024
+          description: Guidance for authorized web Chat replies. Send an empty string to clear.
     OpenConversationRequest:
       type: object
       additionalProperties: false
