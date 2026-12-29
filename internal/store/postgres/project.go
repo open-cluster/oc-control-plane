@@ -92,7 +92,7 @@ func readProject(ctx context.Context, queries *dbgen.Queries, who authz.Principa
 }
 
 // Serialize Project access changes with Organization member removal and role changes.
-func lockProjectMember(ctx context.Context, queries *dbgen.Queries, who authz.Principal, org uuid.UUID, permission authz.Permission) error {
+func lockOrganizationMemberForProjectChange(ctx context.Context, queries *dbgen.Queries, who authz.Principal, org uuid.UUID, permission authz.Permission) error {
 	if who.Organization() != org || !who.HavePermission(permission) {
 		return authz.ErrNotAMember
 	}
@@ -109,7 +109,7 @@ func lockProjectMember(ctx context.Context, queries *dbgen.Queries, who authz.Pr
 func (p *Database) SetProjectPinned(ctx context.Context, who authz.Principal, org, id uuid.UUID, isPinned bool) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		if err := lockProjectMember(ctx, queries, who, org, authz.ConversationRead); err != nil {
+		if err := lockOrganizationMemberForProjectChange(ctx, queries, who, org, authz.ConversationRead); err != nil {
 			return err
 		}
 		if _, err := readProject(ctx, queries, who, org, id); err != nil {
@@ -125,7 +125,7 @@ func (p *Database) SetProjectPinned(ctx context.Context, who authz.Principal, or
 func (p *Database) changeProject(ctx context.Context, who authz.Principal, org uuid.UUID, id uuid.UUID, action audit.Action, change func(*dbgen.Queries) error) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		queries := p.queries.WithTx(tx)
-		if err := lockProjectMember(ctx, queries, who, org, authz.ConversationWrite); err != nil {
+		if err := lockOrganizationMemberForProjectChange(ctx, queries, who, org, authz.ConversationWrite); err != nil {
 			return err
 		}
 		if action != audit.ActionProjectCreated {
