@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,8 +129,9 @@ type incidentBody struct {
 	PostmortemEligible bool       `json:"postmortemEligible"`
 	InvestigationID    *string    `json:"investigationId"`
 	Supersession       *struct {
-		IncidentID string `json:"incidentId"`
-		Reason     string `json:"reason"`
+		IncidentID string    `json:"incidentId"`
+		Reason     string    `json:"reason"`
+		At         time.Time `json:"at"`
 	} `json:"supersededBy"`
 }
 
@@ -401,24 +403,47 @@ func TestIncidents_AMergeRecordsTheCorrectionAndRewritesNothing(t *testing.T) {
 
 	plane.deliver(t, grouped(`{}:{alertname="KubePodCrashLooping"}`, "fp-a", "KubePodCrashLooping", began))
 	plane.deliver(t, grouped(`{}:{alertname="KubeDeploymentDegraded"}`, "fp-b", "KubeDeploymentDegraded", began))
+	plane.deliver(t, groupedResolution(`{}:{alertname="KubePodCrashLooping"}`, "fp-a", "KubePodCrashLooping", began, began.Add(time.Minute)))
 
 	list := plane.incidents(t, "")
 	if len(list.Items) != 2 {
 		t.Fatalf("want two incidents to merge, got %d", len(list.Items))
 	}
 	absorbed, surviving := list.Items[0], list.Items[1]
+	if absorbed.Status != "resolved" {
+		absorbed, surviving = surviving, absorbed
+	}
+	if absorbed.Status != "resolved" || !absorbed.PostmortemEligible {
+		t.Fatalf("expected a resolved Incident eligible for a Postmortem: %+v", absorbed)
+	}
 
-	const reason = "both are the checkout rollout; the deployment degraded because its pods crash"
+	reason := strings.Repeat("\U00020000", 1024)
 	path := "/api/v1/incidents/" + absorbed.ID + "/merge"
+	historyStatus, history := plane.call(t, http.MethodGet, "/api/v1/incidents/"+absorbed.ID+"/alert-events", nil)
+	if historyStatus != http.StatusOK {
+		t.Fatalf("reading Alert Events = %d %s", historyStatus, history)
+	}
+	escaped := json.RawMessage(`" \n` + strings.Repeat(`\ud840\udc00`, 1024) + `\u3000"`)
 	status, body := plane.call(t, http.MethodPost, path,
-		map[string]string{"into": surviving.ID, "reason": reason})
+		map[string]any{"into": surviving.ID, "reason": escaped})
 	if status != http.StatusOK {
 		t.Fatalf("merging answered %d: %s", status, body)
 	}
 
+	var result incidentBody
+	decodeInto(t, body, &result)
+	if result.ID != surviving.ID {
+		t.Fatalf("merge returned %s, want survivor %s", result.ID, surviving.ID)
+	}
 	after := plane.incident(t, absorbed.ID)
 	if after.Supersession == nil {
 		t.Fatal("the absorbed incident does not say it was merged")
+	}
+	if after.Status != absorbed.Status || after.PostmortemEligible != absorbed.PostmortemEligible || after.Supersession.At.IsZero() {
+		t.Errorf("merge changed lifecycle or eligibility, or omitted timestamp: %+v", after)
+	}
+	if status, body := plane.call(t, http.MethodGet, "/api/v1/incidents/"+absorbed.ID+"/alert-events", nil); status != http.StatusOK || body != history {
+		t.Errorf("merge changed Alert Event history: %d %s", status, body)
 	}
 	if after.Supersession.IncidentID != surviving.ID {
 		t.Errorf("the absorbed incident points at %s, want %s",
@@ -461,6 +486,13 @@ func TestIncidents_AMergeThatWouldNotMeanAnythingIsRefused(t *testing.T) {
 		t.Errorf("merging with no reason answered %d, want 400", status)
 	}
 
+	for _, reason := range []string{" \t\u3000", strings.Repeat("界", 1025)} {
+		status, _ = plane.call(t, http.MethodPost, base+first.ID+"/merge", map[string]string{"into": second.ID, "reason": reason})
+		if status != http.StatusBadRequest {
+			t.Errorf("invalid merge reason answered %d, want 400", status)
+		}
+	}
+
 	status, _ = plane.call(t, http.MethodPost, base+first.ID+"/merge",
 		map[string]string{"into": uuid.NewString(), "reason": "because"})
 	if status != http.StatusNotFound {
@@ -470,6 +502,9 @@ func TestIncidents_AMergeThatWouldNotMeanAnythingIsRefused(t *testing.T) {
 	if status, body := plane.call(t, http.MethodPost, base+first.ID+"/merge",
 		map[string]string{"into": second.ID, "reason": "they are one"}); status != http.StatusOK {
 		t.Fatalf("the first merge answered %d: %s", status, body)
+	}
+	if merged := plane.incident(t, first.ID); merged.Status != "open" || merged.Supersession == nil {
+		t.Fatalf("merged open Incident = %+v", merged)
 	}
 	plane.deliver(t, grouped(`{}:{alertname="C"}`, "fp-c", "C", began))
 	var third string
@@ -482,6 +517,17 @@ func TestIncidents_AMergeThatWouldNotMeanAnythingIsRefused(t *testing.T) {
 		map[string]string{"into": first.ID, "reason": "chain"})
 	if status != http.StatusConflict {
 		t.Errorf("merging into an already-merged incident answered %d, want 409: %s", status, body)
+	}
+	conn, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(t.Context()) })
+	if _, err := conn.Exec(t.Context(), `UPDATE organization_membership SET role='viewer' WHERE org_id=$1`, intakeOrganization); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := plane.call(t, http.MethodPost, base+third+"/merge", map[string]string{"into": second.ID, "reason": "same issue"}); status != http.StatusForbidden {
+		t.Errorf("viewer merge = %d, want 403", status)
 	}
 }
 

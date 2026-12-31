@@ -94,10 +94,10 @@ func (p *Database) QueryIncidents(
 		add("status = $%d", int16(query.Status))
 	}
 	if query.Search != "" {
-		arguments = append(arguments, "%"+strings.ToLower(query.Search)+"%")
+		arguments = append(arguments, query.Search)
 		where = append(where, fmt.Sprintf(
-			"(lower(title) LIKE $%d OR lower(grouping_key) LIKE $%d)",
-			len(arguments), len(arguments)))
+			"(strpos(lower(title), lower($%[1]d)) > 0 OR strpos(lower(grouping_key), lower($%[1]d)) > 0)",
+			len(arguments)))
 	}
 
 	direction, comparison := "ASC", ">"
@@ -239,6 +239,7 @@ func (p *Database) MergeIncidents(
 	ctx context.Context, principal authz.Principal, organization uuid.UUID,
 	merge incident.Merge,
 ) (incident.Incident, error) {
+	merge.Reason = strings.TrimSpace(merge.Reason)
 	if err := merge.Validate(); err != nil {
 		return incident.Incident{}, fmt.Errorf("%w: %s", incident.ErrMerge, err.Error())
 	}

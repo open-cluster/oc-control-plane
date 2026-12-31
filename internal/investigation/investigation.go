@@ -224,6 +224,9 @@ type Page struct {
 type Query struct {
 	Page       Page
 	IncidentID uuid.UUID
+	Search     string
+	Status     Status
+	Started    bool // Distinguishes running from queued when Status is StatusRunning.
 }
 
 // Summary is the compact list representation; details contain the full Conclusion.

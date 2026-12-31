@@ -792,6 +792,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listIncidents
       summary: List incidents
+      description: All supplied filters must match. Merged incidents retain their lifecycle status and identify the surviving incident in supersededBy.
       tags:
         - Incidents
       parameters:
@@ -856,6 +857,7 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: mergeIncident
       summary: Merge incident
+      description: Return the surviving incident. The merged incident retains its lifecycle status and alert history and records the relationship in supersededBy.
       tags:
         - Incidents
       requestBody:
@@ -878,13 +880,15 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
       operationId: listInvestigations
       summary: List investigations
-      description: List investigation summaries. Use the detail endpoint for the full report and evidence.
+      description: List investigation summaries matching all supplied filters, newest first. Use the detail endpoint for the full report and evidence.
       tags:
         - Investigations
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/InvestigationIncidentFilter'
+        - $ref: '#/components/parameters/InvestigationSearch'
+        - $ref: '#/components/parameters/InvestigationStatusFilter'
     post:
       security:
         - SessionCookie: []
@@ -2219,7 +2223,7 @@ components:
       name: search
       in: query
       required: false
-      description: Case-insensitive containment search over the Incident title and source grouping key.
+      description: Case-insensitive literal substring of the incident title or source grouping key. After trimming whitespace, use 1 to 256 UTF-8 bytes. Percent signs, underscores and backslashes match literally.
       schema:
         type: string
         minLength: 1
@@ -2340,6 +2344,28 @@ components:
         enum:
           - open
           - resolved
+    InvestigationSearch:
+      name: search
+      in: query
+      required: false
+      description: Case-insensitive literal substring of the investigation subject. After trimming whitespace, use 1 to 256 UTF-8 bytes. Percent signs, underscores and backslashes match literally.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 256
+    InvestigationStatusFilter:
+      name: status
+      in: query
+      required: false
+      description: Match the public investigation status. Omit for all statuses. Active investigations are queued until execution starts and running thereafter. Completed executions appear as concluded.
+      schema:
+        type: string
+        enum:
+          - queued
+          - running
+          - concluded
+          - failed
+          - cancelled
     InvestigationIncidentFilter:
       name: incidentId
       in: query
@@ -3799,7 +3825,6 @@ components:
           enum:
             - open
             - resolved
-            - superseded
         grouping:
           type: object
           additionalProperties: false
@@ -3829,6 +3854,7 @@ components:
           type: boolean
         supersededBy:
           type: object
+          description: Identifies the surviving incident and records the reason and time of the merge.
           additionalProperties: false
           required:
             - incidentId
@@ -4820,7 +4846,8 @@ components:
         reason:
           type: string
           minLength: 1
-          maxLength: 2048
+          maxLength: 1024
+          description: The stored reason contains 1 to 1024 Unicode code points after trimming surrounding whitespace.
     OpenInvestigationRequest:
       type: object
       additionalProperties: false

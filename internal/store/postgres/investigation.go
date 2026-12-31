@@ -265,10 +265,22 @@ func (p *Database) QueryInvestigations(
 		arguments = append(arguments, *cursorAt, *cursorID)
 		cursor = "AND (i.created_at, i.investigation_id) < ($3, $4)"
 	}
-	incident := ""
+	filters := ""
 	if query.IncidentID != uuid.Nil {
 		arguments = append(arguments, query.IncidentID)
-		incident = fmt.Sprintf("AND i.incident_id = $%d", len(arguments))
+		filters += fmt.Sprintf(" AND i.incident_id = $%d", len(arguments))
+	}
+	if query.Search != "" {
+		arguments = append(arguments, query.Search)
+		filters += fmt.Sprintf(" AND strpos(lower(i.subject), lower($%d)) > 0", len(arguments))
+	}
+	if query.Status != 0 {
+		arguments = append(arguments, int16(query.Status))
+		filters += fmt.Sprintf(" AND "+investigationLifecycleStatus+" = $%d", len(arguments))
+		if query.Status == investigation.StatusRunning {
+			arguments = append(arguments, query.Started)
+			filters += fmt.Sprintf(" AND (e.started_at IS NOT NULL) = $%d", len(arguments))
+		}
 	}
 
 	rows, err := p.pool.Query(ctx, `
@@ -277,7 +289,7 @@ func (p *Database) QueryInvestigations(
 		       coalesce(i.conclusion->>'status', ''), coalesce(i.conclusion->>'summary', ''),
 		       i.created_at, i.concluded_at, e.started_at IS NOT NULL
 		  FROM investigation i`+investigationExecutionJoin+`
-		 WHERE i.org_id = $1 AND `+webInvestigationSource+` `+cursor+` `+incident+`
+		 WHERE i.org_id = $1 AND `+webInvestigationSource+` `+cursor+filters+`
 		 ORDER BY i.created_at DESC, i.investigation_id DESC
 		 LIMIT $2`, arguments...)
 	if err != nil {
