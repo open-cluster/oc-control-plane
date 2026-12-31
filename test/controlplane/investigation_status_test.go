@@ -18,13 +18,30 @@ func TestInvestigationStatusFollowsTheExecutionLeaseThroughRecovery(t *testing.T
 	ctx := context.Background()
 	agent := &blockingModel{started: make(chan uuid.UUID, 1)}
 	plane, _ := agentPlane(t, agent)
-	plane.openConversation(t, "hold the worker", "first question")
+	_, active := plane.openConversation(t, "hold the worker", "first question")
 	select {
 	case <-agent.started:
 	case <-time.After(10 * time.Second):
 		t.Fatal("worker did not claim the first turn")
 	}
 	_, id := plane.openConversation(t, "Investigation lifecycle", "second question")
+	assertList := func(filter, search, expected string) {
+		t.Helper()
+		path := plane.base(surfaceOrg) + "/investigations?status=" + filter
+		if search != "" {
+			path += "&search=" + search
+		}
+		status, body := plane.call(t, http.MethodGet, path, nil)
+		var page struct {
+			Items []struct{ ID, Status string }
+		}
+		decodeInto(t, body, &page)
+		if status != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != expected || page.Items[0].Status != filter {
+			t.Fatalf("filter %s returned %d %s, want only %s", filter, status, body, expected)
+		}
+	}
+	assertList("running", "", active)
+	assertList("queued", "", id)
 	assertStatus := func(want string) {
 		t.Helper()
 		status, body := plane.call(t, http.MethodGet, plane.base(surfaceOrg)+"/investigations/"+id, nil)
@@ -64,6 +81,7 @@ func TestInvestigationStatusFollowsTheExecutionLeaseThroughRecovery(t *testing.T
 		t.Fatal(err)
 	}
 	assertStatus("running")
+	assertList("running", "second", id)
 	if _, err := pool.Exec(ctx, `UPDATE investigation SET status = $3, concluded_at = NULL, error = ''
 		WHERE org_id = $1 AND investigation_id = $2`, org, claimed.InvestigationID, priorStatus); err != nil {
 		t.Fatal(err)
@@ -78,4 +96,17 @@ func TestInvestigationStatusFollowsTheExecutionLeaseThroughRecovery(t *testing.T
 		t.Fatal(err)
 	}
 	assertStatus("failed")
+	assertList("failed", "", id)
+	for _, terminal := range []string{"completed", "cancelled"} {
+		if _, err := pool.Exec(ctx, `UPDATE agent_execution SET status = $3
+			WHERE org_id = $1 AND execution_id = $2`, org, claimed.ID, terminal); err != nil {
+			t.Fatal(err)
+		}
+		want := terminal
+		if terminal == "completed" {
+			want = "concluded"
+		}
+		assertStatus(want)
+		assertList(want, "", id)
+	}
 }

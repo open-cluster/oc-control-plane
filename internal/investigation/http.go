@@ -213,7 +213,8 @@ func windowOf(trigger Trigger, lead time.Duration) window {
 
 var listSpec = listing.Spec{
 	DefaultSort: listing.Sort{Field: "createdAt", Descending: true},
-	Filters:     []string{"incidentId"},
+	Searchable:  true,
+	Filters:     []string{"incidentId", "status"},
 }
 
 func (h Handlers) list(writer http.ResponseWriter, request *http.Request) {
@@ -235,7 +236,24 @@ func (h Handlers) list(writer http.ResponseWriter, request *http.Request) {
 	ctx, cancel := context.WithTimeout(request.Context(), readTimeout)
 	defer cancel()
 
-	query := Query{Page: Page{Limit: parsed.Limit, After: parsed.Cursor}}
+	query := Query{Page: Page{Limit: parsed.Limit, After: parsed.Cursor}, Search: parsed.Search}
+	switch parsed.Filter("status") {
+	case "":
+	case "queued":
+		query.Status = StatusRunning
+	case "running":
+		query.Status = StatusRunning
+		query.Started = true
+	case "concluded":
+		query.Status = StatusConcluded
+	case "failed":
+		query.Status = StatusFailed
+	case "cancelled":
+		query.Status = StatusCancelled
+	default:
+		writeJSON(writer, http.StatusBadRequest, errorView{Error: "unknown investigation status"})
+		return
+	}
 	if raw := parsed.Filter("incidentId"); raw != "" {
 		incident, parseErr := uuid.Parse(raw)
 		if parseErr != nil {

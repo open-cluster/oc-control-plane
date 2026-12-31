@@ -69,7 +69,7 @@ func Parse(values url.Values, spec Spec) (Query, error) {
 		filters: map[string]string{},
 	}
 	if len(query.Search) > MaxSearchLength {
-		return Query{}, fmt.Errorf("%w: search is longer than %d characters", ErrInvalidQuery,
+		return Query{}, fmt.Errorf("%w: search is longer than %d bytes", ErrInvalidQuery,
 			MaxSearchLength)
 	}
 	if len(query.Cursor) > MaxCursorLength || query.Cursor != strings.TrimSpace(query.Cursor) {

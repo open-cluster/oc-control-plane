@@ -544,6 +544,7 @@ paths:
       <<: *privileged-read
       operationId: listIncidents
       summary: List incidents
+      description: All supplied filters must match. Merged incidents retain their lifecycle status and identify the surviving incident in supersededBy.
       tags: [Incidents]
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
@@ -585,6 +586,7 @@ paths:
       <<: *privileged-write
       operationId: mergeIncident
       summary: Merge incident
+      description: Return the surviving incident. The merged incident retains its lifecycle status and alert history and records the relationship in supersededBy.
       tags: [Incidents]
       requestBody:
         content:
@@ -599,12 +601,14 @@ paths:
       <<: *privileged-read
       operationId: listInvestigations
       summary: List investigations
-      description: List investigation summaries. Use the detail endpoint for the full report and evidence.
+      description: List investigation summaries matching all supplied filters, newest first. Use the detail endpoint for the full report and evidence.
       tags: [Investigations]
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
         - { $ref: "#/components/parameters/InvestigationIncidentFilter" }
+        - { $ref: "#/components/parameters/InvestigationSearch" }
+        - { $ref: "#/components/parameters/InvestigationStatusFilter" }
       responses:
         "200": { $ref: "#/components/responses/InvestigationList" }
         default: { $ref: "#/components/responses/ErrorResponse" }
@@ -1438,7 +1442,7 @@ components:
       name: search
       in: query
       required: false
-      description: Case-insensitive containment search over the Incident title and source grouping key.
+      description: Case-insensitive literal substring of the incident title or source grouping key. After trimming whitespace, use 1 to 256 UTF-8 bytes. Percent signs, underscores and backslashes match literally.
       schema: { type: string, minLength: 1, maxLength: 256 }
     ConversationSearch:
       name: search
@@ -1504,6 +1508,18 @@ components:
       in: query
       required: false
       schema: { type: string, enum: [open, resolved] }
+    InvestigationSearch:
+      name: search
+      in: query
+      required: false
+      description: Case-insensitive literal substring of the investigation subject. After trimming whitespace, use 1 to 256 UTF-8 bytes. Percent signs, underscores and backslashes match literally.
+      schema: { type: string, minLength: 1, maxLength: 256 }
+    InvestigationStatusFilter:
+      name: status
+      in: query
+      required: false
+      description: Match the public investigation status. Omit for all statuses. Active investigations are queued until execution starts and running thereafter. Completed executions appear as concluded.
+      schema: { type: string, enum: [queued, running, concluded, failed, cancelled] }
     InvestigationIncidentFilter:
       name: incidentId
       in: query
@@ -2033,14 +2049,14 @@ components:
         integrationId: { $ref: "#/components/schemas/UUID" }
         integrationName: { type: string, maxLength: 128 }
         title: { type: string, minLength: 1, maxLength: 1024 }
-        status: { type: string, enum: [open, resolved, superseded] }
+        status: { type: string, enum: [open, resolved] }
         grouping: { type: object, additionalProperties: false, required: [basis, explanation, key], properties: { basis: { type: string }, explanation: { type: string }, key: { type: string } } }
         firstSeenAt: { $ref: "#/components/schemas/Timestamp" }
         lastSeenAt: { $ref: "#/components/schemas/Timestamp" }
         resolvedAt: { oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }] }
         alertEventCount: { type: integer, minimum: 1 }
         postmortemEligible: { type: boolean }
-        supersededBy: { type: object, additionalProperties: false, required: [incidentId, reason, at], properties: { incidentId: { $ref: "#/components/schemas/UUID" }, reason: { type: string }, at: { $ref: "#/components/schemas/Timestamp" } } }
+        supersededBy: { type: object, description: Identifies the surviving incident and records the reason and time of the merge., additionalProperties: false, required: [incidentId, reason, at], properties: { incidentId: { $ref: "#/components/schemas/UUID" }, reason: { type: string }, at: { $ref: "#/components/schemas/Timestamp" } } }
         createdAt: { $ref: "#/components/schemas/Timestamp" }
         updatedAt: { $ref: "#/components/schemas/Timestamp" }
     IncidentList:
@@ -2365,7 +2381,7 @@ components:
       required: [into, reason]
       properties:
         into: { $ref: "#/components/schemas/UUID" }
-        reason: { type: string, minLength: 1, maxLength: 2048 }
+        reason: { type: string, minLength: 1, maxLength: 1024, description: The stored reason contains 1 to 1024 Unicode code points after trimming surrounding whitespace. }
     OpenInvestigationRequest:
       type: object
       additionalProperties: false

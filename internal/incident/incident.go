@@ -2,7 +2,9 @@ package incident
 
 import (
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -111,14 +113,15 @@ type Merge struct {
 }
 
 func (m Merge) Validate() error {
+	reason := strings.TrimSpace(m.Reason)
 	switch {
 	case m.Absorbed == uuid.Nil || m.Into == uuid.Nil:
 		return errors.New("a merge names two incidents")
 	case m.Absorbed == m.Into:
 		return errors.New("an incident cannot be merged into itself")
-	case len(m.Reason) == 0:
+	case reason == "":
 		return errors.New("a merge states why these are one incident")
-	case len(m.Reason) > MaxReasonLength:
+	case utf8.RuneCountInString(reason) > MaxReasonLength:
 		return errors.New("the reason is longer than this record holds")
 	default:
 		return nil

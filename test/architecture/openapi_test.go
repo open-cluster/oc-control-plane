@@ -297,7 +297,7 @@ func TestOpenAPIListOperationsDeclareTheirQueryCapabilities(t *testing.T) {
 		"listRelayFailures":       paged,
 		"listIncidents":           append(slices.Clone(paged), "IncidentSearch", "IncidentSort", "IncidentIntegrationFilter", "IncidentStatusFilter"),
 		"listIncidentAlertEvents": paged,
-		"listInvestigations":      append(slices.Clone(paged), "InvestigationIncidentFilter"),
+		"listInvestigations":      append(slices.Clone(paged), "InvestigationIncidentFilter", "InvestigationSearch", "InvestigationStatusFilter"),
 		"listProjects":            append(slices.Clone(paged), "Pinned"),
 		"listProjectMembers":      paged,
 		"searchProjectMembers":    append(slices.Clone(paged), "ProjectSearch"),

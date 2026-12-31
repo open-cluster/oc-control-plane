@@ -2,11 +2,13 @@ package controlplane
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-cluster/oc-control-plane/internal/app"
 )
@@ -104,6 +106,88 @@ func TestIncidentListingAppliesDocumentedCapabilities(t *testing.T) {
 		if len(ascending) != 2 || len(descending) != 2 || ascending[0].ID != descending[1].ID {
 			t.Errorf("sort %s did not reverse the rows", field)
 		}
+	}
+}
+
+func TestIncidentSearchTreatsPunctuationLiterally(t *testing.T) {
+	plane := startIncidents(t)
+	began := time.Now().UTC().Add(-time.Hour)
+	for _, payload := range []string{
+		grouped(`group%api\v1`, "one", "checkout_api", began),
+		grouped("group-api-v1", "two", "checkout-api", began),
+	} {
+		if status := plane.deliver(t, payload); status != http.StatusAccepted {
+			t.Fatalf("seeding incident = %d", status)
+		}
+	}
+	for _, term := range []string{"CHECKOUT_API", "group%api", `api\v1`} {
+		items := plane.incidents(t, "?search="+url.QueryEscape(term)).Items
+		if len(items) != 1 || items[0].Title != "checkout_api" {
+			t.Errorf("literal search %q returned %+v", term, items)
+		}
+	}
+}
+
+func TestInvestigationFiltersPrecedePagination(t *testing.T) {
+	plane := startIntegrationPlaneWithOptions(t, app.Options{Model: &blockingModel{}})
+	first := plane.openIncident(t, "Checkout", "checkout")
+	second := plane.openIncident(t, "Payments", "payments")
+	conn, err := pgx.Connect(t.Context(), plane.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(t.Context()) })
+	high, low := uuid.NewString(), uuid.NewString()
+	if low > high {
+		low, high = high, low
+	}
+	_, err = conn.Exec(t.Context(), `
+		INSERT INTO investigation (org_id, investigation_id, incident_id, subject, window_from, window_until, status, concluded_at)
+		VALUES ($1, $2, $4, 'Checkout_api%\v1 first', now(), now(), 1, NULL),
+		       ($1, $3, $4, 'Checkout_api%\v1 second', now(), now(), 1, NULL),
+		       ($1, gen_random_uuid(), $4, 'Checkout-api%\v1', now(), now(), 1, NULL),
+		       ($1, gen_random_uuid(), $4, 'Checkout_apiX\v1', now(), now(), 1, NULL),
+		       ($1, gen_random_uuid(), $4, 'Checkout_api%v1', now(), now(), 1, NULL),
+		       ($1, gen_random_uuid(), $5, 'Checkout_api%\v1', now(), now(), 1, NULL),
+		       ($1, gen_random_uuid(), $4, 'Checkout_api%\v1', now(), now(), 2, now())`,
+		surfaceOrg, high, low, first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := plane.base(surfaceOrg) + "/investigations?"
+	filter := "incidentId=" + first + "&search=" + url.QueryEscape(`  CHECKOUT_API%\V1  `) + "&status=queued&limit=1"
+	var cursor string
+	for _, want := range []string{high, low} {
+		status, body := plane.call(t, http.MethodGet, path+filter+cursor, nil)
+		var page struct {
+			Items []struct{ ID, Status string }
+			Next  *string
+		}
+		decodeInto(t, body, &page)
+		if status != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != want || page.Items[0].Status != "queued" ||
+			(page.Next != nil) != (want == high) {
+			t.Fatalf("page for %s with %s returned %d %s", want, filter+cursor, status, body)
+		}
+		if page.Next != nil {
+			cursor = "&cursor=" + url.QueryEscape(*page.Next)
+		}
+	}
+	for _, query := range []string{"search=missing", "search=checkout&status=cancelled", "search=" + strings.Repeat("é", 128)} {
+		status, body := plane.call(t, http.MethodGet, path+query, nil)
+		if status != http.StatusOK || !strings.Contains(body, `"items":[]`) {
+			t.Errorf("empty result for %q = %d %s", query, status, body)
+		}
+	}
+	for _, query := range []string{"status=completed", "status=", "status=queued&status=queued", "search=++",
+		"search=x&search=y", "search=" + strings.Repeat("é", 129), "cursor=bad", "incidentId=bad"} {
+		if status, _ := plane.call(t, http.MethodGet, path+query, nil); status != http.StatusBadRequest {
+			t.Errorf("invalid query %q = %d", query, status)
+		}
+	}
+	restore := plane.switchOrganization(t, neighbourOrg)
+	defer restore()
+	if status, body := plane.call(t, http.MethodGet, path+"search=checkout&status=queued", nil); status != http.StatusOK || !strings.Contains(body, `"items":[]`) {
+		t.Fatalf("foreign results = %d %s", status, body)
 	}
 }
 

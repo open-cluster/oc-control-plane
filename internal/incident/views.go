@@ -7,7 +7,8 @@ import (
 	"time"
 )
 
-const maxRequestBytes = 8 << 10
+// A supplementary code point can occupy 12 bytes as a JSON surrogate pair.
+const maxRequestBytes = 16 << 10
 
 type incidentView struct {
 	ID              string `json:"id"`

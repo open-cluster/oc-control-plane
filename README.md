@@ -102,6 +102,8 @@ After the investigative reply completes, AgentScope makes a separate structured 
 OpenCluster validates the Conclusion and commits it with the Investigation execution outcome.
 Web Chat supports title search, an archive, shared Projects and personal pins for Conversations and Projects. [Organize Conversations](docs/concepts/investigations-and-conversations.mdx).
 
+The API combines Investigation subject search, public status and Incident filters. Incident searches match titles and grouping keys literally. Merged Incidents retain their lifecycle status and Alert Events and record the surviving Incident in `supersededBy`.
+
 Chat commits the assistant Message and Conversation checkpoint together.
 The web app requests OpenUI by default. Slack and API clients that omit the presentation header
 request plain text. Each Chat execution retains its request format for retries and recovery.

@@ -14,6 +14,32 @@ import (
 	storage "github.com/open-cluster/oc-control-plane/internal/store/postgres"
 )
 
+func TestInvestigationFilterUsesRetainedLifecycleWithoutAnExecution(t *testing.T) {
+	database, org, other := twoOrganizationsInOneDatabase(t)
+	pool, err := poolForTest(database, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.New()
+	_, err = pool.Exec(t.Context(), `
+		INSERT INTO investigation (org_id, investigation_id, subject, window_from, window_until, status, concluded_at, conclusion)
+		VALUES ($1, $2, 'Checkout', now(), now(), 2, now(), '{"status":"inconclusive"}'),
+		       ($3, gen_random_uuid(), 'Checkout', now(), now(), 2, now(), '{}')`, org, id, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := database.QueryInvestigations(t.Context(), ownerOf(t, org), org, investigation.Query{
+		Search: "CHECKOUT", Status: investigation.StatusConcluded,
+	})
+	if err != nil || len(list.Investigations) != 1 {
+		t.Fatalf("retained investigations = %+v, err = %v", list, err)
+	}
+	got := list.Investigations[0]
+	if got.ID != id || got.Status != "concluded" || got.ConclusionStatus != "inconclusive" {
+		t.Fatalf("retained investigation = %+v", got)
+	}
+}
+
 func TestCreateInvestigationEnforcesBacklogAtomically(t *testing.T) {
 	database, organization, _ := twoOrganizationsInOneDatabase(t)
 	principal := ownerOf(t, organization)
